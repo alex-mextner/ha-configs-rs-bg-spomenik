@@ -9,9 +9,8 @@ input_text:
     initial: "0"
     icon: mdi:gesture-double-tap
   ac_last_mode:
-    # Last non-off hvac mode of the Haier AC. Restored when the AC is turned
-    # on from the remote (prime short-press) so it comes back in the mode you
-    # last used instead of whatever climate.turn_on would pick by default.
+    # Legacy last-mode helper retained for existing external references.
+    # Amazon power-on now selects its mode from the outdoor temperature.
     name: AC last used mode
     max: 10
     initial: "cool"
@@ -34,6 +33,71 @@ input_boolean:
     icon: mdi:play-pause
 
 script:
+  # CH changes the setpoint in every remote mode. The climate entity keeps
+  # an off appliance off and stores an off-state setpoint without sending IR.
+  remote_ac_temperature:
+    alias: Remote AC temperature step
+    mode: queued
+    max: 20
+    fields:
+      delta:
+        description: Temperature steps (+1 or -1)
+    sequence:
+      - variables:
+          current_target: "{{ state_attr('climate.kondei_1', 'temperature') }}"
+      - if: >-
+          {{ states('climate.kondei_1') in ['unknown', 'unavailable']
+             or not is_number(current_target) }}
+        then:
+          - stop: "AC setpoint is unavailable; temperature command was not sent"
+            error: true
+      - variables:
+          next_target: >-
+            {% set step = state_attr('climate.kondei_1', 'target_temp_step') | float(1) %}
+            {% set low = state_attr('climate.kondei_1', 'min_temp') | float(16) %}
+            {% set high = state_attr('climate.kondei_1', 'max_temp') | float(30) %}
+            {{ [[current_target | float + (delta | int) * step, high] | min, low] | max }}
+      - if: "{{ next_target | float != current_target | float }}"
+        then:
+          - action: climate.set_temperature
+            target: { entity_id: climate.kondei_1 }
+            data: { temperature: "{{ next_target }}" }
+
+  # One Amazon press sends one complete state. The outdoor weather temperature
+  # selects heat below 24 C and cool at/above 24 C; indoor readings are not a fallback.
+  remote_ac_toggle:
+    alias: Remote AC power
+    mode: single
+    sequence:
+      - choose:
+          - conditions: "{{ is_state('climate.kondei_1', 'off') }}"
+            sequence:
+              - variables:
+                  outdoor: "{{ state_attr('weather.forecast_home_assistant', 'temperature') }}"
+                  outdoor_unit: "{{ state_attr('weather.forecast_home_assistant', 'temperature_unit') }}"
+              - if: >-
+                  {{ states('weather.forecast_home_assistant') in ['unknown', 'unavailable']
+                     or not is_number(outdoor) or outdoor_unit != '°C' }}
+                then:
+                  - action: system_log.write
+                    data:
+                      level: error
+                      message: "Remote AC: weather.forecast_home_assistant has no valid outdoor temperature in Celsius; no power command sent"
+                  - stop: "Outdoor temperature from weather.forecast_home_assistant is unavailable in Celsius; AC remains off"
+                    error: true
+              - action: climate.set_temperature
+                target: { entity_id: climate.kondei_1 }
+                data:
+                  temperature: 24
+                  hvac_mode: "{{ 'heat' if outdoor | float < 24 else 'cool' }}"
+          - conditions: "{{ states('climate.kondei_1') in ['unknown', 'unavailable'] }}"
+            sequence:
+              - stop: "AC state is unavailable; power command was not sent"
+                error: true
+        default:
+          - action: climate.turn_off
+            target: { entity_id: climate.kondei_1 }
+
   # Source-aware nav. Routing:
   #   nav_to_tv: on (guide mode) → Samsung TV LAN remote (control its menu)
   #   source == chromecast → Android TV native keycode via remote.televizor
@@ -386,30 +450,23 @@ script:
                   method: Input.ExecuteAction
                   action: backspace
 
-  # ========== Audio mode (same station through local AISIS) ==========
-  # Native IoT sounds are supported by the live Quasar directive schema.
-  # They do not require the retired cloud dialog service or a forced resume.
+  # ========== Audio mode (selected music backend) ==========
+  # Backend-specific sound support is handled by the music command router.
   audio_mode_beep_on:
     alias: Audio mode — activation beep
     mode: single
     sequence:
-      - action: aisis_speaker.send_directive
+      - action: script.music_remote_command
         continue_on_error: true
-        data:
-          duid: M00ZRW3008RAJG
-          name: smart_speaker_play_iot_sound
-          arguments: { isPowerOn: true }
+        data: { command: beep_on }
 
   audio_mode_beep_off:
     alias: Audio mode — deactivation beep
     mode: single
     sequence:
-      - action: aisis_speaker.send_directive
+      - action: script.music_remote_command
         continue_on_error: true
-        data:
-          duid: M00ZRW3008RAJG
-          name: smart_speaker_play_iot_sound
-          arguments: { isPowerOn: false }
+        data: { command: beep_off }
 
   audio_mode_activate:
     alias: Audio mode — activate
@@ -467,12 +524,11 @@ script:
       # mode:restart cancels this delay. Otherwise fall through to
       # play/pause as the single-press action.
       - delay: "00:00:00.8"
-      - action: media_player.media_play_pause
-        target: { entity_id: media_player.aisis_speaker_m00zrw3008rajg }
+      - action: script.music_remote_command
+        data: { command: play_pause }
 
-  # Route a button to the local speaker action. Called from the dispatcher only when
-  # audio_mode is on. Volume/nav keys keep the mode active (so you can
-  # adjust multiple times); other keys are one-shot and deactivate.
+  # Audio-mode actions use the selected music owner. Global appliance keys
+  # are handled before this script, so audio mode cannot change their meaning.
   audio_mode_dispatch:
     alias: Audio mode — dispatch action
     mode: parallel
@@ -482,112 +538,45 @@ script:
         description: Button name (e.g. 'left', 'volume_up', 'info')
     sequence:
       - variables:
-          ys: media_player.aisis_speaker_m00zrw3008rajg
-          # HA re-coerces template output back to native type after rendering
-          # in variables. So `b = button | string` does NOT stick — digit-
-          # looking strings become ints again. For digit checks we compare
-          # via `button | int(-1)` (type-safe: works for "5", 5, "abc"→-1).
-          # For non-numeric button names `== 'name'` works fine regardless
-          # since they never coerce to int.
           digit_num: "{{ button | int(-1) }}"
-          # Buttons that DON'T exit the mode (repeatable in-mode controls).
-          sticky: >-
-            {{ button in ['volume_up','volume_down','up','down'] }}
-          # Let the local spoken track title finish before the mode-off sound.
-          via_alice: >-
-            {{ button == 'info' }}
-      # Refresh inactivity timer.
+          sticky: "{{ button in ['volume_up', 'volume_down', 'up', 'down'] }}"
+          music_commands:
+            left: previous
+            prev: previous
+            right: next
+            next: next
+            play: play_pause
+            mute: play_pause
+            ok: play_pause
+            volume_up: volume_up
+            up: volume_up
+            volume_down: volume_down
+            down: volume_down
+            info: info
+            apple_tv: bluetooth_enable
       - action: input_text.set_value
         target: { entity_id: input_text.audio_last_press_ms }
         data:
           value: "{{ (now().timestamp() * 1000) | int }}"
       - choose:
-          # Native AISIS track controls use the current local music queue.
-          - conditions: "{{ button in ['left','prev'] }}"
+          - conditions: "{{ button in music_commands }}"
             sequence:
-              - action: media_player.media_previous_track
-                target: { entity_id: "{{ ys }}" }
-          - conditions: "{{ button in ['right','next'] }}"
+              - action: script.music_remote_command
+                data: { command: "{{ music_commands[button] }}" }
+          - conditions: "{{ digit_num == 0 }}"
             sequence:
-              - action: media_player.media_next_track
-                target: { entity_id: "{{ ys }}" }
-          # play/mute/ok/0 → toggle play/pause via media_player (handles
-          # both "playing → pause" and "paused → resume" automatically).
-          - conditions: "{{ button in ['play','mute','ok'] or digit_num == 0 }}"
+              - action: script.music_remote_command
+                data: { command: play_pause }
+          - conditions: "{{ 1 <= digit_num <= 9 }}"
             sequence:
-              - action: media_player.media_play_pause
-                target: { entity_id: "{{ ys }}" }
-          # The always-powered station supports Pause rather than hardware power-off.
-          - conditions: "{{ button == 'power' }}"
-            sequence:
-              - action: media_player.media_pause
-                target: { entity_id: "{{ ys }}" }
-          # back → exit audio mode without firing any speaker action.
-          # The non-sticky deactivation below handles the actual exit.
-          - conditions: "{{ button == 'back' }}"
-            sequence:
-              - delay: "00:00:00.01"
-          - conditions: "{{ button in ['volume_up','up'] }}"
-            sequence:
-              - action: media_player.volume_up
-                target: { entity_id: "{{ ys }}" }
-          - conditions: "{{ button in ['volume_down','down'] }}"
-            sequence:
-              - action: media_player.volume_down
-                target: { entity_id: "{{ ys }}" }
-          # Digits 1-9: set volume. Use int comparison (type-safe).
-          - conditions: "{{ digit_num >= 1 and digit_num <= 9 }}"
-            sequence:
-              - action: media_player.volume_set
-                target: { entity_id: "{{ ys }}" }
+              - action: script.music_remote_command
                 data:
+                  command: volume_set
                   volume_level: "{{ digit_num / 10 }}"
-          - conditions: "{{ button == 'info' }}"
-            sequence:
-              - action: notify.send_message
-                target: { entity_id: notify.aisis_speaker_m00zrw3008rajg_notify }
-                data:
-                  message: >-
-                    {% set title = state_attr(ys, 'media_title') %}
-                    {% set artist = state_attr(ys, 'media_artist') %}
-                    {% if states(ys) in ['playing', 'paused'] and title %}
-                      {{ artist ~ ' — ' if artist else '' }}{{ title }}
-                    {% else %}Сейчас ничего не играет.{% endif %}
-          - conditions: "{{ button == 'channel_up' }}"
-            sequence:
-              - if: >-
-                  {{ states('media_player.yandex_mini2_rajg_airplay') in ['playing', 'paused']
-                     and state_attr('media_player.yandex_mini2_rajg_airplay', 'active_queue') not in [none, '']
-                     and state_attr('media_player.yandex_mini2_rajg_airplay', 'media_content_id') not in [none, ''] }}
-                then:
-                  - action: button.press
-                    target: { entity_id: button.yandex_mini2_rajg_airplay_favorite_current_song }
-                else:
-                  - action: persistent_notification.create
-                    data:
-                      notification_id: aisis_remote_rating_unavailable
-                      title: "Избранное Music Assistant"
-                      message: "На этой колонке сейчас нет активного трека Music Assistant для добавления в избранное."
-          - conditions: "{{ button == 'channel_down' }}"
-            sequence:
-              - action: persistent_notification.create
-                data:
-                  notification_id: aisis_remote_rating_unavailable
-                  title: Пульт колонки
-                  message: Для CH− пока нет поддерживаемой команды исключения трека из рекомендаций.
-          - conditions: "{{ button == 'apple_tv' }}"
-            sequence:
-              # Enable is idempotent; the speaker does not report a reliable radio state for a toggle.
-              - action: aisis_speaker.send_directive
-                data:
-                  duid: M00ZRW3008RAJG
-                  name: smart_speaker_bluetooth
-                  arguments: { enable: true }
-      # Non-sticky buttons exit the mode. For via-Alice commands, wait
-      # for her to actually react before the deactivation beep.
+      # Back and other non-sticky keys only leave the mode when unmapped.
       - if: "{{ not sticky }}"
         then:
-          - if: "{{ via_alice }}"
+          - if: "{{ button == 'info' }}"
             then:
               - delay: "00:00:02.5"
           - action: script.audio_mode_deactivate
@@ -651,8 +640,29 @@ automation:
         {%- endif -%}
     action:
       - choose:
-          # ---- Audio mode: intercept ALL keys when active (except 'audio' itself,
-          # which routes to its own handler below). One-shot — dispatches + exits.
+          # Appliance keys keep the same meaning in audio and navigation modes.
+          - conditions: "{{ button in ['channel_up', 'channel_down'] }}"
+            sequence:
+              - action: script.remote_ac_temperature
+                data: { delta: "{{ 1 if button == 'channel_up' else -1 }}" }
+          - conditions: "{{ button == 'smart' }}"
+            sequence:
+              - action: light.toggle
+                target: { entity_id: light.gostinaia_globus_socket_1 }
+          - conditions: "{{ button == 'power' }}"
+            sequence:
+              # The canonical player owns live status and projector confirmation.
+              - action: media_player.toggle
+                target:
+                  entity_id: >-
+                    {{ 'media_player.projector'
+                       if states('input_text.tv_source') == 'projector'
+                       else 'media_player.ue48j5500_ue48j5500' }}
+          - conditions: "{{ button in ['prime', 'prime_hold'] }}"
+            sequence:
+              - stop: "handled once by the dedicated AC automation"
+
+          # Audio mode intercepts remaining keys except its own mode button.
           - conditions: >-
               {{ is_state('input_boolean.audio_mode', 'on')
                  and button != 'audio' }}
@@ -661,8 +671,24 @@ automation:
                 data: { button: "{{ button }}" }
               - stop: "handled by audio mode"
 
-          # ---- Prime / Disney: handled by dedicated automations below ----
-          - conditions: "{{ button in ['prime', 'prime_hold', 'disney', 'disney_hold'] }}"
+          # Music is the default destination when the selected display has no
+          # active playback. Explicit audio mode above always keeps that destination.
+          - conditions: >-
+              {{ button in ['play', 'prev', 'next', 'volume_up', 'volume_down', 'mute']
+                 and states('media_player.projector'
+                            if states('input_text.tv_source') == 'projector'
+                            else 'media_player.ue48j5500_ue48j5500')
+                     not in ['playing', 'paused', 'buffering'] }}
+            sequence:
+              - action: script.music_remote_command
+                data:
+                  command: >-
+                    {{ {'play': 'play_pause', 'prev': 'previous', 'next': 'next',
+                        'volume_up': 'volume_up', 'volume_down': 'volume_down',
+                        'mute': 'mute_toggle'}[button] }}
+
+          # ---- Disney: handled by dedicated automation below ----
+          - conditions: "{{ button in ['disney', 'disney_hold'] }}"
             sequence:
               - stop: "handled by dedicated automation"
 
@@ -670,44 +696,6 @@ automation:
           - conditions: "{{ (button | string).startswith('samsung_ir_') }}"
             sequence:
               - stop: "handled by passback automation"
-
-          # ---- Power and source ----
-          # Power toggles both Samsung TV and (if chromecast is active
-          # source) the Chromecast — HDMI-CEC alone isn't reliable.
-          # Chromecast direction follows its own current state (the TV
-          # doesn't expose on/off state to HA, but Chromecast does).
-          - conditions: "{{ button == 'power' }}"
-            sequence:
-              - choose:
-                  # projector source → power the projector through explicit
-                  # scripts so the OFF path always sends the required double
-                  # power frame.
-                  - conditions: "{{ states('input_text.tv_source') == 'projector' }}"
-                    sequence:
-                      - choose:
-                          - conditions: "{{ is_state('input_boolean.projector_power', 'on') }}"
-                            sequence:
-                              - action: script.projector_turn_off
-                        default:
-                          - action: script.projector_turn_on
-                default:
-                  - if: "{{ states('media_player.ue48j5500_ue48j5500') in ['off', 'unavailable', 'unknown'] }}"
-                    then:
-                      - action: media_player.turn_on
-                        target: { entity_id: media_player.ue48j5500_ue48j5500 }
-                    else:
-                      - action: media_player.turn_off
-                        target: { entity_id: media_player.ue48j5500_ue48j5500 }
-                  - if: "{{ states('input_text.tv_source') == 'chromecast' }}"
-                    then:
-                      - choose:
-                          - conditions: "{{ is_state('media_player.televizor', 'on') or is_state('media_player.televizor', 'playing') or is_state('media_player.televizor', 'paused') or is_state('media_player.televizor', 'idle') }}"
-                            sequence:
-                              - action: remote.turn_off
-                                target: { entity_id: remote.televizor }
-                        default:
-                          - action: remote.turn_on
-                            target: { entity_id: remote.televizor }
 
           # Source button cycles: pc → chromecast → projector → (loop).
           - conditions: "{{ button == 'input' }}"
@@ -753,13 +741,6 @@ automation:
                     target: { entity_id: media_player.ue48j5500_ue48j5500 }
                     data:
                       is_volume_muted: "{{ not state_attr('media_player.ue48j5500_ue48j5500', 'is_volume_muted') }}"
-
-          # ---- Channel keys ----
-          # Do not route ch± to the AC. A stray channel_up from the ESPHome
-          # remote raised climate.kondei_1 repeatedly, all the way to 30°C.
-          - conditions: "{{ button in ['channel_up', 'channel_down'] }}"
-            sequence:
-              - stop: "channel keys ignored in normal mode"
 
           # ---- Navigation ----
           - conditions: "{{ button in ['up','down','left','right'] }}"
@@ -920,10 +901,6 @@ automation:
           # disney handled by universal_remote_disney automation (see below)
 
           # ---- Smart / audio / info / guide ----
-          - conditions: "{{ button == 'smart' }}"
-            sequence:
-              - action: light.toggle
-                target: { entity_id: light.living_room_socket_1 }
           - conditions: "{{ button == 'audio' }}"
             sequence:
               - action: script.audio_mode_handle_press
@@ -965,11 +942,10 @@ automation:
               message: "Universal Remote: unhandled '{{ button }}'"
               level: warning
 
-  # ===== Prime: toggle AC (short) / cool↔heat (hold) =====
+  # ===== Amazon / Prime: one power toggle per initial press =====
   - alias: Universal Remote Prime AC
     id: universal_remote_prime
-    mode: parallel
-    max: 5
+    mode: single
     trigger:
       - platform: state
         entity_id: event.ekf_universal_remote
@@ -992,58 +968,14 @@ automation:
                     (previous.attributes.event_type | default('', true)))
              and (previous.state not in ['unknown', 'unavailable']
                   or received > as_timestamp(previous.last_updated, 0))
-             and current.attributes.event_type in ['prime', 'prime_hold'] }}
+             and current.attributes.event_type == 'prime' }}
     action:
-      - variables:
-          ev: "{{ trigger.to_state.attributes.event_type }}"
-          ac_cooling_season: "{{ now().month in [5, 6, 7, 8, 9] }}"
-      - choose:
-          - conditions: "{{ ev == 'prime_hold' }}"
-            sequence:
-              - variables:
-                  current_mode: >-
-                    {{ states('climate.kondei_1') }}
-                  new_mode: >-
-                    {{ 'cool' if (ac_cooling_season | bool) else
-                       ('heat' if current_mode == 'cool' else 'cool') }}
-              - action: climate.set_hvac_mode
-                target: { entity_id: climate.kondei_1 }
-                data: { hvac_mode: "{{ new_mode }}" }
-          - conditions: "{{ ev == 'prime' }}"
-            sequence:
-              # Wait 300ms for a possible prime_hold. If it arrives we abort.
-              - wait_for_trigger:
-                  - platform: state
-                    entity_id: event.ekf_universal_remote
-                timeout: "00:00:00.300"
-                continue_on_timeout: true
-              - if: >-
-                  {{ wait.trigger is not none and
-                     (wait.trigger.to_state.attributes.event_type | default('', true)) == 'prime_hold' }}
-                then:
-                  - stop: "hold detected, prime short suppressed"
-              # Toggle: off → turn on in the LAST used mode (not a fixed
-              # default); on → turn off. Stored by the "Remember AC last
-              # mode" automation below.
-              - choose:
-                  - conditions: "{{ is_state('climate.kondei_1', 'off') }}"
-                    sequence:
-                      - action: climate.set_hvac_mode
-                        target: { entity_id: climate.kondei_1 }
-                        data:
-                          hvac_mode: >-
-                            {{ 'cool' if (ac_cooling_season | bool) else
-                               (states('input_text.ac_last_mode') | default('cool', true)) }}
-                  - conditions: "{{ states('climate.kondei_1') in ['unknown', 'unavailable'] }}"
-                    sequence:
-                      - stop: "AC state is unavailable; suppress toggle"
-                default:
-                  - action: climate.turn_off
-                    target: { entity_id: climate.kondei_1 }
+      # A held key also emits prime_hold; it must not send a second command.
+      - action: script.remote_ac_toggle
 
   # ===== Remember the AC's last non-off mode =====
-  # Whenever the Haier AC sits in any real mode, stash it so the remote's
-  # prime short-press can restore it on the next power-on.
+  # Retain the legacy helper for external callers; it does not select the
+  # mode of the Amazon power-on action.
   - alias: Remember AC last mode
     id: ac_remember_last_mode
     mode: single
@@ -1061,37 +993,6 @@ automation:
       - action: input_text.set_value
         target: { entity_id: input_text.ac_last_mode }
         data: { value: "{{ trigger.to_state.state }}" }
-
-  # ===== Summer AC guard =====
-  # Cooling season is May through September. During that period, any accidental
-  # heat command from Alice/Yandex or another integration is corrected to cool.
-  - alias: Force AC cooling in summer
-    id: ac_force_cooling_summer
-    mode: restart
-    trigger:
-      - platform: state
-        entity_id: climate.kondei_1
-      - platform: homeassistant
-        event: start
-    condition:
-      - condition: template
-        value_template: >-
-          {% set mode = states('climate.kondei_1') %}
-          {% set from_mode =
-             trigger.from_state.state
-             if trigger is defined and trigger.from_state is defined and
-                trigger.from_state is not none
-             else none %}
-          {{ now().month in [5, 6, 7, 8, 9] and
-             mode not in ['off', 'cool', 'unknown', 'unavailable'] and
-             (mode == 'heat' or from_mode in ['off', 'unknown', 'unavailable']) }}
-    action:
-      - action: climate.set_hvac_mode
-        target: { entity_id: climate.kondei_1 }
-        data: { hvac_mode: cool }
-      - action: input_text.set_value
-        target: { entity_id: input_text.ac_last_mode }
-        data: { value: cool }
 
   # ===== Disney: open Kodi (short) / play next episode (hold) =====
   - alias: Universal Remote Disney
