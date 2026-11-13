@@ -17,6 +17,8 @@ from .ir_decode import RemoteMapper, decode_frames, pulses_from_code
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "ekf_appliances"
+_STUDY_RENEW_SECONDS = 15
+_STUDY_SETTLE_SECONDS = 0.1
 
 
 class IrReceiver:
@@ -41,6 +43,13 @@ class IrReceiver:
         self.mapper = RemoteMapper()
         self.last_received = None
         self.last_error = None
+        self.status = "disabled"
+        self.study_sessions = self.capture_count = self.event_count = 0
+        self.cached_capture_count = self.suppressed_capture_count = 0
+        self.last_capture = self.last_study = self.last_packet = None
+        self.last_packet_keys = []
+        self.last_frame = None
+        self._socket_marker = None
         self._config = SimpleNamespace(
             dps=lambda: [],
             unique_id=lambda device_id: f"ekf_ir_observer_{runtime.entry.entry_id}_{device_id}",
@@ -68,6 +77,47 @@ class IrReceiver:
     def _notify(self, event=None):
         for callback in tuple(self.callbacks):
             callback(event)
+
+
+    def _native_connection(self):
+        """Observe the existing reader; a mode ACK alone cannot prove reception."""
+        device = self.device
+        reader = getattr(device, "_refresh_task", None)
+        running = bool(getattr(device, "_running", False)
+                       and reader is not None and not reader.done())
+        api = getattr(device, "_api", None)
+        socket = getattr(api, "socket", None)
+        working = bool(getattr(device, "_api_protocol_working", False))
+        return running, socket, working
+
+    @property
+    def diagnostics(self):
+        running, socket, working = self._native_connection()
+        return {
+            "receiver_status": self.status,
+            "listener_running": self.task is not None and not self.task.done(),
+            "native_reader_running": running,
+            "native_socket_connected": socket is not None,
+            "native_api_working": working,
+            # This means a request was sent, not that hardware listening was proven.
+            "study_requested": self.armed,
+            "study_sessions": self.study_sessions,
+            "last_study_requested": self.last_study,
+            "capture_count": self.capture_count,
+            "event_count": self.event_count,
+            "cached_capture_count": self.cached_capture_count,
+            "suppressed_capture_count": self.suppressed_capture_count,
+            "last_packet": self.last_packet,
+            "last_packet_keys": self.last_packet_keys,
+            "last_capture": self.last_capture,
+            "last_frame": self.last_frame,
+        }
+
+    def _set_status(self, status, error=None):
+        changed = status != self.status or error != self.last_error
+        self.status, self.last_error = status, error
+        if changed:
+            self._notify()
 
     def async_schedule_update_ha_state(self, *args):
         self._notify()
@@ -100,6 +150,7 @@ class IrReceiver:
             delay = max(0.0, float(values.get("delay_secs", 0)))
             self.ignore_until = max(self.ignore_until, now + max(1.2, repeats * (duration + len(commands) * delay) + 0.8))
         self.armed = False
+        self._set_status("paused_learning" if service == "learn_command" else "paused_transmit")
 
     async def _attach(self):
         component = self.hass.data.get(REMOTE_COMPONENT)
@@ -123,6 +174,8 @@ class IrReceiver:
             with suppress(ValueError):
                 await self.device.async_unregister_entity(self)
         self.remote, self.device = remote, device
+        self.armed = False
+        self._socket_marker = None
         device.register_entity(self)
         if self.validated_hub and self.validated_hub != device.unique_id:
             self.enabled = self.validated = False
@@ -156,6 +209,7 @@ class IrReceiver:
             raise ValueError("Unsupported receiver mode")
         device = self.device
         generation = self._generation
+        self.armed = False
 
         def write():
             now = time.monotonic()
@@ -187,15 +241,42 @@ class IrReceiver:
         written = isinstance(result, dict) and result.get("mode_written", False)
         self.armed = bool(written and command == "study"
                           and generation == self._generation)
-        if self.armed:
+        if written and command == "study":
             self.last_arm = time.monotonic()
+            self.last_study = time.time()
+            self.study_sessions += 1
+            self._socket_marker = getattr(device._api, "socket", None)
         if cancelled:
             raise asyncio.CancelledError
         if result is None:
             raise HomeAssistantError("EKF receiver mode write failed")
         return written
 
+    async def _renew_study(self):
+        """Each single-shot learner session needs an explicit exit/start edge."""
+        generation = self._generation
+        self._set_status("rearming")
+        if not await self._mode("study_exit"):
+            return False
+        # Let the hub consume EXIT; native sends can be queued during this await.
+        await asyncio.sleep(_STUDY_SETTLE_SECONDS)
+        if generation != self._generation or self._closing:
+            return False
+        written = await self._mode("study")
+        self._set_status("study_requested" if self.armed else "paused_transmit")
+        return written
+
     def on_receive(self, poll, full_poll=False):
+        # Native full refreshes can include the previous learned code/control.
+        # Only a new delta can consume a study session or produce a button event.
+        self.last_packet = time.time()
+        self.last_packet_keys = sorted(str(key) for key in poll)
+        code = poll.get("202")
+        if full_poll:
+            if code:
+                self.cached_capture_count += 1
+                self._notify()
+            return
         if "201" in poll:
             try:
                 control = json.loads(poll["201"]).get("control")
@@ -205,27 +286,45 @@ class IrReceiver:
                 self._generation += 1
                 self.ignore_until = max(self.ignore_until, time.monotonic() + 1.2)
                 self.armed = False
-        # A full status refresh may contain an old learned code.
-        code = poll.get("202")
-        if self._closing or full_poll or not code:
+                self._set_status("paused_transmit")
+        if self._closing or not code:
             return
-        frames = decode_frames(code)
-        if not frames:
-            return
+        self.capture_count += 1
+        self.last_capture = time.time()
+        self.armed = False  # Even an unknown/invalid signal consumes the learner.
+        self._generation += 1
         now = time.monotonic()
         if now < self.ignore_until or now < self.manual_until:
+            self.suppressed_capture_count += 1
+            self._notify()
+            return
+        frames = decode_frames(code)
+        self.last_frame = [
+            {key: frame[key] for key in ("protocol", "address", "command", "repeat")
+             if key in frame}
+            for frame in frames[:8]
+        ]
+        if not frames:
+            self._set_status("unrecognized_capture")
+            self._notify()
             return
         if self.probe_waiter is not None and not self.probe_waiter.done():
             names = RemoteMapper().feed(frames, now)
             self.probe_waiter.set_result({"received": True, "frames": frames, "events": names})
+            self._notify()
             return
-        if not self.enabled or now < self.ignore_until or now < self.manual_until:
+        if not self.enabled:
+            self.suppressed_capture_count += 1
+            self._notify()
             return
-        self.armed = False
         names = self.mapper.feed(frames, now)
         if not names:
+            self._set_status("unrecognized_capture")
+            self._notify()
             return
         self.last_received = time.time()
+        self.event_count += len(names)
+        self._set_status("capture_received")
         if not self.validated:
             self.validated = True
             self.validated_hub = self.device.unique_id
@@ -244,33 +343,53 @@ class IrReceiver:
         if self._pending_send():
             raise HomeAssistantError("EKF still has a queued IR command")
         async with self.remote._lock:
-            if self.armed:
-                await self._mode("study_exit")
+            await self._mode("study_exit")
         self.armed = False
+        self._set_status("paused_transmit")
 
     async def _loop(self):
-        while self.enabled and not self._closing:
-            try:
-                await self._attach()
-                async with self.runtime.transport._lock, self.remote._lock:
-                    now = time.monotonic()
-                    if (self.probe_waiter is None and now >= self.ignore_until
-                            and now >= self.manual_until and not self._pending_send()
-                            and (not self.armed or now - self.last_arm >= 15)):
-                        await self._mode("study")
-                self.last_error = None
-                await asyncio.sleep(0.2)
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:
-                self.last_error = str(err)
-                self._notify()
-                _LOGGER.warning("EKF IR listener paused: %s", err)
-                await asyncio.sleep(5)
+        try:
+            while self.enabled and not self._closing:
+                try:
+                    await self._attach()
+                    running, socket, working = self._native_connection()
+                    if not running or socket is None or not working:
+                        self.armed = False
+                        self._socket_marker = None
+                        self._set_status("disconnected", "Tuya Local receiver connection is not ready")
+                        await asyncio.sleep(0.2)
+                        continue
+                    if socket is not self._socket_marker:
+                        self.armed = False
+                    async with self.runtime.transport._lock, self.remote._lock:
+                        now = time.monotonic()
+                        if self.probe_waiter is not None or now < self.manual_until:
+                            self.armed = False
+                            self._set_status("paused_learning")
+                        elif now < self.ignore_until or self._pending_send():
+                            self.armed = False
+                            self._set_status("paused_transmit")
+                        elif not self.armed or now - self.last_arm >= _STUDY_RENEW_SECONDS:
+                            await self._renew_study()
+                        else:
+                            self._set_status("study_requested")
+                    await asyncio.sleep(0.2)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    self.armed = False
+                    self._set_status("error", str(err))
+                    _LOGGER.warning("EKF IR listener paused: %s", err)
+                    await asyncio.sleep(5)
+        finally:
+            self.armed = False
+            self._set_status("stopped" if self.enabled else "disabled", self.last_error)
 
     async def async_start(self, _hass=None):
         if not self._closing and self.enabled and (self.task is None or self.task.done()):
+            self._set_status("starting")
             self.task = self.hass.async_create_background_task(self._loop(), "ekf_ir_receiver")
+            self.task.add_done_callback(lambda _: self._notify())
         self._notify()
 
     async def async_set_enabled(self, enabled):
@@ -290,6 +409,8 @@ class IrReceiver:
                 async with self.runtime.transport._lock, self.remote._lock:
                     if not self._pending_send():
                         await self._mode("study_exit")
+            self.armed = False
+            self._set_status("disabled")
             await self._save()
             self._notify()
 
@@ -310,7 +431,7 @@ class IrReceiver:
                 waiter = self.hass.loop.create_future()
                 self.probe_waiter = waiter
                 try:
-                    if not await self._mode("study"):
+                    if not await self._renew_study():
                         raise HomeAssistantError("EKF became busy before the receive probe")
                     try:
                         result = await asyncio.wait_for(waiter, seconds)
@@ -344,7 +465,7 @@ class IrReceiver:
             with suppress(asyncio.CancelledError, Exception):
                 await self._probe_task
         if self.device is not None:
-            if self.armed:
+            if self.enabled:
                 with suppress(Exception):
                     async with self.runtime.transport._lock, self.remote._lock:
                         await self._mode("study_exit")

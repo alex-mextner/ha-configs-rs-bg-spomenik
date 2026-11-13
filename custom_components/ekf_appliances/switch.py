@@ -22,7 +22,7 @@ class EkfRemoteReceiverSwitch(SwitchEntity):
 
     @property
     def extra_state_attributes(self):
-        return {"validated": self.receiver.validated, "last_error": self.receiver.last_error,
+        return {**self.receiver.diagnostics, "validated": self.receiver.validated, "last_error": self.receiver.last_error,
                 "remote_entity_id": self.receiver.remote_id}
 
     async def async_added_to_hass(self):

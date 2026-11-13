@@ -81,6 +81,9 @@ class FakeDevice:
         self._api = self
         self.before_write = None
         self.during_write = None
+        self.socket = object()
+        self._running = self._api_protocol_working = True
+        self._refresh_task = SimpleNamespace(done=lambda: False)
 
     def register_entity(self, entity):
         self.listeners.append(entity)
@@ -111,6 +114,9 @@ class FakeDevice:
 
 class TestReceiver(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        settle = patch("custom_components.ekf_appliances.ir_receiver._STUDY_SETTLE_SECONDS", 0)
+        settle.start()
+        self.addCleanup(settle.stop)
         self.device = FakeDevice()
         self.remote = SimpleNamespace(_device=self.device, _send_dp=SimpleNamespace(id="201"),
                                       _receive_dp=SimpleNamespace(id="202"), _lock=asyncio.Lock())
@@ -145,14 +151,14 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["events"], ["up"])
         self.assertTrue(result["validated"])
         self.assertFalse(self.receiver.enabled)
-        self.assertEqual(self.device.commands, ["study", "study_exit"])
+        self.assertEqual(self.device.commands, ["study_exit", "study", "study_exit"])
         self.assertEqual(self.events, [])
 
     async def test_timeout_also_exits_learning(self):
         result = await self.receiver.async_probe(0.01)
         self.assertFalse(result["received"])
         self.assertFalse(self.receiver.validated)
-        self.assertEqual(self.device.commands, ["study", "study_exit"])
+        self.assertEqual(self.device.commands, ["study_exit", "study", "study_exit"])
 
     async def test_cancel_also_exits_learning(self):
         task = asyncio.create_task(self.receiver.async_probe(10))
@@ -160,7 +166,7 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        self.assertEqual(self.device.commands, ["study", "study_exit"])
+        self.assertEqual(self.device.commands, ["study_exit", "study", "study_exit"])
         self.assertIsNone(self.receiver.probe_waiter)
 
     async def test_opt_in_can_listen_until_first_known_press_without_probe(self):
@@ -168,7 +174,7 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertTrue(self.receiver.enabled)
         self.assertFalse(self.receiver.validated)
-        self.assertEqual(self.device.commands, ["study"])
+        self.assertEqual(self.device.commands, ["study_exit", "study"])
         self.assertFalse(self.receiver.runtime.transport._lock.locked())
         self.assertFalse(self.remote._lock.locked())
         self.assertEqual(self.events, [])
@@ -183,7 +189,7 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertTrue(self.receiver.enabled)
         self.assertFalse(self.receiver.validated)
-        self.assertEqual(self.device.commands, ["study"])
+        self.assertEqual(self.device.commands, ["study_exit", "study"])
 
     async def test_first_known_press_validates_and_saves_existing_mapping(self):
         await self.receiver.async_set_enabled(True)
@@ -287,7 +293,7 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.remote._lock.locked())
         self.assertFalse(self.receiver.runtime.transport._lock.locked())
         self.assertEqual(self.device.listeners, [])
-        self.assertEqual(self.device.commands, ["study", "study_exit"])
+        self.assertEqual(self.device.commands, ["study_exit", "study", "study_exit"])
 
     async def test_cancel_during_native_write_keeps_lock_until_executor_finishes(self):
         entered, proceed = asyncio.Event(), asyncio.Event()
@@ -337,6 +343,172 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertEqual(self.device.commands, [])
 
+
+
+class SingleShotDevice(FakeDevice):
+    """Tuya study session: capture/expiry consumes it until explicit study_exit."""
+
+    def __init__(self):
+        super().__init__()
+        self.session_open = False
+        self.listening = False
+        self.socket = object()
+        self._running = True
+        self._api_protocol_working = True
+        self._refresh_task = SimpleNamespace(done=lambda: False)
+
+    def set_multiple_values(self, properties, nowait=True):
+        import json
+        super().set_multiple_values(properties, nowait=nowait)
+        command = json.loads(properties["201"])["control"]
+        if command == "study_exit":
+            self.session_open = self.listening = False
+        elif command == "study" and not self.session_open:
+            self.session_open = self.listening = True
+
+    def press(self, value):
+        if not self.listening or self.socket is None:
+            return False
+        self.listening = False
+        for listener in list(self.listeners):
+            listener.on_receive({"202": value}, False)
+        return True
+
+
+class TestContinuousReceiver(TestReceiver):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.device = SingleShotDevice()
+        self.remote._device = self.device
+
+    async def wait_for(self, predicate, timeout=1):
+        async with asyncio.timeout(timeout):
+            while not predicate():
+                await asyncio.sleep(0.01)
+
+    async def test_two_separate_identical_presses_reach_event_after_rearm(self):
+        await self.receiver.async_set_enabled(True)
+        await self.wait_for(lambda: self.device.listening)
+        self.assertTrue(self.device.press(code(command=0xE41B)))
+        await asyncio.sleep(0.4)
+        self.device.press(code(command=0xE41B))
+        self.assertEqual(self.events, ["smart", "smart"])
+
+    async def test_idle_expiry_does_not_leave_an_optimistic_but_deaf_receiver(self):
+        await self.receiver.async_set_enabled(True)
+        await self.wait_for(lambda: self.device.listening)
+        self.device.listening = False  # The firmware's learning timeout.
+        self.receiver.last_arm -= 16
+        await asyncio.sleep(0.4)
+        self.device.press(code(command=0xF20D))
+        self.assertEqual(self.events, ["power"])
+
+    async def test_native_reconnect_renews_the_hardware_learning_session(self):
+        await self.receiver.async_set_enabled(True)
+        await self.wait_for(lambda: self.device.listening)
+        self.device.socket = None
+        self.device.listening = False
+        await asyncio.sleep(0.25)
+        self.device.socket = object()  # The existing native reader reconnects.
+        await asyncio.sleep(0.4)
+        self.device.press(code(command=0xE41B))
+        self.assertEqual(self.events, ["smart"])
+
+
+    async def test_unknown_capture_consumes_session_but_next_known_press_still_arrives(self):
+        await self.receiver.async_set_enabled(True)
+        await self.wait_for(lambda: self.device.listening)
+        self.assertTrue(self.device.press("not-base64"))
+        await asyncio.sleep(0.4)
+        self.device.press(code(command=0xE41B))
+        self.assertEqual(self.events, ["smart"])
+        self.assertEqual(self.receiver.capture_count, 2)
+        self.assertEqual(self.receiver.event_count, 1)
+
+    async def test_periodic_snapshot_cannot_replay_code_or_suppress_next_press(self):
+        await self.receiver.async_set_enabled(True)
+        await self.wait_for(lambda: self.device.listening)
+        self.receiver.on_receive({"201": '{"control":"send_ir"}',
+                                  "202": code(command=0xE41B)}, True)
+        self.assertEqual(self.events, [])
+        self.device.press(code(command=0xE41B))
+        self.assertEqual(self.events, ["smart"])
+        self.assertEqual(self.receiver.cached_capture_count, 1)
+        self.assertEqual(self.receiver.capture_count, 1)
+
+    async def test_no_reset_flood_between_captures_or_renewal_deadline(self):
+        await self.receiver.async_set_enabled(True)
+        await self.wait_for(lambda: self.device.listening)
+        await asyncio.sleep(0.65)
+        self.assertEqual(self.receiver.study_sessions, 1)
+        self.assertEqual(self.device.commands, ["study_exit", "study"])
+
+    async def test_send_pause_drops_reflection_and_resumes_for_same_code(self):
+        await self.receiver.async_set_enabled(True)
+        await self.wait_for(lambda: self.device.listening)
+        self.device.press(code(command=0xE41B))
+        async with self.receiver.runtime.transport._lock:
+            await self.receiver.async_before_send()
+            self.receiver._service_called(SimpleNamespace(data={
+                "domain": "remote", "service": "send_command",
+                "service_data": {"entity_id": "remote.ekf", "command": "known"}
+            }))
+        self.receiver.on_receive({"202": code(command=0xE41B)}, False)
+        self.assertEqual(self.events, ["smart"])
+        self.assertFalse(self.device.listening)
+        self.receiver.ignore_until = 0
+        await self.wait_for(lambda: self.device.listening)
+        self.device.press(code(command=0xE41B))
+        self.assertEqual(self.events, ["smart", "smart"])
+        self.assertEqual(self.receiver.suppressed_capture_count, 1)
+
+    async def test_send_queued_between_exit_and_start_is_not_overwritten(self):
+        await self.receiver._attach()
+        self.receiver.enabled = True
+        async def renew():
+            async with self.receiver.runtime.transport._lock, self.remote._lock:
+                return await self.receiver._renew_study()
+        with patch("custom_components.ekf_appliances.ir_receiver._STUDY_SETTLE_SECONDS", 0.05):
+            task = asyncio.create_task(renew())
+            await self.wait_for(lambda: "study_exit" in self.device.commands)
+            pending = {"value": '{"control":"send_ir","key":"keep-me"}',
+                       "sent": False}
+            self.device._pending_updates["201"] = pending
+            self.receiver._service_called(SimpleNamespace(data={
+                "domain": "remote", "service": "send_command",
+                "service_data": {"entity_id": "remote.ekf", "command": "known"}
+            }))
+            self.assertFalse(await task)
+        self.assertIs(self.device._pending_updates["201"], pending)
+        self.assertEqual(self.device.commands, ["study_exit"])
+        self.assertFalse(self.receiver.armed)
+
+    async def test_disconnection_and_recovery_are_reported_without_false_listening(self):
+        changes = []
+        self.receiver.add_callback(
+            lambda _: changes.append((self.receiver.status, self.receiver.last_error))
+        )
+        await self.receiver.async_set_enabled(True)
+        await self.wait_for(lambda: self.device.listening)
+        self.device.socket = None
+        self.device.listening = False
+        await self.wait_for(lambda: self.receiver.status == "disconnected")
+        self.assertFalse(self.receiver.diagnostics["study_requested"])
+        self.assertFalse(self.receiver.diagnostics["native_socket_connected"])
+        self.assertIsNotNone(self.receiver.last_error)
+        self.device.socket = object()
+        await self.wait_for(lambda: self.device.listening)
+        self.assertIsNone(self.receiver.last_error)
+        self.assertIn(("study_requested", None), changes)
+        self.assertTrue(self.receiver.diagnostics["listener_running"])
+
+    async def test_failed_write_does_not_leave_study_requested_true(self):
+        await self.receiver._attach()
+        self.receiver.armed = True
+        with patch.object(self.device, "_retry_on_failed_connection", AsyncMock(return_value=None)):
+            with self.assertRaisesRegex(Exception, "mode write failed"):
+                await self.receiver._mode("study")
+        self.assertFalse(self.receiver.armed)
 
 if __name__ == "__main__":
     unittest.main()

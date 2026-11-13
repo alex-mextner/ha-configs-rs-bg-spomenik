@@ -23,7 +23,7 @@ class EkfRemoteEvent(EventEntity):
 
     @property
     def extra_state_attributes(self):
-        return {"receiver_enabled": self.receiver.enabled, "validated": self.receiver.validated,
+        return {**self.receiver.diagnostics, "receiver_enabled": self.receiver.enabled, "validated": self.receiver.validated,
                 "last_received": self.receiver.last_received, "last_error": self.receiver.last_error}
 
     async def async_added_to_hass(self):
