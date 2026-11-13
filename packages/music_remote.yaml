@@ -1,4 +1,5 @@
-# Living-room music remote: one physical RAJG speaker, selectable native backend.
+# Living-room music remote. Stock station M0011HM00Z86HG is the current speaker.
+# AISIS/RAJG is in the studio; availability alone never makes it a room fallback.
 # MA owns commands only while its queue is actually playing or resumably paused.
 input_select:
   music_remote_speaker_backend:
@@ -17,24 +18,21 @@ script:
     max: 20
     sequence:
       - variables:
-          ma_entity: media_player.yandex_mini2_rajg_airplay
-          stock_entity: media_player.yandex_station_m00zrw3008rajg
+          stock_ma_entity: media_player.stantsiia_mini_gostinaia
+          aisis_ma_entity: media_player.yandex_mini2_rajg_airplay
+          stock_entity: media_player.yandex_station_m0011hm00z86hg
           aisis_entity: media_player.aisis_speaker_m00zrw3008rajg
           backend_choice: "{{ states('input_select.music_remote_speaker_backend') }}"
       - variables:
           stock_ready: >-
             {{ has_value(stock_entity) and
-               state_attr(stock_entity, 'restored') != true }}
+               state_attr(stock_entity, 'restored') != true and
+               area_id(stock_entity) == 'gostinaia' }}
           aisis_ready: >-
             {{ has_value(aisis_entity) and
                state_attr(aisis_entity, 'restored') != true and
+               area_id(aisis_entity) == 'gostinaia' and
                is_state('sensor.aisis_speaker_m00zrw3008rajg_connected', 'on') }}
-          ma_owned: >-
-            {{ has_value(ma_entity) and state_attr(ma_entity, 'restored') != true
-               and state_attr(ma_entity, 'app_id') == 'music_assistant'
-               and state_attr(ma_entity, 'source') == 'Music Assistant Queue'
-               and state_attr(ma_entity, 'active_queue') not in
-                   [none, '', 'unknown', 'unavailable'] }}
       - variables:
           speaker_entity: >-
             {% if backend_choice == 'Яндекс' %}
@@ -45,13 +43,27 @@ script:
               {{ aisis_entity }}
             {% elif stock_ready and is_state(stock_entity, 'playing') %}
               {{ stock_entity }}
-            {% elif aisis_ready %}
-              {{ aisis_entity }}
             {% elif stock_ready %}
               {{ stock_entity }}
+            {% elif aisis_ready %}
+              {{ aisis_entity }}
             {% else %}
               {{ '' }}
             {% endif %}
+      - variables:
+          # MA must belong to the same physical speaker selected above.
+          # A playing queue on the studio AirPlay output cannot take these keys.
+          ma_entity: >-
+            {{ aisis_ma_entity if speaker_entity == aisis_entity
+               else stock_ma_entity if speaker_entity == stock_entity else '' }}
+      - variables:
+          ma_owned: >-
+            {{ ma_entity != '' and has_value(ma_entity)
+               and state_attr(ma_entity, 'restored') != true
+               and state_attr(ma_entity, 'app_id') == 'music_assistant'
+               and state_attr(ma_entity, 'source') == 'Music Assistant Queue'
+               and state_attr(ma_entity, 'active_queue') not in
+                   [none, '', 'unknown', 'unavailable'] }}
       - variables:
           owner: >-
             {% if ma_owned and is_state(ma_entity, 'playing') %}
@@ -82,7 +94,8 @@ script:
             speaker_backend: >-
               {{ 'aisis' if speaker_entity == aisis_entity
                  else 'yandex' if speaker_entity == stock_entity else 'none' }}
-            ma_owned: "{{ ma_owned }}"
+            ma_owned: "{{ ma_owned | bool }}"
+            ma_entity_id: "{{ ma_entity }}"
       - stop: "Маршрут определён."
         response_variable: result
 
@@ -137,7 +150,7 @@ script:
                else route.entity_id }}
       - if: "{{ not target_entity or not has_value(target_entity) }}"
         then:
-          - stop: "Выбранная колонка недоступна. Проверьте подключение «Яндекс/AISIS»."
+          - stop: "Выбранная колонка недоступна в гостиной. Проверьте её комнату и подключение «Яндекс/AISIS»."
             error: true
       - variables:
           features: "{{ state_attr(target_entity, 'supported_features') | int(0) }}"

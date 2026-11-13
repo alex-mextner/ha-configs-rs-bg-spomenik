@@ -15,9 +15,10 @@ from homeassistant.setup import async_setup_component
 from homeassistant.helpers import (area_registry, category_registry, device_registry,
                                    entity_registry, floor_registry, issue_registry, label_registry)
 
-MA = "media_player.yandex_mini2_rajg_airplay"
+MA = "media_player.stantsiia_mini_gostinaia"
+AISIS_MA = "media_player.yandex_mini2_rajg_airplay"
 AISIS = "media_player.aisis_speaker_m00zrw3008rajg"
-STOCK = "media_player.yandex_station_m00zrw3008rajg"
+STOCK = "media_player.yandex_station_m0011hm00z86hg"
 CONNECTED = "sensor.aisis_speaker_m00zrw3008rajg_connected"
 NOTIFY = "notify.aisis_speaker_m00zrw3008rajg_notify"
 SELECTOR = "input_select.music_remote_speaker_backend"
@@ -38,13 +39,26 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
                          entity_registry, floor_registry, issue_registry, label_registry):
             await registry.async_load(self.hass)
         self.calls = []
+        areas = area_registry.async_get(self.hass)
+        self.living_room = areas.async_create("Гостиная").id
+        self.studio = areas.async_create("Студия").id
+        self.assertEqual(self.living_room, "gostinaia")
+        registry = entity_registry.async_get(self.hass)
+        for entity, area in ((STOCK, self.living_room), (MA, self.living_room),
+                             (AISIS, self.studio), (AISIS_MA, self.studio)):
+            entry = registry.async_get_or_create(
+                "media_player", "test", entity,
+                suggested_object_id=entity.split(".", 1)[1])
+            registry.async_update_entity(entry.entity_id, area_id=area)
         self.hass.states.async_set(SELECTOR, "Автоматически")
         self.set_player(MA, "idle", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue",
                         media_title="Old queue title")
         self.set_player(AISIS, "idle", features=AISIS_FEATURES, duid="M00ZRW3008RAJG")
+        self.set_player(AISIS_MA, "idle", active_queue="up32ec3884",
+                        app_id="music_assistant", source="Music Assistant Queue")
         self.hass.states.async_set(CONNECTED, "on")
-        self.set_player(STOCK, "unavailable", restored=True)
+        self.set_player(STOCK, "idle")
         self.hass.states.async_set(NOTIFY, "unknown")
         for domain, services in {
             "media_player": ["media_play", "media_pause", "media_next_track",
@@ -75,6 +89,13 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         data = {"supported_features": features, "volume_level": 0.5,
                 "is_volume_muted": False, **attributes}
         self.hass.states.async_set(entity, state, data)
+
+    def use_aisis(self):
+        entity_registry.async_get(self.hass).async_update_entity(
+            AISIS, area_id=self.living_room)
+        entity_registry.async_get(self.hass).async_update_entity(
+            AISIS_MA, area_id=self.living_room)
+        self.hass.states.async_set(SELECTOR, "AISIS")
 
     async def asyncTearDown(self):
         await self.hass.async_stop()
@@ -116,7 +137,7 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
             await self.command("play_pause")
         except ServiceNotFound:
             pass  # The first red run has no package yet; the observable call is still missing.
-        self.only_call("media_player", "media_play", AISIS)
+        self.only_call("media_player", "media_play", STOCK)
 
     async def test_actual_ma_playback_routes_pause_to_ma(self):
         self.set_player(MA, "playing", active_queue="up32ec3884",
@@ -135,22 +156,21 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.set_player(MA, "paused", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue",
                         media_title="Old MA song")
-        self.set_player(AISIS, "playing", features=AISIS_FEATURES,
-                        media_title="Native current song")
+        self.set_player(STOCK, "playing", media_title="Native current song")
         await self.command("next")
-        self.only_call("media_player", "media_next_track", AISIS)
+        self.only_call("media_player", "media_next_track", STOCK)
 
     async def test_external_ma_session_does_not_claim_the_remote(self):
         self.set_player(MA, "playing", active_queue=None,
                         app_id="External", source="AirPlay")
         await self.command("previous")
-        self.only_call("media_player", "media_previous_track", AISIS)
+        self.only_call("media_player", "media_previous_track", STOCK)
 
     async def test_external_session_with_stale_queue_is_not_ma_owned(self):
         self.set_player(MA, "playing", active_queue="up32ec3884",
                         app_id="External", source="AirPlay")
         await self.command("volume_up")
-        self.only_call("media_player", "volume_up", AISIS)
+        self.only_call("media_player", "volume_up", STOCK)
 
     async def test_ma_group_queue_keeps_commands_on_the_bound_player(self):
         self.set_player(MA, "playing", active_queue="syncgroup-living",
@@ -176,11 +196,13 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.only_call("media_player", "volume_set", STOCK, volume_level=0.3)
 
     async def test_forced_unavailable_backend_does_not_jump_to_aisis(self):
+        self.set_player(STOCK, "unavailable")
         self.hass.states.async_set(SELECTOR, "Яндекс")
         await self.rejected("play_pause")
         self.assertEqual(self.calls, [])
 
     async def test_unrelated_available_speaker_is_never_selected(self):
+        self.set_player(STOCK, "unavailable")
         self.hass.states.async_set(CONNECTED, "off")
         self.set_player("media_player.yandex_station_m10dst310hxnpk", "playing")
         await self.rejected("volume_up")
@@ -205,6 +227,7 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
 
     async def test_aisis_zero_volume_is_not_reported_as_mute(self):
+        self.use_aisis()
         await self.rejected("volume_set", volume_level=0)
         self.assertEqual(self.calls, [])
 
@@ -216,6 +239,7 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.only_call("media_player", "volume_mute", MA, is_volume_muted=False)
 
     async def test_unsupported_aisis_mute_and_stop_send_nothing(self):
+        self.use_aisis()
         for action in ["mute_toggle", "stop"]:
             with self.subTest(action=action):
                 await self.rejected(action)
@@ -230,16 +254,18 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_idle_info_does_not_read_the_stale_ma_title(self):
         await self.command("info")
-        self.only_call("notify", "send_message", NOTIFY,
-                       message="Сейчас музыка не играет.")
+        self.only_call("media_player", "play_media", STOCK,
+                       media_content_type="text",
+                       media_content_id="Сейчас музыка не играет.")
 
     async def test_ma_info_uses_actual_owner_but_speaks_on_the_speaker(self):
         self.set_player(MA, "playing", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue",
                         media_title="Current title", media_artist="Current artist")
         await self.command("info")
-        self.only_call("notify", "send_message", NOTIFY,
-                       message="Сейчас играет Current artist — Current title.")
+        self.only_call("media_player", "play_media", STOCK,
+                       media_content_type="text",
+                       media_content_id="Сейчас играет Current artist — Current title.")
 
     async def test_stock_info_uses_supported_text_adapter(self):
         self.hass.states.async_set(CONNECTED, "off")
@@ -253,12 +279,9 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.set_player(MA, "playing", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue")
         await self.command("bluetooth_enable")
-        self.assertEqual(self.calls, [
-            ("aisis_speaker", "send_directive", {
-                "duid": "M00ZRW3008RAJG", "name": "smart_speaker_bluetooth",
-                "arguments": {"enable": True},
-            })
-        ])
+        self.only_call("media_player", "play_media", STOCK,
+                       media_content_type="command",
+                       media_content_id="Включи Bluetooth")
 
     async def test_stock_bluetooth_uses_native_command_adapter(self):
         self.hass.states.async_set(CONNECTED, "off")
@@ -279,6 +302,7 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
 
     async def test_aisis_beeps_preserve_the_verified_iot_sound_payload(self):
+        self.use_aisis()
         for command, value in [("beep_on", True), ("beep_off", False)]:
             self.calls.clear()
             await self.command(command)
@@ -299,10 +323,43 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_resolve_reports_owner_without_any_external_service(self):
         result = await self.resolve()
-        self.assertEqual(result["entity_id"], AISIS)
-        self.assertEqual(result["speaker_backend"], "aisis")
+        self.assertEqual(result["entity_id"], STOCK)
+        self.assertEqual(result["speaker_backend"], "yandex")
         self.assertEqual(result["owner"], "speaker")
         self.assertEqual(self.calls, [])
+
+    async def test_playing_studio_aisis_and_ma_cannot_take_living_room_keys(self):
+        self.set_player(AISIS, "playing", features=AISIS_FEATURES)
+        self.set_player(AISIS_MA, "playing", active_queue="up32ec3884",
+                        app_id="music_assistant", source="Music Assistant Queue")
+        await self.command("volume_up")
+        self.only_call("media_player", "volume_up", STOCK)
+
+    async def test_explicit_aisis_choice_is_rejected_while_it_is_in_studio(self):
+        self.hass.states.async_set(SELECTOR, "AISIS")
+        await self.rejected("volume_up")
+
+    async def test_unknown_aisis_room_is_not_an_automatic_fallback(self):
+        self.set_player(STOCK, "unavailable")
+        entity_registry.async_get(self.hass).async_update_entity(AISIS, area_id=None)
+        await self.rejected("play_pause")
+
+    async def test_aisis_can_be_used_after_explicit_move_to_living_room(self):
+        self.use_aisis()
+        self.set_player(AISIS_MA, "playing", active_queue="up32ec3884",
+                        app_id="music_assistant", source="Music Assistant Queue")
+        self.set_player(MA, "playing", active_queue="old-stock",
+                        app_id="music_assistant", source="Music Assistant Queue")
+        await self.command("next")
+        self.only_call("media_player", "media_next_track", AISIS_MA)
+
+    async def test_stock_ma_owner_does_not_select_studio_airplay(self):
+        self.set_player(MA, "playing", active_queue=STOCK,
+                        app_id="music_assistant", source="Music Assistant Queue")
+        self.set_player(AISIS_MA, "playing", active_queue="up32ec3884",
+                        app_id="music_assistant", source="Music Assistant Queue")
+        await self.command("next")
+        self.only_call("media_player", "media_next_track", MA)
 
 
 if __name__ == "__main__":
