@@ -4,14 +4,16 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import MappingProxyType
 
 import yaml
 
 from homeassistant import loader
-from homeassistant.config_entries import ConfigEntries
+from homeassistant.config_entries import ConfigEntries, ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.setup import async_setup_component
+from homeassistant.helpers.entity import entity_sources
 from homeassistant.helpers import (area_registry, category_registry, device_registry,
                                    entity_registry, floor_registry, issue_registry, label_registry)
 
@@ -22,6 +24,11 @@ STOCK = "media_player.yandex_station_m0011hm00z86hg"
 CONNECTED = "sensor.aisis_speaker_m00zrw3008rajg_connected"
 NOTIFY = "notify.aisis_speaker_m00zrw3008rajg_notify"
 SELECTOR = "input_select.music_remote_speaker_backend"
+PREFERRED = "input_text.music_remote_ma_selected"
+LAST = "input_text.music_remote_ma_last"
+TV_MA = "media_player.gostinaia"
+LAPTOP_MA = "media_player.noutbuk"
+GROUP = "media_player.ma_test_group"
 FEATURES = 1 | 4 | 8 | 16 | 32 | 512 | 1024 | 4096 | 16384
 AISIS_FEATURES = 17461
 PACKAGE = Path(__file__).resolve().parents[2] / "packages/music_remote.yaml"
@@ -43,12 +50,31 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.living_room = areas.async_create("Гостиная").id
         self.studio = areas.async_create("Студия").id
         self.assertEqual(self.living_room, "gostinaia")
+        self.ma_entry = ConfigEntry(
+            data={}, options={}, domain="music_assistant", title="Fixture MA",
+            source="user", unique_id=None, version=1, minor_version=1,
+            discovery_keys=MappingProxyType({}), subentries_data=[])
+        # Register fixture provenance, as HA's MockConfigEntry.add_to_hass does,
+        # without starting a real Music Assistant client or HTTP dependencies.
+        self.hass.config_entries._entries[self.ma_entry.entry_id] = self.ma_entry
+        self.ma_player_ids = {
+            MA: STOCK, AISIS_MA: "up32ec3884", TV_MA: "cast-tv",
+            LAPTOP_MA: "laptop-local", GROUP: "syncgroup-living"}
         registry = entity_registry.async_get(self.hass)
         for entity, area in ((STOCK, self.living_room), (MA, self.living_room),
-                             (AISIS, self.studio), (AISIS_MA, self.studio)):
+                             (AISIS, self.studio), (AISIS_MA, self.studio),
+                             (TV_MA, self.living_room), (LAPTOP_MA, self.studio),
+                             (GROUP, self.living_room)):
+            kwargs = {}
+            if entity in self.ma_player_ids:
+                device = device_registry.async_get(self.hass).async_get_or_create(
+                    config_entry_id=self.ma_entry.entry_id,
+                    identifiers={("music_assistant", self.ma_player_ids[entity])})
+                kwargs = {"config_entry": self.ma_entry, "device_id": device.id}
+                entity_sources(self.hass)[entity] = {"domain": "music_assistant"}
             entry = registry.async_get_or_create(
-                "media_player", "test", entity,
-                suggested_object_id=entity.split(".", 1)[1])
+                "media_player", "music_assistant" if kwargs else "test", entity,
+                suggested_object_id=entity.split(".", 1)[1], **kwargs)
             registry.async_update_entity(entry.entity_id, area_id=area)
         self.hass.states.async_set(SELECTOR, "Автоматически")
         self.set_player(MA, "idle", active_queue="up32ec3884",
@@ -71,6 +97,11 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
                 self.register_boundary(domain, service)
         self.package = yaml.safe_load(PACKAGE.read_text()) if PACKAGE.exists() else {}
         if self.package:
+            if self.package.get("input_text"):
+                self.assertTrue(await async_setup_component(
+                    self.hass, "input_text", {"input_text": self.package["input_text"]}))
+            self.hass.states.async_set(PREFERRED, "")
+            self.hass.states.async_set(LAST, "")
             loaded = await async_setup_component(
                 self.hass, "script", {"script": self.package["script"]}
             )
@@ -147,12 +178,14 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.only_call("media_player", "media_pause", MA)
 
     async def test_paused_ma_resumes_when_native_is_idle(self):
+        self.hass.states.async_set(LAST, MA)
         self.set_player(MA, "paused", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue")
         await self.command("play_pause")
         self.only_call("media_player", "media_play", MA)
 
     async def test_native_playing_wins_over_old_paused_ma(self):
+        self.hass.states.async_set(LAST, MA)
         self.set_player(MA, "paused", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue",
                         media_title="Old MA song")
@@ -328,12 +361,12 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["owner"], "speaker")
         self.assertEqual(self.calls, [])
 
-    async def test_playing_studio_aisis_and_ma_cannot_take_living_room_keys(self):
+    async def test_ma_playing_on_studio_output_controls_ma_in_music_mode(self):
         self.set_player(AISIS, "playing", features=AISIS_FEATURES)
         self.set_player(AISIS_MA, "playing", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue")
         await self.command("volume_up")
-        self.only_call("media_player", "volume_up", STOCK)
+        self.only_call("media_player", "volume_up", AISIS_MA)
 
     async def test_explicit_aisis_choice_is_rejected_while_it_is_in_studio(self):
         self.hass.states.async_set(SELECTOR, "AISIS")
@@ -344,8 +377,9 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         entity_registry.async_get(self.hass).async_update_entity(AISIS, area_id=None)
         await self.rejected("play_pause")
 
-    async def test_aisis_can_be_used_after_explicit_move_to_living_room(self):
+    async def test_explicit_ma_choice_can_select_the_aisis_output(self):
         self.use_aisis()
+        self.hass.states.async_set(PREFERRED, AISIS_MA)
         self.set_player(AISIS_MA, "playing", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue")
         self.set_player(MA, "playing", active_queue="old-stock",
@@ -353,13 +387,159 @@ class MusicRemoteTests(unittest.IsolatedAsyncioTestCase):
         await self.command("next")
         self.only_call("media_player", "media_next_track", AISIS_MA)
 
-    async def test_stock_ma_owner_does_not_select_studio_airplay(self):
+    async def test_explicit_stock_ma_choice_wins_among_two_outputs(self):
+        self.hass.states.async_set(PREFERRED, MA)
         self.set_player(MA, "playing", active_queue=STOCK,
                         app_id="music_assistant", source="Music Assistant Queue")
         self.set_player(AISIS_MA, "playing", active_queue="up32ec3884",
                         app_id="music_assistant", source="Music Assistant Queue")
         await self.command("next")
         self.only_call("media_player", "media_next_track", MA)
+
+
+    def set_ma(self, entity, state="playing", queue=None, **attributes):
+        self.set_player(entity, state, active_queue=queue or self.ma_player_ids[entity],
+                        app_id="music_assistant", source="Music Assistant Queue",
+                        **attributes)
+
+    async def test_ma_on_tv_owns_music_controls_independent_of_speaker(self):
+        self.set_ma(TV_MA)
+        await self.command("play_pause")
+        self.only_call("media_player", "media_pause", TV_MA)
+
+    async def test_ma_on_laptop_works_without_a_living_room_speaker(self):
+        self.set_player(STOCK, "unavailable")
+        self.set_ma(LAPTOP_MA)
+        await self.command("next")
+        self.only_call("media_player", "media_next_track", LAPTOP_MA)
+
+    async def test_native_studio_playback_without_ma_does_not_take_default(self):
+        self.set_player(AISIS, "playing", features=AISIS_FEATURES)
+        await self.command("volume_up")
+        self.only_call("media_player", "volume_up", STOCK)
+
+    async def test_canonical_wrapper_with_ma_attributes_is_not_a_real_ma_entity(self):
+        self.set_player("media_player.fake_tv_wrapper", "playing",
+                        active_queue="cast-tv", app_id="music_assistant",
+                        source="Music Assistant Queue")
+        await self.command("next")
+        self.only_call("media_player", "media_next_track", STOCK)
+
+    async def test_restored_ma_player_cannot_own_music_controls(self):
+        self.set_ma(TV_MA, restored=True)
+        await self.command("play_pause")
+        self.only_call("media_player", "media_play", STOCK)
+
+    async def test_explicit_ma_selection_wins_among_active_outputs(self):
+        self.set_ma(TV_MA)
+        self.set_ma(LAPTOP_MA)
+        self.hass.states.async_set(PREFERRED, TV_MA)
+        await self.command("volume_up")
+        self.only_call("media_player", "volume_up", TV_MA)
+
+    async def test_last_controlled_ma_context_wins_among_active_outputs(self):
+        self.set_ma(TV_MA)
+        self.set_ma(LAPTOP_MA)
+        self.hass.states.async_set(LAST, TV_MA)
+        await self.command("previous")
+        self.only_call("media_player", "media_previous_track", TV_MA)
+
+    async def test_auto_uses_most_recent_play_transition_not_metadata_updates(self):
+        self.set_ma(TV_MA)
+        self.set_ma(LAPTOP_MA)
+        self.set_ma(TV_MA, media_title="A metadata refresh must not take the remote")
+        result = await self.command("volume_down")
+        self.only_call("media_player", "volume_down", LAPTOP_MA)
+        self.assertEqual(result["ma_selection"], "latest_active")
+
+    async def test_inactive_or_unavailable_preference_does_not_mask_active_ma(self):
+        self.set_ma(TV_MA, "unavailable")
+        self.set_ma(LAPTOP_MA)
+        self.hass.states.async_set(PREFERRED, TV_MA)
+        await self.command("next")
+        self.only_call("media_player", "media_next_track", LAPTOP_MA)
+
+    async def test_unrelated_paused_queue_does_not_replace_stock_default(self):
+        self.set_ma(TV_MA, "paused")
+        await self.command("play_pause")
+        self.only_call("media_player", "media_play", STOCK)
+
+    async def test_explicit_paused_context_can_resume(self):
+        self.set_ma(TV_MA, "paused")
+        self.hass.states.async_set(PREFERRED, TV_MA)
+        await self.command("play_pause")
+        self.only_call("media_player", "media_play", TV_MA)
+
+    async def test_pause_then_play_retains_the_successfully_controlled_ma_queue(self):
+        self.set_ma(TV_MA)
+        await self.command("play_pause")
+        self.only_call("media_player", "media_pause", TV_MA)
+        self.assertEqual(self.hass.states.get(LAST).state, TV_MA)
+        self.calls.clear()
+        self.set_ma(TV_MA, "paused")
+        await self.command("play_pause")
+        self.only_call("media_player", "media_play", TV_MA)
+
+    async def test_other_active_ma_wins_over_a_paused_context(self):
+        self.set_ma(TV_MA, "paused")
+        self.set_ma(LAPTOP_MA)
+        self.hass.states.async_set(PREFERRED, TV_MA)
+        await self.command("next")
+        self.only_call("media_player", "media_next_track", LAPTOP_MA)
+
+    async def test_buffering_ma_is_an_active_owner_and_can_be_paused(self):
+        self.set_ma(TV_MA, "buffering")
+        await self.command("play_pause")
+        self.only_call("media_player", "media_pause", TV_MA)
+
+    async def test_one_group_queue_uses_its_controller_not_a_newer_member(self):
+        self.set_ma(GROUP, queue="syncgroup-living")
+        self.set_ma(MA, queue="syncgroup-living")
+        self.set_ma(TV_MA, queue="syncgroup-living")
+        result = await self.command("volume_up")
+        self.only_call("media_player", "volume_up", GROUP)
+        self.assertEqual(result["ma_active_queues"], 1)
+
+    async def test_explicit_group_member_keeps_its_selected_volume_target(self):
+        self.set_ma(GROUP, queue="syncgroup-living")
+        self.set_ma(MA, queue="syncgroup-living")
+        self.hass.states.async_set(PREFERRED, MA)
+        await self.command("volume_up")
+        self.only_call("media_player", "volume_up", MA)
+
+    async def test_failed_ma_command_does_not_replace_the_last_context(self):
+        self.set_ma(TV_MA)
+        self.register_boundary("media_player", "media_next_track", fail=True)
+        with self.assertRaisesRegex(HomeAssistantError, "transport rejected"):
+            await self.command("next")
+        self.assertEqual(self.hass.states.get(LAST).state, "")
+
+    async def test_ma_selection_is_a_real_entity_selector_without_playback(self):
+        await self.hass.services.async_call(
+            "script", "music_remote_select_ma_player", {"player": TV_MA},
+            blocking=True, return_response=True)
+        self.assertEqual(self.hass.states.get(PREFERRED).state, TV_MA)
+        self.assertEqual(self.calls, [])
+        fields = self.package["script"]["music_remote_select_ma_player"]["fields"]
+        self.assertEqual(fields["player"]["selector"]["entity"]["integration"],
+                         "music_assistant")
+
+    async def test_clearing_ma_selection_returns_to_automatic_context(self):
+        self.hass.states.async_set(PREFERRED, TV_MA)
+        self.hass.states.async_set(LAST, LAPTOP_MA)
+        await self.hass.services.async_call(
+            "script", "music_remote_select_ma_player", {"player": ""},
+            blocking=True, return_response=True)
+        self.assertEqual(self.hass.states.get(PREFERRED).state, "")
+        self.assertEqual(self.hass.states.get(LAST).state, "")
+        self.assertEqual(self.calls, [])
+
+    async def test_ma_info_from_another_output_still_speaks_on_stock_speaker(self):
+        self.set_ma(TV_MA, media_title="TV music", media_artist="Artist")
+        await self.command("info")
+        self.only_call("media_player", "play_media", STOCK,
+                       media_content_type="text",
+                       media_content_id="Сейчас играет Artist — TV music.")
 
 
 if __name__ == "__main__":
