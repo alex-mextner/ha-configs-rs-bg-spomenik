@@ -41,7 +41,10 @@ class IrReceiver:
         self.mapper = RemoteMapper()
         self.last_received = None
         self.last_error = None
-        self._config = SimpleNamespace(dps=lambda: [])
+        self._config = SimpleNamespace(
+            dps=lambda: [],
+            unique_id=lambda device_id: f"ekf_ir_observer_{runtime.entry.entry_id}_{device_id}",
+        )
         self.entity_id = "event.ekf_universal_remote"
         self.unsub_services = self.hass.bus.async_listen("call_service", self._service_called)
 
@@ -49,11 +52,14 @@ class IrReceiver:
         data = await self.store.async_load() or {}
         self.validated = data.get("validated") is True
         self.validated_hub = data.get("hub")
-        self.enabled = self.validated and data.get("enabled") is True
+        self.enabled = data.get("enabled") is True
+
+    def _storage_data(self):
+        return {"validated": self.validated, "hub": self.validated_hub,
+                "enabled": self.enabled}
 
     async def _save(self):
-        await self.store.async_save({"validated": self.validated, "hub": self.validated_hub,
-                                     "enabled": self.enabled})
+        await self.store.async_save(self._storage_data())
 
     def add_callback(self, callback):
         self.callbacks.append(callback)
@@ -215,9 +221,16 @@ class IrReceiver:
             return
         if not self.enabled or now < self.ignore_until or now < self.manual_until:
             return
-        self.last_received = time.time()
         self.armed = False
-        for name in self.mapper.feed(frames, now):
+        names = self.mapper.feed(frames, now)
+        if not names:
+            return
+        self.last_received = time.time()
+        if not self.validated:
+            self.validated = True
+            self.validated_hub = self.device.unique_id
+            self.store.async_delay_save(self._storage_data, 1)
+        for name in names:
             self._notify(name)
 
     async def async_before_send(self):
@@ -256,15 +269,13 @@ class IrReceiver:
                 await asyncio.sleep(5)
 
     async def async_start(self, _hass=None):
-        if not self._closing and self.enabled and self.validated and (self.task is None or self.task.done()):
+        if not self._closing and self.enabled and (self.task is None or self.task.done()):
             self.task = self.hass.async_create_background_task(self._loop(), "ekf_ir_receiver")
         self._notify()
 
     async def async_set_enabled(self, enabled):
         if enabled:
             await self._attach()
-            if not self.validated or self.validated_hub != self.device.unique_id:
-                raise HomeAssistantError("First verify a physical universal remote button with probe_remote_receive")
             self.enabled = True
             await self._save()
             await self.async_start()

@@ -6,7 +6,7 @@ import struct
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import homeassistant  # Install HA's schema compatibility before integration imports.
 from custom_components.ekf_appliances.ir_decode import RemoteMapper, decode_frames
@@ -114,7 +114,8 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
         self.device = FakeDevice()
         self.remote = SimpleNamespace(_device=self.device, _send_dp=SimpleNamespace(id="201"),
                                       _receive_dp=SimpleNamespace(id="202"), _lock=asyncio.Lock())
-        self.store = SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock())
+        self.store = SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock(),
+                                     async_delay_save=Mock())
         self.hass = SimpleNamespace(
             data={REMOTE_COMPONENT: SimpleNamespace(get_entity=lambda _: self.remote)},
             loop=asyncio.get_running_loop(),
@@ -162,11 +163,58 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.device.commands, ["study", "study_exit"])
         self.assertIsNone(self.receiver.probe_waiter)
 
-    async def test_enable_without_physical_verification_is_rejected(self):
-        with self.assertRaises(Exception):
-            await self.receiver.async_set_enabled(True)
-        self.assertFalse(self.receiver.enabled)
-        self.assertEqual(self.device.commands, [])
+    async def test_opt_in_can_listen_until_first_known_press_without_probe(self):
+        await self.receiver.async_set_enabled(True)
+        await asyncio.sleep(0.01)
+        self.assertTrue(self.receiver.enabled)
+        self.assertFalse(self.receiver.validated)
+        self.assertEqual(self.device.commands, ["study"])
+        self.assertFalse(self.receiver.runtime.transport._lock.locked())
+        self.assertFalse(self.remote._lock.locked())
+        self.assertEqual(self.events, [])
+        self.store.async_save.assert_awaited_with(
+            {"enabled": True, "validated": False, "hub": None}
+        )
+
+    async def test_explicit_unvalidated_opt_in_survives_reload(self):
+        self.store.async_load.return_value = {"enabled": True, "validated": False, "hub": None}
+        await self.receiver.async_load()
+        await self.receiver.async_start()
+        await asyncio.sleep(0.01)
+        self.assertTrue(self.receiver.enabled)
+        self.assertFalse(self.receiver.validated)
+        self.assertEqual(self.device.commands, ["study"])
+
+    async def test_first_known_press_validates_and_saves_existing_mapping(self):
+        await self.receiver.async_set_enabled(True)
+        await asyncio.sleep(0.01)
+        self.receiver.on_receive({"202": code(command=0xEA15)}, False)
+        self.assertEqual(self.events, ["ok"])
+        self.assertTrue(self.receiver.validated)
+        self.assertEqual(self.receiver.validated_hub, self.device.unique_id)
+        self.assertGreater(self.receiver.last_received, 0)
+        self.store.async_delay_save.assert_called_once()
+        snapshot, delay = self.store.async_delay_save.call_args.args
+        self.assertEqual(snapshot(), {"enabled": True, "validated": True,
+                                     "hub": self.device.unique_id})
+        self.assertEqual(delay, 1)
+        self.receiver.on_receive({"202": code()}, False)
+        self.store.async_delay_save.assert_called_once()
+
+    async def test_unknown_full_poll_and_reflection_cannot_validate_listener(self):
+        await self.receiver.async_set_enabled(True)
+        await asyncio.sleep(0.01)
+        self.receiver.on_receive({"202": code(address=0x0707)}, False)
+        self.receiver.on_receive({"202": code()}, True)
+        self.receiver._service_called(SimpleNamespace(data={
+            "domain": "remote", "service": "send_command",
+            "service_data": {"entity_id": "remote.ekf", "command": "known"}
+        }))
+        self.receiver.on_receive({"202": code()}, False)
+        self.assertFalse(self.receiver.validated)
+        self.assertIsNone(self.receiver.last_received)
+        self.assertEqual(self.events, [])
+        self.store.async_delay_save.assert_not_called()
 
     async def test_queued_native_command_cannot_be_overwritten_by_rearm(self):
         await self.receiver._attach()
