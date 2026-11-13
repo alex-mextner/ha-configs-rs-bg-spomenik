@@ -23,5 +23,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Remove entities; unloading must not change appliance power."""
+    for pair in entry.runtime_data.power_pairs:
+        await pair.close()
     await entry.runtime_data.receiver.async_close()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

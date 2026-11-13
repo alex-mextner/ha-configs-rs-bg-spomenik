@@ -15,7 +15,7 @@ Add **EKF Appliances** in Devices & services. Select:
 | `projector_off_script` | `script`, optional | Defaults to `script.projector_turn_off` |
 | `tv_entity_id` | native Samsung `media_player`, optional | Existing Samsung LAN backend; empty disables the TV adapter |
 
-Existing entities can be selected while unavailable. Reconfigure preserves identities when the selected connections still refer to the same appliances. No setup, reload, state restoration, or sensor update sends IR.
+Existing entities can be selected while unavailable. Reconfigure preserves identities when the selected connections still refer to the same appliances. Setup itself sends no IR. After HA is running, the paired-power controller reconciles a known display/player mismatch from actual feedback. State restoration and unknown readings never represent a button press.
 
 The temperature sensor must report a recognized temperature unit; unknown, unavailable, malformed, unitless, and non-finite values produce no current-temperature reading.
 
@@ -25,7 +25,7 @@ The temperature sensor must report a recognized temperature unit; unknown, unava
 
 The first setup defaults to off, 24°C, auto fan, no swing/preset, and previous mode cool. Later reloads restore the previous assumed mode and desired settings without transmitting. The native target temperature is persisted separately from HA's display-unit conversion. A legacy Comfort preset restores as None while preserving the other valid settings; restoration still sends no IR commands.
 
-**Projector:** media power, relative volume, and play/pause toggle; twelve raw buttons for power, play/pause, source cycle, up/down/left/right, menu, back, volume down/up, and mute. Mute is a raw toggle button, not an absolute media-player mute capability. No absolute volume, discrete input selection, or unverified OK command is invented.
+**Projector:** media power, relative volume, and play/pause toggle; twelve saved raw buttons for power, play/pause, source cycle, up/down/left/right, menu, back, volume down/up, and mute. Mute is a raw toggle button, not an absolute media-player mute capability. No absolute volume or discrete input selection is assumed. A separate native OK button now sends extended NEC 00 BD 0D F2. This additional key comes from [IRDB Sharp/Unknown_GJ210 device0/subdevice189](https://github.com/probonopd/irdb/blob/master/codes/Sharp/Unknown_GJ210/0%2C189.csv), whose power, menu, arrows and volume codes match eight saved keys. It was not present in the ESPHome capture; its physical response still requires verification. Kodi OK uses native Input.Select independently.
 
 Media power calls the existing named scripts and waits for measured HDMI feedback. Repeated requests share the pending transition, while an opposite request waits and rechecks the observed state. The existing off script sends a second POWER three seconds later only if HDMI still reports on. The compatibility helper follows measured feedback; it does not supply the player state.
 
@@ -35,9 +35,9 @@ Select the existing **Samsung Smart TV** media player in reconfigure. The select
 
 The adapter uses one discrete Samsung32 ON (`E0E09966`) or OFF (`E0E019E6`) frame through the shared EKF transport. Both were verified on this UE48J5500 with the native integration enabled. Frames use the same timings as the verified existing ON automation: 4480 µs header, 560 µs marks/zero spaces, 1680 µs one spaces, 108080 µs total including the final space. They are generated from address/command bits and checked against a literal decoded timing fixture; opaque base64 is not copied into the implementation. An explicit toggle from unknown state sends one `E0E040BF` frame.
 
-A passive GET of the selected host's `/api/v2/` endpoint on port 8001 runs every five seconds with a two-second timeout. A 200 response whose `device.modelName` matches the saved native model reports on. Timeout or connection refused reports off. Unexpected status, malformed data, another model, DNS failure, or another ambiguous error reports unknown. This measures network reachability, not the physical panel: a LAN failure can resemble standby. It never opens a control WebSocket. The native integration's slower power status cannot override this observation.
+A passive GET of the selected host's `/api/v2/` endpoint on port 8001 runs every five seconds with a two-second timeout. A 200 response whose `device.modelName` matches the saved native model reports on. Three consecutive endpoint timeouts/refusals/host-unreachable observations report off; a single missed response retains the previous observation. A timeout after HTTP connected is ambiguous, not off. Unexpected status, malformed data, another model, DNS failure, or another ambiguous error reports unknown. This measures network reachability, not the physical panel: a LAN failure can resemble standby. It never opens a control WebSocket. The native integration's slower power status cannot override this observation.
 
-Power requests share a pending task until feedback or a 35-second deadline. Repeated on/off and power-button clicks do not resend while that task is pending. An opposite request waits and rechecks feedback. Known target states are idempotent; verified discrete ON/OFF can also be requested from unknown state. Commands never optimistically change the displayed state. Failure to observe the requested state raises a clear error without another transmission. Caller cancellation keeps the pending guard; removing the entity cancels the transition, and config-entry unload stops the coordinator. Canonical entity renames keep polling active.
+Power requests share a pending task until feedback or a 75-second deadline. Repeated on/off and power-button clicks do not resend while that task is pending. An opposite request waits and rechecks feedback. Known target states are idempotent; verified discrete ON/OFF can also be requested from unknown state. Commands never optimistically change the displayed state. Failure to observe the requested state raises a clear error without another transmission. Caller cancellation keeps the pending guard; removing the entity cancels the transition, and config-entry unload stops the coordinator. Canonical entity renames keep polling active.
 
 Source, volume, mute, channel and media requests are forwarded through public HA services to the selected native backend. The supported feature mask is limited to its existing capabilities. Native ON/OFF services are never called. If passive feedback is unknown but the native backend still reports on, its non-power controls remain usable; a known passive off state takes precedence. The adapter does not improve or claim physical verification of native non-power commands.
 
@@ -52,7 +52,7 @@ The adapter attaches to the already validated public `Entity.device_entry`, pres
 | Projector command button | `<entry_id>_projector_<key>` |
 | Optional Samsung player | `<entry_id>_samsung_<native_unique_id>` |
 
-Button keys: `power`, `play_pause`, `source`, `up`, `down`, `left`, `right`, `menu`, `back`, `vol_down`, `mute`, `vol_up`.
+Button keys: `power`, `play_pause`, `source`, `up`, `down`, `left`, `right`, `menu`, `back`, `vol_down`, `mute`, `vol_up`, `ok`.
 
 Device identifiers are `(ekf_appliances, <entry_id>_haier)` and `(ekf_appliances, <entry_id>_projector)`. Both link through the configured remote's device when its registry identifiers are available. Initial entity IDs depend on HA naming and existing registry entries; migrate by unique ID.
 
@@ -87,3 +87,15 @@ The unrelated repository-wide suite needs absent development environments and wa
 ## Health/Filter compatibility
 
 Health/Filter is disabled in every Haier frame, including OFF. The unsupported Comfort preset is neither offered nor accepted. [Upstream issue #1894](https://github.com/crankyoldgit/IRremoteESP8266/issues/1894) reports a Haier model displaying the cooling indicator despite a correctly encoded heat mode when byte 3 bit 1 (Health) is enabled. Its original working heat capture is an independent regression fixture; it is a different model and does not by itself establish this unit's physical behavior. Heat remains native mode 4, cool mode 1, and full-state Power command 5.
+
+## Fixed media pairs
+
+The living-room TV is permanently paired with its Chromecast, and the projector with Kodi. Remote targeting is independent of these links: a temporary projector or native-menu mode cannot change the TV's playback owner. The canonical television selects only its active Music Assistant queue, Google Cast session or Android TV Remote backend. Kodi is never a TV playback or volume fallback.
+
+Power synchronization watches two independent observations for each pair. Samsung uses the matching passive identity endpoint; Chromecast uses Android TV Remote's pushed on/off state. Google Cast's off/idle playback state is never used as hardware power. The projector uses its matching HDMI display and Kodi uses the authenticated host bridge GET /kodi/status, which reports the actual systemd unit/process state. A failed or transitional unit, missing process, stale poll or network outage is unknown instead of a manufactured off state.
+
+Explicit canonical power requests drive both partners. An observed external transition (TV remote, Chromecast remote, projector remote, Kodi start or quit) drives its partner. Duplicates and echoes share one request. An opposite request takes precedence over delayed confirmation from the previous request, and each physical side is attempted only once per intent. A request finishes only after both states confirm it; failure is exposed through power_sync_error without optimistically changing either entity. Projector shutdown retains the existing fresh HDMI and 30-second stable-on guards before its two POWER frames.
+
+On startup, the first complete pair of live observations is reconciled using the physical display; an explicit request during startup takes precedence. Unloading cancels monitoring and emits no power commands. Projector commands require known, fresh HDMI state; Samsung's discrete ON/OFF remains safe to request when its endpoint is unknown. The host Kodi launcher allows 90 seconds for HDMI so an externally started Kodi cannot prematurely select its headless windowing mode during projector boot.
+
+The implementation does not modify the native Samsung, Android TV Remote or Google Cast integrations and contains no universal remote key mapping.

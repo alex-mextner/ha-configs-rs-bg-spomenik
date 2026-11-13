@@ -1,4 +1,4 @@
-"""Every verified projector key, including navigation and source cycling."""
+"""Projector keys, including navigation and source cycling."""
 from homeassistant.components.button import ButtonEntity
 
 from .entity import EkfEntity
@@ -9,7 +9,7 @@ NAMES = {
     "power":"Power", "play_pause":"Play pause", "source":"Source",
     "up":"Up", "down":"Down", "left":"Left", "right":"Right",
     "menu":"Menu", "back":"Back", "vol_down":"Volume down",
-    "mute":"Mute", "vol_up":"Volume up",
+    "mute":"Mute", "vol_up":"Volume up", "ok":"OK",
 }
 
 
@@ -26,7 +26,7 @@ class ProjectorButton(EkfEntity, ButtonEntity):
         super().__init__(runtime, "projector", f"projector_{command}")
         self.command = command
         self._attr_name = NAMES[command]
-        self._attr_suggested_object_id = f"ekf_projector_{command}"
+        self._attr_suggested_object_id = "projector_ok" if command == "ok" else f"ekf_projector_{command}"
 
     async def async_press(self) -> None:
         await self.runtime.async_send_projector(self.command)

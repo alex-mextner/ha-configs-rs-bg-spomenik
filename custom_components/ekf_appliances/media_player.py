@@ -12,13 +12,16 @@ from homeassistant.helpers.event import async_track_state_change_event
 from .const import CONF_TV_ENTITY_ID
 from .entity import EkfEntity
 from .runtime import ApplianceRuntime
+from .paired_media import install_power_pairs
 from .samsung_tv import SamsungTvMediaPlayer
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    entities = [ProjectorMediaPlayer(entry.runtime_data)]
+    projector = ProjectorMediaPlayer(entry.runtime_data)
+    entities = [projector]
+    television = None
     if entry.data.get(CONF_TV_ENTITY_ID):
         try:
             television = SamsungTvMediaPlayer(entry.runtime_data)
@@ -28,6 +31,7 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
             await television.coordinator.async_config_entry_first_refresh()
             entities.append(television)
     async_add_entities(entities)
+    install_power_pairs(entry.runtime_data, projector, television)
 
 
 class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
@@ -71,20 +75,80 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
         await self.runtime.async_cancel_projector_power()
         await super().async_will_remove_from_hass()
 
+    @property
+    def extra_state_attributes(self):
+        pair = self.runtime.projector_power_pair
+        return {
+            "paired_player_entity_id": self.kodi_entity_id,
+            "power_sync_target": pair.target if pair else None,
+            "power_sync_error": pair.last_error if pair else None,
+        }
+
     async def async_toggle(self) -> None:
-        await self.runtime.async_projector_power(None)
+        observed = self.runtime.projector_power_state
+        if observed is None:
+            await self.runtime.async_projector_power(None)
+        else:
+            await self._async_pair_power(not observed)
+
+    async def _async_pair_power(self, target: bool) -> None:
+        if self.runtime.projector_power_state is None:
+            # Retain the absolute-power safety contract: no Kodi start and no
+            # guessed projector toggle when HDMI cannot establish direction.
+            await self.runtime.async_projector_power(target)
+            return
+        if pair := self.runtime.projector_power_pair:
+            await pair.request(target)
+        else:
+            await self.runtime.async_projector_power(target)
 
     async def async_turn_on(self) -> None:
-        await self.runtime.async_projector_power(True)
+        await self._async_pair_power(True)
 
     async def async_turn_off(self) -> None:
-        await self.runtime.async_projector_power(False)
+        await self._async_pair_power(False)
+
+    @property
+    def supported_features(self):
+        features = self._attr_supported_features
+        kodi = self.runtime.hass.states.get(self.kodi_entity_id) if self.kodi_entity_id else None
+        if kodi is not None:
+            features |= MediaPlayerEntityFeature(int(kodi.attributes.get("supported_features", 0))) & (
+                MediaPlayerEntityFeature.VOLUME_SET | MediaPlayerEntityFeature.VOLUME_MUTE
+            )
+        return features
 
     async def async_volume_up(self) -> None:
-        await self.runtime.async_send_projector("vol_up")
+        if self.kodi_entity_id:
+            await self._async_kodi_action("volume_up")
+        else:
+            await self.runtime.async_send_projector("vol_up")
 
     async def async_volume_down(self) -> None:
-        await self.runtime.async_send_projector("vol_down")
+        if self.kodi_entity_id:
+            await self._async_kodi_action("volume_down")
+        else:
+            await self.runtime.async_send_projector("vol_down")
+
+    async def async_set_volume_level(self, volume: float) -> None:
+        if not self.kodi_entity_id:
+            raise HomeAssistantError("The native projector has no observed absolute volume")
+        await self._async_kodi_action("volume_set", volume_level=volume)
+
+    async def async_mute_volume(self, mute: bool) -> None:
+        if not self.kodi_entity_id:
+            raise HomeAssistantError("The native projector has no observed mute state")
+        await self._async_kodi_action("volume_mute", is_volume_muted=mute)
+
+    @property
+    def volume_level(self) -> float | None:
+        value = self._kodi_attribute("volume_level")
+        return value if type(value) in (int, float) and 0 <= value <= 1 else None
+
+    @property
+    def is_volume_muted(self) -> bool | None:
+        value = self._kodi_attribute("is_volume_muted")
+        return value if isinstance(value, bool) else None
 
     @property
     def kodi_entity_id(self) -> str | None:
@@ -124,13 +188,13 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
     def media_position_updated_at(self) -> datetime | None:
         return self._kodi_attribute("media_position_updated_at")
 
-    async def _async_kodi_action(self, service: str) -> None:
+    async def _async_kodi_action(self, service: str, **data) -> None:
         if self.runtime.projector_power_state is not True:
             raise HomeAssistantError("Projector HDMI power is not confirmed")
         if self._kodi_state is None:
             raise HomeAssistantError("The configured Kodi player is not running")
         await self.runtime.hass.services.async_call(
-            "media_player", service, {"entity_id": self.kodi_entity_id}, blocking=True
+            "media_player", service, {"entity_id": self.kodi_entity_id, **data}, blocking=True
         )
 
     async def async_media_play_pause(self) -> None:

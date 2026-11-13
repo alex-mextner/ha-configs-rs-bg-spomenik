@@ -104,15 +104,22 @@ class ProjectorProtocolTests(unittest.TestCase):
         expected = {"power":0x01,"play_pause":0x5F,"source":0x04,"up":0x0B,
                     "down":0x0F,"left":0x49,"right":0x4A,"menu":0x0A,
                     "back":0x54,"vol_down":0x10,"mute":0x6A,"vol_up":0x0C}
-        self.assertEqual(set(protocol.PROJECTOR_COMMANDS), set(expected))
+        self.assertEqual(set(protocol.PROJECTOR_COMMANDS) - {"ok"}, set(expected))
         for key, command in expected.items():
             pulses = protocol.projector_pulses(key)
             decoded = sum((pulses[3 + 2*i] > 1000) << i for i in range(32))
             self.assertEqual(decoded, ((command ^ 255) << 24) | (command << 16) | 0xBD00)
 
+    def test_ok_matches_documented_irdb_family_payload(self):
+        # IRDB Sharp/Unknown_GJ210/0,189.csv: KEY_OK13; candidate mapping,
+        # not a claim that this physical projector acknowledged it.
+        pulses = protocol.projector_pulses("ok")
+        decoded = bytes(sum((pulses[3 + 2 * (byte * 8 + bit)] > 1000) << bit for bit in range(8)) for byte in range(4))
+        self.assertEqual(decoded, bytes.fromhex("00 BD 0D F2"))
+
     def test_unknown_command_is_rejected(self):
         with self.assertRaises(ValueError):
-            protocol.projector_pulses("ok")
+            protocol.projector_pulses("invented")
 
 
 class TuyaEncodingTests(unittest.TestCase):

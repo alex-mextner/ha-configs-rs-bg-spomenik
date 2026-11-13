@@ -13,6 +13,9 @@ PROJECTOR_COMMANDS = MappingProxyType({
     "power":0x01, "play_pause":0x5F, "source":0x04, "up":0x0B,
     "down":0x0F, "left":0x49, "right":0x4A, "menu":0x0A,
     "back":0x54, "vol_down":0x10, "mute":0x6A, "vol_up":0x0C,
+    # IRDB Sharp/Unknown_GJ210 device0/subdevice189 matches eight saved
+    # navigation/power/volume keys. OK is from that family, not an ESP capture.
+    "ok":0x0D,
 })
 OFF_STATE = bytes.fromhex("A6 90 00 00 00 A0 00 80 00 00 00 00 05 5B")
 

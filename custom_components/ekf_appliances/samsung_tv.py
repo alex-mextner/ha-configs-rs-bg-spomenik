@@ -166,6 +166,9 @@ class SamsungTvMediaPlayer(CoordinatorEntity[SamsungPowerCoordinator], MediaPlay
         return {
             "media_control_entity_id": target.entity_id if target else None,
             "media_control_source": self.media_routing.source if self.media_routing.configured else "tv",
+            "paired_player_entity_id": self.runtime.entry.data.get(CONF_TV_ANDROIDTV_ENTITY_ID),
+            "power_sync_target": self.runtime.tv_power_pair.target if self.runtime.tv_power_pair else None,
+            "power_sync_error": self.runtime.tv_power_pair.last_error if self.runtime.tv_power_pair else None,
         }
 
     @callback
@@ -244,14 +247,24 @@ class SamsungTvMediaPlayer(CoordinatorEntity[SamsungPowerCoordinator], MediaPlay
         # stops polling; ConfigEntry owns permanent coordinator shutdown.
         await super().async_will_remove_from_hass()
 
+    async def _async_pair_power(self, target: bool) -> None:
+        if pair := self.runtime.tv_power_pair:
+            await pair.request(target)
+        else:
+            await self._async_power(target)
+
     async def async_turn_on(self) -> None:
-        await self._async_power(True)
+        await self._async_pair_power(True)
 
     async def async_turn_off(self) -> None:
-        await self._async_power(False)
+        await self._async_pair_power(False)
 
     async def async_toggle(self) -> None:
-        await self._async_power(None)
+        observed = self.coordinator.data
+        if observed is None:
+            await self._async_power(None)
+        else:
+            await self._async_pair_power(not observed)
 
     async def _async_power(self, turn_on: bool | None) -> None:
         retry_after = False

@@ -120,38 +120,16 @@ class ProjectorPackageTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(self.presses, [])
 
-    async def test_observed_off_reconciles_stale_helper_and_stops_projector_session(self):
-        await self.run_sequence(self.config["automation"][0]["action"])
-        self.assertEqual(self.helper_writes, ["turn_off"])
-        self.assertEqual([item[:2] for item in self.lifecycle], [
-            ("rest_command", "host_projector_off"), ("input_text", "set_value")
-        ])
-        self.assertEqual(self.presses, [])
-
-    async def test_observed_off_does_not_stop_kodi_owned_by_pc_source(self):
-        self.hass.states.async_set("input_text.tv_source", "pc")
-        await self.run_sequence(self.config["automation"][0]["action"])
-        self.assertEqual(self.helper_writes, ["turn_off"])
-        self.assertEqual(self.lifecycle, [])
-        self.assertEqual(self.presses, [])
-
-
-    async def test_unknown_recovery_does_not_restart_kodi(self):
-        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "on")
-        self.hass.states.async_set("input_boolean.projector_power", "on")
-        await self.run_sequence(self.config["automation"][0]["action"])
-        self.assertEqual(self.helper_writes, [])
-        self.assertEqual(self.lifecycle, [])
-
-    async def test_new_observed_on_starts_kodi_once(self):
-        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "on")
-        self.hass.states.async_set("input_boolean.projector_power", "off")
-        await self.run_sequence(self.config["automation"][0]["action"])
-        await self.run_sequence(self.config["automation"][0]["action"])
-        self.assertEqual(self.helper_writes, ["turn_on"])
-        self.assertEqual([item[:2] for item in self.lifecycle], [
-            ("rest_command", "host_projector_on"), ("input_text", "set_value")
-        ])
+    async def test_observed_power_only_mirrors_feedback_without_source_or_lifecycle(self):
+        for source in ("pc", "chromecast", "projector"):
+            self.hass.states.async_set("input_text.tv_source", source)
+            for power in ("on", "off"):
+                self.helper_writes.clear()
+                self.hass.states.async_set("binary_sensor.projector_hdmi_connected", power)
+                await self.run_sequence(self.config["automation"][0]["action"])
+                self.assertEqual(self.helper_writes, ["turn_" + power])
+                self.assertEqual(self.lifecycle, [])
+                self.assertEqual(self.presses, [])
 
     async def test_power_off_waits_during_warmup_without_sending(self):
         self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "on")

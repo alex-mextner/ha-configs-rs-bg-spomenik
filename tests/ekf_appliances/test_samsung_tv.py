@@ -582,16 +582,18 @@ class SamsungMediaRoutingTests(SamsungAdapterTests):
         self.assertEqual(self.native_calls, [("media_pause", {"entity_id": "media_player.living_remote"})])
         self.assertEqual(self.player.state, "on")
 
-    async def test_explicit_pc_source_does_not_control_background_cast(self):
+    async def test_legacy_remote_sources_cannot_route_television_to_kodi(self):
         await self.configure_media_sources()
-        self.hass.states.async_set("input_text.tv_source", "pc")
         self.hass.states.async_set("media_player.living_kodi", "playing", {
             "supported_features": NATIVE_FEATURES, "media_title": "Kodi movie",
         })
-        await self.hass.async_block_till_done()
-        await self.player.async_media_pause()
-        self.assertEqual(self.native_calls, [("media_pause", {"entity_id": "media_player.living_kodi"})])
-        self.assertEqual(self.hass.states.get(self.player.entity_id).attributes["media_title"], "Kodi movie")
+        for source in ("pc", "kodi", "projector", "tv", "unknown"):
+            self.native_calls.clear()
+            self.hass.states.async_set("input_text.tv_source", source)
+            await self.hass.async_block_till_done()
+            await self.player.async_media_pause()
+            self.assertEqual(self.native_calls, [("media_pause", {"entity_id": "media_player.living_music"})])
+            self.assertEqual(self.hass.states.get(self.player.entity_id).attributes["media_title"], "Current song")
 
     async def test_tv_off_overrides_background_music_and_blocks_media(self):
         await self.configure_media_sources()

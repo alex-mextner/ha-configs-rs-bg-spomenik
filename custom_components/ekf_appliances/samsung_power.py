@@ -25,29 +25,44 @@ class SamsungPowerCoordinator(DataUpdateCoordinator[bool | None]):
         )
         self._url = f"http://{host}:8001/api/v2/"
         self._model = model
+        self._negative_observations = 0
+
+    def _missing_endpoint(self) -> bool | None:
+        self._negative_observations += 1
+        # A single lost Wi-Fi response must not switch off the paired player.
+        return False if self._negative_observations >= 3 else self.data
+
+    def _ambiguous(self) -> None:
+        self._negative_observations = 0
+        return None
 
     async def _async_update_data(self) -> bool | None:
+        connected = False
         try:
             async with async_get_clientsession(self.hass).get(
                 self._url, timeout=ClientTimeout(total=2), allow_redirects=False,
             ) as response:
+                connected = True
                 if response.status != 200:
-                    return None
+                    return self._ambiguous()
                 payload = await response.json(content_type=None)
-        except (TimeoutError, ConnectionRefusedError):
-            return False
+        except TimeoutError:
+            return self._ambiguous() if connected else self._missing_endpoint()
+        except ConnectionRefusedError:
+            return self._missing_endpoint()
         except ClientConnectorError as err:
             # This TV also returns EHOSTUNREACH while in deep standby.
             if err.os_error.errno in (errno.ECONNREFUSED, errno.EHOSTUNREACH):
-                return False
-            return None
+                return self._missing_endpoint()
+            return self._ambiguous()
         except Exception:
             # A broken response, DNS failure, or other unexpected error is not OFF.
             # CancelledError remains uncaught so HA can stop an in-flight refresh.
-            return None
+            return self._ambiguous()
         if not isinstance(payload, dict):
-            return None
+            return self._ambiguous()
         device = payload.get("device")
         if not isinstance(device, dict) or device.get("modelName") != self._model:
-            return None
+            return self._ambiguous()
+        self._negative_observations = 0
         return True

@@ -66,24 +66,13 @@ class TelevisionMediaRouting:
 
     @property
     def source(self):
-        source = self.state(CONF_TV_SOURCE_ENTITY_ID)
-        if self.entity_id(CONF_TV_SOURCE_ENTITY_ID):
-            value = source.state.lower() if source else "unknown"
-            # The shared universal remote can target a separate projector
-            # without changing the television's Chromecast input.
-            return "chromecast" if value == "projector" else value
+        # This physical TV is permanently connected to Chromecast. Remote
+        # targeting (TV/projector/native menus) is not a media-input selector.
         return "chromecast"
 
     def choose(self, native):
         if not self.configured:
             return native
-        if self.source in {"pc", "kodi"}:
-            kodi = self.state(CONF_TV_KODI_ENTITY_ID)
-            return kodi if self.ready(kodi) else None
-        if self.source in {"tv", "hdmi"}:
-            return native
-        if self.source != "chromecast":
-            return None
         cast = self.state(CONF_TV_CAST_ENTITY_ID)
         music = self.state(CONF_TV_MUSIC_ASSISTANT_ENTITY_ID)
         android = self.state(CONF_TV_ANDROIDTV_ENTITY_ID)
@@ -117,7 +106,7 @@ class TelevisionMediaRouting:
         if not self.configured:
             return [native] if native is not None else []
         states = [
-            state for key in MEDIA_CONFIG_KEYS[:-1]
+            state for key in (CONF_TV_CAST_ENTITY_ID, CONF_TV_ANDROIDTV_ENTITY_ID, CONF_TV_MUSIC_ASSISTANT_ENTITY_ID)
             if (state := self.state(key)) is not None
         ]
         return states or ([native] if native is not None else [])

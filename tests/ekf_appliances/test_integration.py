@@ -447,7 +447,7 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
         calls = []
         async def control(call):
             calls.append((call.service, call.data["entity_id"]))
-        for service in ("media_play", "media_pause", "media_play_pause"):
+        for service in ("media_play", "media_pause", "media_play_pause", "volume_up"):
             self.hass.services.async_register("media_player", service, control)
         self.assertEqual(self.player.state, "paused")
         self.assertEqual(self.player.media_title, "Example episode")
@@ -462,7 +462,38 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(self.commands, [])
         await self.player.async_volume_up()
-        self.assertEqual(len(self.commands), 1)
+        self.assertEqual(calls[-1], ("volume_up", "media_player.home"))
+        self.assertEqual(self.commands, [])
+
+    async def test_kodi_volume_mute_and_capabilities_are_observed_not_assumed(self):
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**CONFIG, "tv_kodi_entity_id": "media_player.home"}
+        )
+        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "on")
+        self.hass.states.async_set("media_player.home", "idle", {
+            "supported_features": 186303, "volume_level": 0.42, "is_volume_muted": False,
+        })
+        calls = []
+        async def control(call):
+            calls.append((call.service, dict(call.data)))
+        for service in ("volume_set", "volume_mute", "volume_down"):
+            self.hass.services.async_register("media_player", service, control)
+        self.assertEqual(self.player.volume_level, 0.42)
+        self.assertIs(self.player.is_volume_muted, False)
+        await self.player.async_set_volume_level(0.37)
+        await self.player.async_mute_volume(True)
+        await self.player.async_volume_down()
+        self.assertEqual(calls, [
+            ("volume_set", {"entity_id": "media_player.home", "volume_level": 0.37}),
+            ("volume_mute", {"entity_id": "media_player.home", "is_volume_muted": True}),
+            ("volume_down", {"entity_id": "media_player.home"}),
+        ])
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.player.volume_level, 0.42)
+        self.assertIs(self.player.is_volume_muted, False)
+        self.hass.states.async_set("media_player.home", "idle", {"volume_level": None})
+        self.assertIsNone(self.player.volume_level)
+        self.assertIsNone(self.player.is_volume_muted)
 
     async def test_configured_offline_kodi_never_falls_back_to_ir(self):
         self.hass.config_entries.async_update_entry(
@@ -472,6 +503,8 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set("media_player.home", "off")
         with self.assertRaisesRegex(HomeAssistantError, "not running"):
             await self.player.async_media_play_pause()
+        with self.assertRaisesRegex(HomeAssistantError, "not running"):
+            await self.player.async_volume_up()
         self.assertEqual(self.commands, [])
         self.assertEqual(self.player.state, "on")
 

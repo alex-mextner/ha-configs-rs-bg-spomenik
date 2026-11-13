@@ -113,40 +113,65 @@ class SamsungPowerTests(unittest.IsolatedAsyncioTestCase):
                 await self.coordinator.async_refresh()
                 self.assertIsNone(self.coordinator.data)
 
-    async def test_request_and_body_timeouts_are_off(self):
-        for options in ({"error": TimeoutError()}, {"json_error": TimeoutError()}):
-            with self.subTest(options=options):
-                self.respond(**options)
-                await self.coordinator.async_refresh()
-                self.assertIs(self.coordinator.data, False)
-                self.assertTrue(self.coordinator.last_update_success)
+    async def test_one_network_timeout_does_not_turn_off_a_confirmed_tv(self):
+        await self.coordinator.async_refresh()
+        self.respond(error=TimeoutError())
+        await self.coordinator.async_refresh()
+        self.assertIs(self.coordinator.data, True)
 
-    async def test_connection_refused_is_off(self):
+    async def test_startup_requires_three_negative_network_observations(self):
+        self.respond(error=TimeoutError())
+        for expected in (None, None, False):
+            await self.coordinator.async_refresh()
+            self.assertIs(self.coordinator.data, expected)
+
+    async def test_body_timeout_is_unknown_even_after_three_tries(self):
+        await self.coordinator.async_refresh()
+        self.respond(json_error=TimeoutError())
+        for _ in range(3):
+            await self.coordinator.async_refresh()
+            self.assertIsNone(self.coordinator.data)
+
+    async def test_connection_refused_needs_three_consecutive_observations(self):
         refused = ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
         for error in (refused, aiohttp.ClientConnectorError(self.connection_key, refused)):
             with self.subTest(error=type(error).__name__):
-                self.respond(error=error)
+                self.respond()
                 await self.coordinator.async_refresh()
-                self.assertIs(self.coordinator.data, False)
+                self.respond(error=error)
+                for expected in (True, True, False):
+                    await self.coordinator.async_refresh()
+                    self.assertIs(self.coordinator.data, expected)
 
-    async def test_deep_standby_stays_off_across_timeout_and_host_unreachable(self):
+    async def test_deep_standby_remains_off_until_identity_returns(self):
+        await self.coordinator.async_refresh()
+        for count, error in enumerate((
+            TimeoutError(),
+            aiohttp.ClientConnectorError(
+                self.connection_key, OSError(errno.EHOSTUNREACH, "Host unreachable"),
+            ),
+            TimeoutError(),
+            aiohttp.ClientConnectorError(
+                self.connection_key, OSError(errno.EHOSTUNREACH, "Host unreachable"),
+            ),
+        )):
+            self.respond(error=error)
+            await self.coordinator.async_refresh()
+            self.assertIs(self.coordinator.data, count < 2)
+        self.respond()
         await self.coordinator.async_refresh()
         self.assertIs(self.coordinator.data, True)
-        for error in (
-            TimeoutError(),
-            aiohttp.ClientConnectorError(
-                self.connection_key, OSError(errno.EHOSTUNREACH, "Host unreachable"),
-            ),
-            TimeoutError(),
-            aiohttp.ClientConnectorError(
-                self.connection_key, OSError(errno.EHOSTUNREACH, "Host unreachable"),
-            ),
-        ):
-            with self.subTest(error=type(error).__name__):
-                self.respond(error=error)
-                await self.coordinator.async_refresh()
-                self.assertIs(self.coordinator.data, False)
-                self.assertTrue(self.coordinator.last_update_success)
+
+    async def test_success_resets_a_partial_negative_streak(self):
+        await self.coordinator.async_refresh()
+        self.respond(error=TimeoutError())
+        await self.coordinator.async_refresh()
+        await self.coordinator.async_refresh()
+        self.respond()
+        await self.coordinator.async_refresh()
+        self.respond(error=TimeoutError())
+        await self.coordinator.async_refresh()
+        self.assertIs(self.coordinator.data, True)
 
     async def test_dns_unreachable_disconnect_and_other_errors_are_unknown(self):
         errors = (

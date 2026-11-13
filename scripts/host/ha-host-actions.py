@@ -174,6 +174,31 @@ def kodi_running() -> bool:
     return run(["systemctl", "is-active", "--quiet", KODI_UNIT], timeout=3).returncode == 0
 
 
+def kodi_status() -> dict[str, Any]:
+    """Return process-supervisor evidence, not JSON-RPC reachability."""
+    proc = run([
+        "systemctl", "show", KODI_UNIT,
+        "--property=LoadState,ActiveState,SubState,MainPID",
+    ], timeout=2)
+    if proc.returncode:
+        raise RuntimeError("Kodi process status could not be read")
+    properties = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+    if properties.get("LoadState") != "loaded":
+        raise RuntimeError("Kodi process unit is not loaded")
+    active = properties.get("ActiveState")
+    sub = properties.get("SubState")
+    process_present = properties.get("MainPID", "0").isdigit() and int(properties.get("MainPID", "0")) > 0
+    state = "unknown"
+    if active == "active" and process_present:
+        state = "on"
+    elif active == "inactive" and not process_present:
+        state = "off"
+    return {
+        "state": state, "active_state": active, "sub_state": sub,
+        "process_present": process_present,
+    }
+
+
 def start_kodi() -> dict[str, Any]:
     if kodi_running():
         return {"kodi": "already_running"}
@@ -1432,6 +1457,7 @@ def network_summary(query: dict[str, Any]) -> dict[str, Any]:
 ROUTES = {
     ("POST", "/projector/on"): projector_on,
     ("POST", "/projector/off"): projector_off,
+    ("GET", "/kodi/status"): kodi_status,
     ("POST", "/kodi/start"): start_kodi,
     ("POST", "/kodi/stop"): stop_kodi,
     ("POST", "/kodi/play-path"): kodi_play_path,

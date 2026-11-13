@@ -13,7 +13,8 @@ automation:
         event_data:
           entity_id: media_player.home
     actions:
-      - action: rest_command.host_kodi_start
+      - action: media_player.turn_on
+        target: { entity_id: media_player.projector }
       - wait_template: >-
           {{ states('media_player.home') not in ['off', 'unknown', 'unavailable'] }}
         timeout: "00:01:00"
@@ -28,7 +29,8 @@ automation:
         event_data:
           entity_id: media_player.home
     actions:
-      - action: rest_command.host_kodi_stop
+      - action: media_player.turn_off
+        target: { entity_id: media_player.projector }
       - wait_template: "{{ is_state('media_player.home', 'off') }}"
         timeout: "00:00:45"
         continue_on_timeout: false

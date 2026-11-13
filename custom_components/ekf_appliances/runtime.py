@@ -5,6 +5,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util import dt as dt_util
 
 from .const import (
     DOMAIN, CONF_REMOTE_ENTITY_ID, CONF_TEMPERATURE_ENTITY_ID,
@@ -32,6 +33,9 @@ class ApplianceRuntime:
         self.projector_on_script = entry.data.get(CONF_PROJECTOR_ON_SCRIPT, DEFAULT_PROJECTOR_ON_SCRIPT)
         self.projector_off_script = entry.data.get(CONF_PROJECTOR_OFF_SCRIPT, DEFAULT_PROJECTOR_OFF_SCRIPT)
         self.transport = Transport(self._async_send)
+        self.power_pairs = []
+        self.projector_power_pair = None
+        self.tv_power_pair = None
         self._projector_power_lock = asyncio.Lock()
         self._projector_power_task: asyncio.Task | None = None
         self._projector_power_target: bool | None = None
@@ -81,6 +85,8 @@ class ApplianceRuntime:
             return None
         state = self.hass.states.get(self.projector_power_entity_id)
         if state is None or state.state not in ("on", "off"):
+            return None
+        if state.attributes.get("restored") or (dt_util.utcnow() - state.last_reported).total_seconds() > 12:
             return None
         return state.state == "on"
 
