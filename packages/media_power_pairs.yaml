@@ -14,3 +14,5 @@ rest:
           - active_state
           - sub_state
           - process_present
+          - unit_result
+          - exit_status

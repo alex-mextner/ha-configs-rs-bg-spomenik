@@ -68,21 +68,16 @@ Wire formats are based on the existing ESPHome configuration and IRremoteESP8266
 
 ## Verification
 
-The focused suite uses real HA config flows, services, registries, and EntityPlatform lifecycle with an in-memory service boundary. **107 tests pass** on HA 2026.9.3 / Python 3.14.6, covering literal wire fixtures, invalid inputs, real sensor units, state restoration, failure behavior, command serialization, cancellation, idempotent projector scripts, gateway-linked canonical renaming of all fourteen entities, Health exclusion, legacy Comfort normalization, observed projector feedback, same-device Samsung attachment, canonical rename and probe lifecycle, passive HTTP classification, exact Samsung power vectors, and command coalescing.
+Focused adversarial suites run only through the established CI/RunPod environment,
+using HA 2026.9.3 and Python 3.14. They exercise real HA config flows, services,
+registries, and EntityPlatform lifecycle with an in-memory device boundary.
+Use the scoped source manifest and test report for the exact tested revision.
+Do not run the suite or build images on Odroid; production verification uses
+bounded health/readback checks and separately coordinated appliance acceptance.
 
-Run on the ODROID using the installed image, with no network or live config mount:
-
-```bash
-docker run --rm --pull never --network none --read-only \
-  --tmpfs /tmp:rw,nosuid,size=64m --memory 512m --cpus 1 \
-  -e PYTHONDONTWRITEBYTECODE=1 \
-  --mount type=bind,src=/home/ultra/work/ekf-appliances-20261111,dst=/work,readonly \
-  --workdir /work --entrypoint python \
-  sha256:d8922685169707fd91e8b9729902d975f06157d005e422874d201e0261dda196 \
-  -m unittest discover -s tests/ekf_appliances -p 'test_*.py' -v
-```
-
-The unrelated repository-wide suite needs absent development environments and was not installed or run. Runtime UI verification and appliance reception checks belong to the deployment task.
+Browser component proofs use the published custom-card source and labelled
+synthetic HA fixtures. They establish DOM, capability, and asynchronous behavior;
+they do not establish successful physical appliance reception or phone delivery.
 
 ## Health/Filter compatibility
 
@@ -92,7 +87,7 @@ Health/Filter is disabled in every Haier frame, including OFF. The unsupported C
 
 The living-room TV is permanently paired with its Chromecast, and the projector with Kodi. Remote targeting is independent of these links: a temporary projector or native-menu mode cannot change the TV's playback owner. The canonical television selects only its active Music Assistant queue, Google Cast session or Android TV Remote backend. Kodi is never a TV playback or volume fallback.
 
-Power synchronization watches two independent observations for each pair. Samsung uses the matching passive identity endpoint; Chromecast uses Android TV Remote's pushed on/off state. Google Cast's off/idle playback state is never used as hardware power. The projector uses its matching HDMI display and Kodi uses the authenticated host bridge GET /kodi/status, which reports the actual systemd unit/process state. A failed or transitional unit, missing process, stale poll or network outage is unknown instead of a manufactured off state.
+Power synchronization watches two independent observations for each pair. Samsung uses the matching passive identity endpoint; Chromecast uses Android TV Remote's pushed on/off state. Google Cast's off/idle playback state is never used as hardware power. The projector uses its matching HDMI display and Kodi uses the authenticated host bridge GET /kodi/status, which reports the actual systemd unit/process state. A loaded inactive/failed unit with a valid zero MainPID is OFF only when an independent Kodi process probe also confirms absence. Supervisor failure/result/exit status remain separate diagnostics; a normal SIGTERM shutdown can leave the wrapper at exit 143. Transitional units, inconsistent process evidence, malformed/read failures, stale polls, and network outages remain unknown.
 
 Explicit canonical power requests drive both partners. An observed external transition (TV remote, Chromecast remote, projector remote, Kodi start or quit) drives its partner. Duplicates and echoes share one request. An opposite request takes precedence over delayed confirmation from the previous request, and each physical side is attempted only once per intent. A request finishes only after both states confirm it; failure is exposed through power_sync_error without optimistically changing either entity. Projector shutdown retains the existing fresh HDMI and 30-second stable-on guards before its two POWER frames.
 
@@ -118,7 +113,7 @@ when the display needs waking; it never turns unknown power into permission.
 
 ### Odroid native IR reception
 
-The receiver selector `select.universal_remote_receiver` chooses exactly one
+The receiver selector **Приёмник универсального пульта** chooses exactly one
 semantic event source: `EKF` or `Odroid`. Existing installs keep their EKF opt-in.
 The unchanged `event.ekf_universal_remote` event ID and the original ESPHome
 profile remain the public remote interface; downstream TV/Kodi/Samsung
@@ -158,3 +153,43 @@ Adversarial native-reader/selector tests live in `test_native_ir.py`; run them
 only through the established CI/RunPod route, like the other HA integration
 tests. The held Delete mapping also uses the existing repeat path; no extra
 script delay is added.
+
+## Phone keyboard
+
+The authenticated WebSocket namespace `ekf_appliances/keyboard/` exposes
+`subscribe`, `edit`, `commit`, and `close`. The card opens at
+`/living-room/keyboard?pair=tv` or `?pair=projector`; automatic mode follows the
+existing remote pair helper. Opening the page sends no appliance command.
+
+Targets come from this entry's configured Android TV Remote and Kodi players.
+The Android permission target is the unique remote in the configured native
+entry. Both READ and CONTROL permission are checked before provider access,
+before each mutation, and before every publication. Clients cannot select an
+arbitrary HA entity. Field session IDs and opaque string revisions guard edits;
+providers retain their integer revisions and share their transport lock with T9.
+Old callbacks and write acknowledgements cannot revive a prior native instance.
+
+Text and selection remain in volatile provider/coordinator/WebSocket memory.
+They are not HA states, service data, events, notification bodies, URLs, or stored
+drafts. Unknown and sensitive fields omit text and disable editing. Unicode is
+bounded to 16384 UTF-16 units, including caret boundary validation. Narrow log
+filters exclude keyboard frames from HA's generic WebSocket debug/overflow logs.
+
+A safe focused field can notify registered mobile_app phones whose active user
+has the same native target permissions. Services are resolved from the actual
+registered service-to-webhook mapping, not guessed from device names. A usable
+tracker belonging to that phone takes precedence over person presence; person
+home is only a fallback when the phone has no usable presence observation.
+Watches, TVs, and tablets are excluded. New eligible registrations are discovered
+dynamically; no notification destination is invented for an unregistered user.
+
+Each phone receives one text-free notification per field session with a stable
+pair tag and an Open Keyboard link. Blur, disconnect, or permission withdrawal
+clears that tag. Changed text/revision does not produce another notification,
+and a failed push is not retried on every keypress. Service acceptance alone is
+not evidence that a phone displayed the notification.
+
+Kodi reuses the resolved origin/token of `rest_command.host_kodi_start` and the
+existing native Kodi WebSocket connection. The Android adapter reuses its native
+config entry's keyboard provider. Native integrations retain their own lifecycle;
+unloading this integration detaches callbacks without changing appliance power.

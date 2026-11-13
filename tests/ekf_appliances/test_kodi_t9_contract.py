@@ -29,7 +29,7 @@ class SecretLoader(yaml.SafeLoader):
 SecretLoader.add_constructor("!secret", lambda loader, node: "test-placeholder")
 
 
-class KodiT9ContractTests(unittest.IsolatedAsyncioTestCase):
+class T9ContractFixture:
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.hass = HomeAssistant(self.temp.name)
@@ -38,6 +38,8 @@ class KodiT9ContractTests(unittest.IsolatedAsyncioTestCase):
         self.text, self.cursor, self.submitted = "prefix", 6, False
         self.calls = []
         self.bridge_response = None
+        self.native_response = None
+        self.block_first_native = False
         self.completed_operations = []
         self.submitted_text = None
         self.block_first_bridge = False
@@ -66,6 +68,8 @@ class KodiT9ContractTests(unittest.IsolatedAsyncioTestCase):
         self.hass.services.async_register("rest_command", "host_kodi_text_input", self.bridge,
                                           supports_response=SupportsResponse.OPTIONAL)
         self.hass.services.async_register("remote", "send_command", self.remote)
+        self.hass.services.async_register("androidtv_remote", "edit_text", self.native,
+                                          supports_response=SupportsResponse.OPTIONAL)
         async def completed(call):
             self.completed_operations.append(True)
         self.hass.services.async_register("test", "record_completed_operation", completed)
@@ -125,9 +129,26 @@ class KodiT9ContractTests(unittest.IsolatedAsyncioTestCase):
     async def remote(self, call):
         self.calls.append(("remote.send_command", dict(call.data)))
 
+    async def native(self, call):
+        data = dict(call.data)
+        self.calls.append(("androidtv_remote.edit_text", data))
+        if self.block_first_native and not self.bridge_entered.is_set():
+            self.bridge_entered.set()
+            await self.bridge_release.wait()
+        if self.native_response is not None:
+            return self.native_response
+        operation = data["operation"]
+        char = data.get("text", "")
+        if operation in ("insert", "replace_previous"):
+            self.assertIsInstance(char, str)
+            self.assertEqual(len(char), 1)
+        self.edit({"insert":"add","replace_previous":"cycle","delete_backward":"backspace","submit":"commit"}[operation],char)
+        return {"remote.televizor":{"verified":True,"revision":1}}
+
     async def run_t9(self, name, **variables):
         await self.scripts[name].async_run(variables, context=Context())
 
+class KodiT9ContractTests(T9ContractFixture, unittest.IsolatedAsyncioTestCase):
     async def test_add_preserves_existing_word_and_text_after_cursor(self):
         self.text, self.cursor = "preFIX", 3
         await self.run_t9("t9_send_char", char="a", mode="add", pair="projector", native=False)
@@ -228,9 +249,8 @@ class KodiT9ContractTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(mode=mode):
                 self.calls.clear()
                 await self.run_t9("t9_send_char", char="space", mode=mode, pair="tv", native=False)
-                commands = []
-                for name, data in self.calls:
-                    self.assertEqual(name, "remote.send_command")
-                    command = data["command"]
-                    commands.extend(command if isinstance(command, list) else [command])
-                self.assertEqual(commands, (["KEYCODE_DEL"] if mode == "cycle" else []) + ["text: "])
+                self.assertEqual(len(self.calls), 1)
+                name, data = self.calls[0]
+                self.assertEqual(name, "androidtv_remote.edit_text")
+                self.assertEqual(data["operation"], "insert" if mode == "add" else "replace_previous")
+                self.assertEqual(data["text"], " ")

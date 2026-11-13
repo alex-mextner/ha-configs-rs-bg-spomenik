@@ -724,29 +724,26 @@ script:
               - action: remote.send_command
                 target: { entity_id: remote.ue48j5500_ue48j5500 }
                 data: { command: "KEY_{{ digit }}", delay_secs: 0 }
-          - conditions: "{{ mode == 'backspace' and source == 'chromecast' }}"
+          - conditions: "{{ source == 'chromecast' }}"
             sequence:
-              - action: remote.send_command
+              # One observed native range edit per operation. Keeping text inside
+              # a dictionary preserves literal space and the string digit "1".
+              - action: androidtv_remote.edit_text
                 target: { entity_id: remote.televizor }
-                data: { command: KEYCODE_DEL, delay_secs: 0 }
-          - conditions: "{{ mode == 'commit' and source == 'chromecast' }}"
-            sequence:
-              - action: remote.send_command
-                target: { entity_id: remote.televizor }
-                data: { command: KEYCODE_ENTER, delay_secs: 0 }
-          - conditions: "{{ mode == 'cycle' and source == 'chromecast' }}"
-            sequence:
-              - action: remote.send_command
-                target: { entity_id: remote.televizor }
-                data: { command: KEYCODE_DEL, delay_secs: 0 }
-              - action: remote.send_command
-                target: { entity_id: remote.televizor }
-                data: { command: "{{ ['text: '] if (char | string) == 'space' else 'text:' ~ (char | string) }}", delay_secs: 0 }
-          - conditions: "{{ mode == 'add' and source == 'chromecast' }}"
-            sequence:
-              - action: remote.send_command
-                target: { entity_id: remote.televizor }
-                data: { command: "{{ ['text: '] if (char | string) == 'space' else 'text:' ~ (char | string) }}", delay_secs: 0 }
+                data: >-
+                  {{ {'operation': {'add': 'insert', 'cycle': 'replace_previous',
+                                    'backspace': 'delete_backward', 'commit': 'submit'}[mode],
+                      'text': (' ' if (char | default('') | string) == 'space'
+                               else (char | default('') | string))} }}
+                response_variable: chromecast_text_result
+              - if: >-
+                  {% set response = chromecast_text_result | default({}) %}
+                  {% set body = response.get('remote.televizor', {})
+                     if response is mapping else {} %}
+                  {{ body is not mapping or body.get('verified') is not sameas true }}
+                then:
+                  - stop: Chromecast text edit was not confirmed by the native integration
+                    error: true
           - conditions: "{{ source in ['pc', 'projector'] }}"
             sequence:
               # Keep 'space' logical until the JSON payload: HA trims a template

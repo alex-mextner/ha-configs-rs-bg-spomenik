@@ -104,3 +104,84 @@ records contain route labels, status, elapsed time and exception class, with no
 request text, query, authentication header, character or keyboard heading.
 Logs are temporary and retained for diagnosis across a restart; they are not
 copied into HA states or the recorder.
+
+## Phone keyboard provider
+
+The private phone route is `POST /kodi/keyboard`, using the existing host token
+and the same write lock as T9. It is called directly by the HA provider, so the
+complete field is not included in a HA service call or script trace.
+
+The provider subscribes to the existing native Kodi connection's
+`Input.OnInputRequested` and `Input.OnInputFinished` notifications. In the pinned
+[generic keyboard implementation](https://github.com/xbmc/xbmc/blob/21.2-Omega/xbmc/dialogs/GUIDialogKeyboardGeneric.cpp),
+the former event reports `type: keyboard` or `type: password` from the actual
+hidden-input flag. Only the keyboard type authorizes reading the edit field.
+Unknown/control types and password fields are never read or published.
+Notification headings and initial values are discarded; no title heuristic is used.
+
+The route accepts context, snapshot, edit, commit and close. Each editable
+snapshot has an opaque UUID session, integer revision, text, freshness timestamp
+and explicit capabilities. A phone edit intentionally replaces the whole field
+with `Input.SendText(done=false)`, checks session and revision, rereads immediately
+before writing, and verifies the actual field afterward. Another text source can
+still race the final read: Kodi has no server-side atomic compare-and-swap.
+A conflict or missing readback fails without replaying the edit.
+
+The Kodi API does not expose its caret. The provider therefore reports
+`selection: null` and `capabilities.selection: false`. The phone keeps its own
+caret while editing; it cannot claim that moving the phone caret moves Kodi's
+physical cursor. The maximum field is 16384 UTF-16 code units; NUL, invalid
+surrogates, unexpected payload fields and old sessions are rejected.
+
+A new native dialog clears the preceding T9 replacement witness even when its
+text happens to match the old dialog. The HA provider ignores old polling replies
+after an input-context change. A confirmed terminal response for a submitted or
+closed old field is returned to that caller without overwriting a newly opened
+field. Shutdown removes only the callbacks still owned by this provider.
+
+The in-memory snapshot interface is `async_snapshot()`, `subscribe(callback)`,
+`async_edit(session_id, expected_revision, text, selection=None)`,
+`async_commit(session_id, expected_revision)` and
+`async_close(session_id, expected_revision)`. Callers must enforce native target
+READ and CONTROL permissions and publish text only to authorized transient
+WebSocket subscribers. The field is not an entity attribute, recorder value,
+push-notification body, or log record.
+
+## Observed hardware acceptance
+
+On 2026-11-13 at 19:01 UTC the production Kodi 21.2 path returned actual
+`a → b → c → cd` readbacks. A moved cursor preserved the suffix during
+`cxd → cyd → cd`; commit and reopening the keyboard retained `cd`.
+The probe then removed its own input and observed Home window10000.
+This verifies the T9 path on this Kodi host. It does not establish Android TV
+IME support or phone-input acceptance.
+
+The first probe exposed an independent wake prerequisite: activating the Kodi
+keyboard through JSON-RPC does not itself dismiss the screensaver. Kodi consumes
+the first input action while waking, before applying it to the field. The
+successful probe observed the screensaver inactive before sending any characters.
+
+The host now checks `System.ScreenSaverActive` before a mutation. If active, it
+uses one `Input.ExecuteAction(noop)` to wake, verifies the inactive state, and
+rereads the field before sending the edit. The JSON-RPC implementation calls its
+wake helper before dispatching the action; this differs from a raw Unicode key
+being consumed as wake. A wake timeout refuses the edit and does not replay it.
+The same guard protects phone edit, commit and close. The proof of the NOOP path
+is the pinned [InputOperations implementation](https://github.com/xbmc/xbmc/blob/21.2-Omega/xbmc/interfaces/json-rpc/InputOperations.cpp)
+and [action translator](https://github.com/xbmc/xbmc/blob/21.2-Omega/xbmc/input/actions/ActionTranslator.cpp);
+the recorded hardware acceptance above used an observed Home wake before this
+guard was added, so it is not claimed as physical NOOP acceptance.
+
+## Kodi power feedback after shutdown
+
+The host reports physical process state separately from a retained systemd unit
+result. A stopped Kodi can leave a failed unit with exit status143 even though
+its process and projector are off. `kodi_status` now requires a loaded unit and
+a valid MainPID. When MainPID is zero, an independent user-scoped exact-name
+`pgrep kodi.bin` must also prove absence before an inactive or failed unit is
+reported off. Missing data, an unsuccessful process probe, a leftover process,
+or a transitional/contradictory unit remains an error or unknown.
+
+The response keeps `active_state`, `sub_state`, `unit_result` and `exit_status`
+alongside `process_present`; a failed service is not silently labelled healthy.
+This read-only path does not start/stop Kodi or reset a systemd failure.

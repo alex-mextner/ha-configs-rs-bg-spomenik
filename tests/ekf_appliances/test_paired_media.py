@@ -144,12 +144,16 @@ class KodiHostStatusTests(unittest.TestCase):
         spec.loader.exec_module(cls.module)
 
     def status(self, text, returncode=0):
-        with patch.object(self.module, "run", return_value=subprocess.CompletedProcess([], returncode, text, "")) as run:
+        def boundary(args, timeout):
+            if args[:2] == ["systemctl", "show"]:
+                return subprocess.CompletedProcess(args, returncode, text, "")
+            if args[0] == "pgrep":
+                return subprocess.CompletedProcess(args, 1, "", "")
+            raise AssertionError("Status must not send JSON-RPC or control commands")
+        with patch.object(self.module, "run", side_effect=boundary) as run:
             value = self.module.kodi_status()
-            run.assert_called_once_with([
-                "systemctl", "show", self.module.KODI_UNIT,
-                "--property=LoadState,ActiveState,SubState,MainPID",
-            ], timeout=2)
+            self.assertEqual(run.call_args_list[0].args[0][:3],
+                             ["systemctl", "show", self.module.KODI_UNIT])
             return value
 
     def test_running_process_is_on_without_a_json_rpc_probe(self):
@@ -160,8 +164,8 @@ class KodiHostStatusTests(unittest.TestCase):
     def test_inactive_without_process_is_off(self):
         self.assertEqual(self.status("LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0")["state"], "off")
 
-    def test_starting_failed_or_inconsistent_is_unknown(self):
-        for active, sub, pid in (("activating", "start", "123"), ("deactivating", "stop", "123"), ("failed", "failed", "0"), ("active", "exited", "0"), ("inactive", "dead", "123")):
+    def test_starting_or_inconsistent_supervisor_is_unknown(self):
+        for active, sub, pid in (("activating", "start", "123"), ("deactivating", "stop", "123"), ("active", "exited", "0"), ("inactive", "dead", "123")):
             with self.subTest(active=active, pid=pid):
                 self.assertEqual(self.status(f"LoadState=loaded\nActiveState={active}\nSubState={sub}\nMainPID={pid}")["state"], "unknown")
 

@@ -30,6 +30,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 
 CONFIG_DIR = Path.home() / ".config" / "ha-host-actions"
@@ -184,27 +185,36 @@ def kodi_running() -> bool:
 
 
 def kodi_status() -> dict[str, Any]:
-    """Return process-supervisor evidence, not JSON-RPC reachability."""
+    """Report actual process power separately from the supervisor's result."""
     proc = run([
         "systemctl", "show", KODI_UNIT,
-        "--property=LoadState,ActiveState,SubState,MainPID",
+        "--property=LoadState,ActiveState,SubState,MainPID,Result,ExecMainStatus",
     ], timeout=2)
     if proc.returncode:
         raise RuntimeError("Kodi process status could not be read")
     properties = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
     if properties.get("LoadState") != "loaded":
         raise RuntimeError("Kodi process unit is not loaded")
-    active = properties.get("ActiveState")
-    sub = properties.get("SubState")
-    process_present = properties.get("MainPID", "0").isdigit() and int(properties.get("MainPID", "0")) > 0
+    main_pid = properties.get("MainPID")
+    if not isinstance(main_pid, str) or not re.fullmatch(r"[0-9]+", main_pid):
+        raise RuntimeError("Kodi process identifier could not be read")
+    active, sub = properties.get("ActiveState"), properties.get("SubState")
+    process_present = int(main_pid) > 0
+    if not process_present:
+        process = run(["pgrep", "-u", str(os.getuid()), "-x", "kodi.bin"], timeout=2)
+        if process.returncode not in {0, 1}:
+            raise RuntimeError("Kodi independent process check failed")
+        process_present = process.returncode == 0
     state = "unknown"
-    if active == "active" and process_present:
+    if active == "active" and int(main_pid) > 0:
         state = "on"
-    elif active == "inactive" and not process_present:
+    elif active in {"inactive", "failed"} and not process_present:
         state = "off"
+    exit_status = properties.get("ExecMainStatus", "")
     return {
         "state": state, "active_state": active, "sub_state": sub,
-        "process_present": process_present,
+        "process_present": process_present, "unit_result": properties.get("Result"),
+        "exit_status": int(exit_status) if re.fullmatch(r"[0-9]+", exit_status) else None,
     }
 
 
@@ -288,6 +298,29 @@ def _kodi_keyboard_text(deadline: float) -> str:
     if not isinstance(text, str):
         raise RuntimeError("Kodi keyboard field cannot be read")
     return text
+
+
+
+def _kodi_wake_keyboard(deadline: float) -> None:
+    """Wake through JSON-RPC before a character/action can be consumed as wake."""
+    def active() -> bool:
+        result = _kodi_text_rpc("XBMC.GetInfoBooleans",
+                               {"booleans": ["System.ScreenSaverActive"]}, deadline)
+        value = result.get("System.ScreenSaverActive") if isinstance(result, dict) else None
+        if type(value) is not bool:
+            raise RuntimeError("Kodi screensaver state cannot be read")
+        return value
+
+    if not active():
+        return
+    # InputOperations::SendAction wakes before dispatching the actual action.
+    # NOOP preserves the field when already awake; never repeat the typed edit.
+    _kodi_text_rpc("Input.ExecuteAction", {"action": "noop"}, deadline)
+    wake_until = min(deadline, time.monotonic() + 0.6)
+    while active():
+        if time.monotonic() >= wake_until:
+            raise TimeoutError("Kodi keyboard wake was not observed")
+        time.sleep(0.03)
 
 
 def _kodi_eventserver_listening(port: int) -> bool:
@@ -376,6 +409,9 @@ def kodi_text_input(payload: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError("Kodi cycle has no current confirmed character")
         if action == "backspace" and not before:
             return {"kodi": "text_input", "action": action, "verified": True}
+        _kodi_wake_keyboard(deadline)
+        if _kodi_keyboard_text(deadline) != before:
+            raise RuntimeError("Kodi keyboard field changed while waking")
         if action in {"add", "cycle"}:
             enabled = _kodi_text_rpc("Settings.GetSettingValue", {"setting": "services.esenabled"}, deadline)
             port_result = _kodi_text_rpc("Settings.GetSettingValue", {"setting": "services.esport"}, deadline)
@@ -415,6 +451,165 @@ def kodi_text_input(payload: dict[str, Any]) -> dict[str, Any]:
         # UDP delivery is not an acknowledgement. Never retry a text edit: a late
         # packet plus a retry would duplicate/delete input. Surface lack of proof.
         raise TimeoutError("Kodi text edit was sent but its field change was not observed")
+    finally:
+        _KODI_TEXT_LOCK.release()
+
+
+# Private phone keyboard API. Its plaintext snapshot is returned only to the
+# authenticated HA provider, never an HA REST command/entity or diagnostic log.
+_KODI_PHONE: dict[str, Any] = {}
+
+class KeyboardFailure(Exception):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def _phone_context(kind: str, status: str | None = None) -> None:
+    _KODI_PHONE.clear()
+    _KODI_PHONE.update(kind=kind, session_id=uuid4().hex, revision=0, text=None,
+                       status=status or ("sensitive" if kind == "password" else "idle"),
+                       fresh_at=None)
+
+
+def _phone_snapshot() -> dict[str, Any]:
+    state = _KODI_PHONE
+    ready = state.get("status") == "ready" and isinstance(state.get("text"), str)
+    result = {
+        "session_id": state.get("session_id"), "revision": state.get("revision", 0),
+        "focused": ready or state.get("status") == "sensitive",
+        "sensitive": state.get("status") == "sensitive", "selection": None,
+        "capabilities": {"edit": ready, "commit": ready, "close": ready, "selection": False},
+        "status": state.get("status", "idle"), "fresh_at": state.get("fresh_at"),
+    }
+    if ready:
+        result["text"] = state["text"]
+    return result
+
+
+def _phone_valid_text(value: Any) -> str:
+    if not isinstance(value, str) or "\x00" in value:
+        raise KeyboardFailure("invalid_input")
+    try:
+        if len(value.encode("utf-16-le")) // 2 > 16384:
+            raise KeyboardFailure("invalid_input")
+    except UnicodeError as exc:
+        raise KeyboardFailure("invalid_input") from exc
+    return value
+
+
+def _phone_observe(deadline: float) -> dict[str, Any]:
+    if _KODI_PHONE.get("kind") != "keyboard":
+        return _phone_snapshot()
+    if not kodi_running():
+        _phone_context("closed", "unavailable")
+        return _phone_snapshot()
+    if not _kodi_keyboard_window(deadline):
+        _phone_context("closed")
+        return _phone_snapshot()
+    values = _kodi_text_rpc("XBMC.GetInfoLabels", {"labels": [_KODI_KEYBOARD_LABEL]}, deadline)
+    text = _phone_valid_text(values.get(_KODI_KEYBOARD_LABEL) if isinstance(values, dict) else None)
+    if text != _KODI_PHONE.get("text"):
+        _KODI_PHONE["revision"] += 1
+        _KODI_PHONE["text"] = text
+    _KODI_PHONE["status"] = "ready"
+    _KODI_PHONE["fresh_at"] = datetime.now().astimezone().isoformat()
+    return _phone_snapshot()
+
+
+def _phone_validate(payload: dict[str, Any]) -> str:
+    if not isinstance(payload, dict):
+        raise KeyboardFailure("invalid_input")
+    action = payload.get("action")
+    allowed = {"context": {"action", "kind"}, "snapshot": {"action"},
+               "edit": {"action", "session_id", "expected_revision", "text"},
+               "commit": {"action", "session_id", "expected_revision"},
+               "close": {"action", "session_id", "expected_revision"}}
+    if not isinstance(action, str) or action not in allowed or set(payload) != allowed[action]:
+        raise KeyboardFailure("invalid_input")
+    if action == "context" and (
+        not isinstance(payload["kind"], str)
+        or payload["kind"] not in {"keyboard", "password", "closed", "unknown"}
+    ):
+        raise KeyboardFailure("invalid_input")
+    if action in {"edit", "commit", "close"}:
+        if (not isinstance(payload["session_id"], str)
+                or not re.fullmatch("[0-9a-f]{32}", payload["session_id"])
+                or type(payload["expected_revision"]) is not int
+                or payload["expected_revision"] < 0):
+            raise KeyboardFailure("invalid_input")
+    if action == "edit":
+        _phone_valid_text(payload["text"])
+    return action
+
+
+def _phone_guard(payload: dict[str, Any], current: dict[str, Any]) -> None:
+    if not current["capabilities"]["edit"]:
+        raise KeyboardFailure("sensitive" if current["sensitive"] else "not_focused")
+    if payload["session_id"] != current["session_id"]:
+        raise KeyboardFailure("session_changed")
+    if payload["expected_revision"] != current["revision"]:
+        raise KeyboardFailure("stale_revision")
+
+
+def _phone_mutate(action: str, payload: dict[str, Any], before: dict[str, Any], deadline: float) -> dict[str, Any]:
+    global _KODI_TEXT_CONTEXT
+    # Wake through a harmless action before commit/close can be consumed.
+    # Re-read after wake and CAS processing, immediately before the write. Kodi
+    # has no server CAS; our shared lock cannot stop another physical input.
+    _kodi_wake_keyboard(deadline)
+    if _kodi_keyboard_text(deadline) != before["text"]:
+        _phone_observe(deadline)
+        raise KeyboardFailure("conflict")
+    _KODI_TEXT_CONTEXT = None
+    if action == "edit":
+        if payload["text"] == before["text"]:
+            return {"snapshot": before, "verified": True}
+        _kodi_text_rpc("Input.SendText", {"text": payload["text"], "done": False}, deadline)
+    elif action == "commit":
+        _kodi_text_rpc("Input.ExecuteAction", {"action": "enter"}, deadline)
+    else:
+        _kodi_text_rpc("Input.Back", {}, deadline)
+    observe_until = min(deadline, time.monotonic() + 1.2)
+    while time.monotonic() < observe_until:
+        current = _phone_observe(deadline)
+        if action != "edit":
+            if current["status"] == "idle":
+                return {"snapshot": current, "verified": True}
+        elif current.get("text") == payload["text"]:
+            return {"snapshot": current, "verified": True}
+        elif current.get("text") not in {before["text"], payload["text"]}:
+            raise KeyboardFailure("conflict")
+        time.sleep(0.03)
+    _phone_context("keyboard", "stale")
+    raise KeyboardFailure("unconfirmed")
+
+
+def kodi_keyboard(payload: dict[str, Any]) -> dict[str, Any]:
+    """Observed non-sensitive phone field on the same lock as T9 operations."""
+    global _KODI_TEXT_CONTEXT
+    action = _phone_validate(payload)
+    if not _KODI_TEXT_LOCK.acquire(timeout=0.5):
+        raise KeyboardFailure("busy")
+    try:
+        deadline = time.monotonic() + 4.0
+        if action == "context":
+            # The HA provider sends only the actual Kodi Input.OnInputRequested
+            # type, or OnInputFinished. Unknown/control types never permit text.
+            _KODI_TEXT_CONTEXT = None
+            _phone_context(payload["kind"])
+        if not _KODI_PHONE:
+            _phone_context("unknown")
+        current = _phone_observe(deadline)
+        if action in {"snapshot", "context"}:
+            return {"snapshot": current}
+        _phone_guard(payload, current)
+        return _phone_mutate(action, payload, current, deadline)
+    except KeyboardFailure:
+        raise
+    except Exception as exc:
+        _phone_context("closed", "unavailable")
+        raise KeyboardFailure("unavailable") from exc
     finally:
         _KODI_TEXT_LOCK.release()
 
@@ -1645,6 +1840,7 @@ ROUTES = {
     ("POST", "/kodi/start"): start_kodi,
     ("POST", "/kodi/stop"): stop_kodi,
     ("POST", "/kodi/text-input"): kodi_text_input,
+    ("POST", "/kodi/keyboard"): kodi_keyboard,
     ("POST", "/kodi/play-path"): kodi_play_path,
     ("POST", "/kodi/sync-library"): sync_completed_files_to_kodi,
     ("POST", "/screen/unlock"): wake_and_unlock_screen,
@@ -1669,6 +1865,7 @@ ROUTES = {
 BODY_ROUTES = {
     ("POST", "/network/update"),
     ("POST", "/kodi/text-input"),
+    ("POST", "/kodi/keyboard"),
     ("POST", "/kodi/play-path"),
     ("POST", "/kodi/sync-library"),
     ("POST", "/rutracker/login"),
@@ -1788,6 +1985,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = route()
             status = 200
             self.send_json(status, {"ok": True, **result})
+        except KeyboardFailure as exc:
+            status = 422 if exc.code == "invalid_input" else 409
+            error_class = type(exc).__name__
+            self.send_json(status, {"ok": False, "error": exc.code})
         except InvalidInput as exc:
             status, error_class = 400, type(exc).__name__
             self.send_json(status, {"ok": False, "error": str(exc)})

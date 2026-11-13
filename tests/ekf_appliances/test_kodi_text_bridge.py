@@ -31,6 +31,7 @@ class KodiTextBridgeTests(unittest.TestCase):
         self.text, self.cursor, self.window = "preFIX", 3, 10103
         self.enabled, self.port, self.running, self.listening = True, 9777, True, True
         self.drop = False
+        self.screensaver, self.wake_works = False, True
         HOST._KODI_TEXT_CONTEXT = None
         self.packets, self.rpc_calls = [], []
 
@@ -46,10 +47,21 @@ class KodiTextBridgeTests(unittest.TestCase):
         elif method == "XBMC.GetInfoLabels":
             self.assertEqual(params["labels"], ["Control.GetLabel(312).index(1)"])
             result = {"Control.GetLabel(312).index(1)": self.text}
+        elif method == "XBMC.GetInfoBooleans":
+            self.assertEqual(params["booleans"], ["System.ScreenSaverActive"])
+            result = {"System.ScreenSaverActive": self.screensaver}
         elif method == "Settings.GetSettingValue":
             result = {"value": {"services.esenabled": self.enabled, "services.esport": self.port}[params["setting"]]}
         elif method == "Input.ExecuteAction":
-            self.assertIn(params["action"], ("enter", "backspace"))
+            self.assertIn(params["action"], ("enter", "backspace", "noop"))
+            if self.screensaver:
+                # Kodi21.2 InputOperations::SendAction consumes the first action
+                # while WakeUpScreenSaverAndDPMS returns true.
+                if self.wake_works:
+                    self.screensaver = False
+                return {"ok": True, "status": 200, "body": {"result": "OK"}}
+            if params["action"] == "noop":
+                return {"ok": True, "status": 200, "body": {"result": "OK"}}
             if params["action"] == "enter":
                 self.window = 10000
             elif self.cursor:
@@ -73,6 +85,12 @@ class KodiTextBridgeTests(unittest.TestCase):
         self.assertEqual(amount, 0)
         self.assertEqual(packet[38:], b"\0\0")
         self.packets.append((code, target))
+        if self.screensaver:
+            # Kodi21.2 InputManager::HandleKey consumes the first Unicode key
+            # while waking, before it can reach the edit control.
+            if self.wake_works:
+                self.screensaver = False
+            return len(packet)
         if not self.drop:
             # Kodi's Unicode key reaches GUIEditControl at its real cursor.
             if code == 8:
@@ -359,3 +377,31 @@ class KodiTextBridgeTests(unittest.TestCase):
                     handler.close()
                 HOST._AUDIT.handlers, HOST._AUDIT.level, HOST._AUDIT.propagate = old_handlers, old_level, old_propagate
                 os.umask(old_umask)
+
+    def test_screensaver_wakes_before_edit_without_consuming_or_repeating_the_character(self):
+        fn = self.endpoint()
+        for action in ("add", "backspace", "commit"):
+            with self.subTest(action=action):
+                self.setUp()
+                self.screensaver = True
+                payload = {"action": action}
+                if action == "add":
+                    payload["char"] = "a"
+                with self.boundaries():
+                    result = fn(payload)
+                self.assertTrue(result["verified"])
+                self.assertIn(("Input.ExecuteAction", {"action": "noop"}), self.rpc_calls)
+                if action == "add":
+                    self.assertEqual(self.text, "preaFIX")
+                    self.assertEqual([p[0] for p in self.packets], [ord("a")])
+                elif action == "backspace":
+                    self.assertEqual(self.text, "prFIX")
+                else:
+                    self.assertEqual(self.window, 10000)
+                    self.assertEqual(self.text, "preFIX")
+        self.setUp()
+        self.screensaver, self.wake_works = True, False
+        with self.boundaries(), self.assertRaises((RuntimeError, TimeoutError)):
+            fn({"action": "add", "char": "a"})
+        self.assertEqual(self.text, "preFIX")
+        self.assertEqual(self.packets, [])

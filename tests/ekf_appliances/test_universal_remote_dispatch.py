@@ -42,7 +42,7 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             "media_player.media_previous_track", "media_player.media_next_track",
             "media_player.volume_up", "media_player.volume_down",
             "media_player.volume_set", "media_player.volume_mute",
-            "remote.turn_on", "remote.turn_off", "remote.send_command",
+            "remote.turn_on", "remote.turn_off", "remote.send_command", "androidtv_remote.edit_text",
             "button.press", "light.toggle", "climate.set_temperature",
             "climate.set_hvac_mode", "climate.turn_off",
             "input_boolean.turn_on", "input_boolean.turn_off", "input_boolean.toggle",
@@ -59,6 +59,9 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             targets = data.get("entity_id", [])
             if isinstance(targets, str):
                 targets = [targets]
+            if action == "androidtv_remote.edit_text":
+                # Actual HA entity-platform service response is keyed by entity id.
+                return {entity: {"verified": True, "revision": 1} for entity in targets}
             for entity in targets:
                 state = self.hass.states.get(entity)
                 attrs = dict(state.attributes) if state else {}
@@ -88,7 +91,10 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
 
         for action in actions:
             domain, service = action.split(".", 1)
-            self.hass.services.async_register(domain, service, capture)
+            if action == "androidtv_remote.edit_text":
+                self.hass.services.async_register(domain, service, capture, supports_response=SupportsResponse.OPTIONAL)
+            else:
+                self.hass.services.async_register(domain, service, capture)
         for name, config in self.doc["script"].items():
             script = Script(
                 self.hass, cv.SCRIPT_SCHEMA(config["sequence"]), name, "script",
@@ -196,7 +202,7 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
 
     def appliance_calls(self):
         return [item for item in self.calls if item[0].split(".")[0] in
-                {"climate", "light", "media_player", "remote", "button", "kodi", "ekf_appliances", "rest_command"} or
+                {"climate", "light", "media_player", "remote", "button", "kodi", "ekf_appliances", "rest_command", "androidtv_remote"} or
                 item[0] in {"script.projector_turn_on", "script.projector_turn_off",
                             "script.music_remote_command", "persistent_notification.create"}]
 
@@ -472,7 +478,7 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
         for button, service, command in [
             ("up", "remote.send_command", "KEYCODE_DPAD_UP"),
             ("volume_up", "media_player.volume_up", None),
-            ("dash", "remote.send_command", "KEYCODE_DEL"),
+            ("dash", "androidtv_remote.edit_text", "delete_backward"),
         ]:
             with self.subTest(button=button):
                 self.reset()
@@ -488,7 +494,9 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all(name == service for name, _ in calls))
                 expected_target = TV if command is None else "remote.televizor"
                 self.assertTrue(all(data["entity_id"] == [expected_target] for _, data in calls))
-                if command:
+                if service == "androidtv_remote.edit_text":
+                    self.assertTrue(all(data["operation"] == command and data["text"] == "" for _, data in calls))
+                elif command:
                     self.assertTrue(all(data["command"] == command for _, data in calls))
                     self.assertTrue(all(data["delay_secs"] == 0 for _, data in calls))
 
@@ -589,8 +597,8 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.reset()
         await self.scripts["t9_send_char"].async_run({"char":"b","mode":"cycle","pair":"tv","native":False},context=Context())
         self.assertEqual(self.appliance_calls(), [
-            ("remote.send_command",{"entity_id":["remote.televizor"],"command":"KEYCODE_DEL","delay_secs":0}),
-            ("remote.send_command",{"entity_id":["remote.televizor"],"command":"text:b","delay_secs":0}),
+            ("androidtv_remote.edit_text", {"entity_id": ["remote.televizor"],
+                                            "operation": "replace_previous", "text": "b"}),
         ])
 
     async def test_explicit_audio_mode_keeps_music_ownership_during_av_playback(self):
