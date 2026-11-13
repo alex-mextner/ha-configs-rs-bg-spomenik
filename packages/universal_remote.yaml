@@ -671,7 +671,12 @@ script:
       - action: script.source_to_chromecast
       - action: remote.turn_on
         target: { entity_id: remote.televizor }
-        data: { activity: "{{ activity }}" }
+        # Google Play no longer reliably launches these package IDs.
+        # Preserve every other activity, including direct content URLs.
+        data:
+          activity: >-
+            {{ {'com.netflix.ninja': 'netflix://',
+                'com.google.android.youtube.tv': 'https://www.youtube.com'}.get(activity, activity) }}
   guide_toggle:
     alias: Guide (compatibility)
     mode: single

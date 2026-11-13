@@ -15,8 +15,8 @@ from homeassistant.helpers.script import Script, script_stack_cv
 ROOT = Path(__file__).resolve().parents[2]
 TV = "media_player.ue48j5500_ue48j5500"
 REMOTE = "remote.televizor"
-APPS = {"living_room_netflix": "com.netflix.ninja",
-        "living_room_youtube": "com.google.android.youtube.tv"}
+APPS = {"living_room_netflix": "netflix://",
+        "living_room_youtube": "https://www.youtube.com"}
 
 
 class LivingRoomVoiceAppTests(unittest.IsolatedAsyncioTestCase):
@@ -118,3 +118,23 @@ class LivingRoomVoiceAppTests(unittest.IsolatedAsyncioTestCase):
             {"entity_id": [REMOTE], "activity": APPS["living_room_youtube"]},
         ])
         self.assertNotIn("media_player.turn_off", [action for action, _ in self.calls])
+
+
+    async def test_other_packages_and_deep_links_keep_the_exact_activity(self):
+        for activity in (
+            "com.disney.disneyplus",
+            "https://www.youtube.com/watch?v=example&list=literal",
+            "netflix://title/80057281",
+            "intent://literal#Intent;scheme=custom;end",
+        ):
+            with self.subTest(activity=activity):
+                self.calls.clear()
+                await self.hass.services.async_call(
+                    "script", "app_launch_on_chromecast", {"activity": activity},
+                    blocking=True, context=Context(),
+                )
+                launches = [data for action, data in self.calls
+                            if action == "remote.turn_on"]
+                self.assertEqual(launches, [
+                    {"entity_id": [REMOTE], "activity": activity},
+                ])

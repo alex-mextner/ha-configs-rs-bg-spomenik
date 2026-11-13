@@ -15,6 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 import aiohttp
+from homeassistant.core import callback
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
@@ -195,6 +196,7 @@ class KodiKeyboardProvider:
                            "status": "ready", "fresh_at": snapshot.get("fresh_at")}
         self._publish()
 
+    @callback
     def _tick(self, now=None) -> None:
         if self._stopped or not self._ensure_connection() or self._kind != "keyboard":
             return

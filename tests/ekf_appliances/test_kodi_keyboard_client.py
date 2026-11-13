@@ -184,3 +184,56 @@ class KodiProviderClientTests(unittest.IsolatedAsyncioTestCase):
                 logger.setLevel(level)
                 logger.propagate = propagate
             await server.close()
+
+    async def test_actual_homeassistant_interval_dispatch_keeps_poll_on_event_loop(self):
+        import tempfile
+        import threading
+        from homeassistant import loader
+        from homeassistant.core import HomeAssistant
+        from homeassistant.helpers import frame
+
+        with tempfile.TemporaryDirectory() as config_dir:
+            hass = HomeAssistant(config_dir)
+            loader.async_setup(hass)
+            frame.async_setup(hass)
+            provider = self.module.KodiKeyboardProvider(
+                hass, "media_player.home", "http://127.0.0.1:8787", "private-test-token")
+            server = NativeServer()
+            connection = SimpleNamespace(server=server, connected=True, can_subscribe=True)
+            provider._resolve_connection = Mock(return_value=connection)
+            changed = asyncio.Event()
+            owner_thread = threading.get_ident()
+            observed_threads = []
+            original_ensure = provider._ensure_connection
+
+            def ensure_connection():
+                observed_threads.append(threading.get_ident())
+                return original_ensure()
+
+            async def post(payload):
+                if payload["action"] == "context":
+                    return {"snapshot": safe_snapshot("", 1)}
+                changed.set()
+                return {"snapshot": safe_snapshot("a", 2)}
+
+            provider._ensure_connection = ensure_connection
+            provider._post = AsyncMock(side_effect=post)
+            try:
+                # Real HA async_track_time_interval and HassJob dispatch. Never
+                # call _tick ourselves or replace the scheduler with a lambda.
+                await provider.async_start()
+                server._server_request_handlers["Input.OnInputRequested"](
+                    "kodi", {"type": "keyboard"})
+                await hass.async_block_till_done()
+                observed_threads.clear()
+                await asyncio.wait_for(changed.wait(), 1.5)
+                await hass.async_block_till_done()
+                self.assertTrue(observed_threads)
+                self.assertTrue(all(thread == owner_thread for thread in observed_threads))
+                current = await provider.async_snapshot()
+                self.assertEqual(current["text"], "a")
+                self.assertEqual(current["revision"], 2)
+            finally:
+                await provider.async_shutdown()
+                await hass.async_block_till_done()
+                await hass.async_stop()
