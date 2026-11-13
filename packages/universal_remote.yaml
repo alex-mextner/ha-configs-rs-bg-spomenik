@@ -98,11 +98,8 @@ script:
                   entity_id: media_player.home
                   method: "{{ kodi_map[direction] }}"
 
-  # Media transport: play/prev/next for the active source.
-  # Chromecast: native Android TV media keycodes via remote.televizor —
-  # direct TCP to the device, no IR/HDMI-CEC detour. The previous
-  # implementation routed through Samsung OK/LEFT/RIGHT which isn't
-  # the same as play/pause and often silently did nothing.
+  # TV playback uses the same active MA/Cast/Kodi route as its media card.
+  # The projector has its own Kodi player; prev/next remain native Kodi actions.
   remote_media:
     alias: Remote media transport
     mode: parallel
@@ -113,30 +110,26 @@ script:
     sequence:
       - variables:
           source: "{{ states('input_text.tv_source') }}"
-          atv_media_map:
-            play_pause: KEYCODE_MEDIA_PLAY_PAUSE
-            previous: KEYCODE_MEDIA_PREVIOUS
-            next: KEYCODE_MEDIA_NEXT
+          media_actions:
+            play_pause: media_player.media_play_pause
+            previous: media_player.media_previous_track
+            next: media_player.media_next_track
       - choose:
-          - conditions: "{{ source == 'chromecast' }}"
-            sequence:
-              - action: remote.send_command
-                target: { entity_id: remote.televizor }
-                data:
-                  command: "{{ atv_media_map[action] }}"
-                  delay_secs: 0
-          - conditions: "{{ source in ['pc', 'projector'] and action == 'play_pause' }}"
+          - conditions: "{{ source == 'projector' and action == 'play_pause' }}"
             sequence:
               - action: media_player.media_play_pause
-                target: { entity_id: media_player.home }
-          - conditions: "{{ source in ['pc', 'projector'] and action == 'previous' }}"
+                target: { entity_id: media_player.projector }
+          - conditions: "{{ source == 'projector' and action == 'previous' }}"
             sequence:
               - action: media_player.media_previous_track
                 target: { entity_id: media_player.home }
-          - conditions: "{{ source in ['pc', 'projector'] and action == 'next' }}"
+          - conditions: "{{ source == 'projector' and action == 'next' }}"
             sequence:
               - action: media_player.media_next_track
                 target: { entity_id: media_player.home }
+        default:
+          - action: "{{ media_actions[action] }}"
+            target: { entity_id: media_player.ue48j5500_ue48j5500 }
 
   # Kodi: resume next episode of the last in-progress show.
   kodi_play_next_episode:
@@ -393,30 +386,30 @@ script:
                   method: Input.ExecuteAction
                   action: backspace
 
-  # ========== Audio mode (Yandex speaker control) ==========
-
-  # Use media_player.play_media with content_type=dialog — parses SSML
-  # (<speaker audio=...>). sendText was wrong: it treats the tag as a
-  # voice-search query, so Alice said "не могу найти".
+  # ========== Audio mode (same station through local AISIS) ==========
+  # Native IoT sounds are supported by the live Quasar directive schema.
+  # They do not require the retired cloud dialog service or a forced resume.
   audio_mode_beep_on:
     alias: Audio mode — activation beep
     mode: single
     sequence:
-      - action: media_player.play_media
-        target: { entity_id: media_player.yandex_station_m00zrw3008rajg }
+      - action: aisis_speaker.send_directive
+        continue_on_error: true
         data:
-          media_content_type: dialog
-          media_content_id: '<speaker audio="alice-sounds-game-powerup-1.opus">'
+          duid: M00ZRW3008RAJG
+          name: smart_speaker_play_iot_sound
+          arguments: { isPowerOn: true }
 
   audio_mode_beep_off:
     alias: Audio mode — deactivation beep
     mode: single
     sequence:
-      - action: media_player.play_media
-        target: { entity_id: media_player.yandex_station_m00zrw3008rajg }
+      - action: aisis_speaker.send_directive
+        continue_on_error: true
         data:
-          media_content_type: dialog
-          media_content_id: '<speaker audio="alice-sounds-game-ping-1.opus">'
+          duid: M00ZRW3008RAJG
+          name: smart_speaker_play_iot_sound
+          arguments: { isPowerOn: false }
 
   audio_mode_activate:
     alias: Audio mode — activate
@@ -424,15 +417,8 @@ script:
     sequence:
       - action: input_boolean.turn_on
         target: { entity_id: input_boolean.audio_mode }
-      # Snapshot playback state so deactivation can resume after the beep.
-      - if: >-
-          {{ is_state('media_player.yandex_station_m00zrw3008rajg', 'playing') }}
-        then:
-          - action: input_boolean.turn_on
-            target: { entity_id: input_boolean.audio_was_playing }
-        else:
-          - action: input_boolean.turn_off
-            target: { entity_id: input_boolean.audio_was_playing }
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.audio_was_playing }
       - action: script.audio_mode_beep_on
 
   audio_mode_deactivate:
@@ -443,17 +429,12 @@ script:
         then:
           - stop: already off
       - action: input_boolean.turn_off
-        target: { entity_id: input_boolean.audio_mode }
+        target:
+          entity_id:
+            - input_boolean.audio_mode
+            - input_boolean.audio_was_playing
       - action: script.audio_mode_beep_off
-      # If the speaker was playing at activation, resume after the beep
-      # finishes. 1.5s covers the beep duration on Station M.
-      - if: "{{ is_state('input_boolean.audio_was_playing', 'on') }}"
-        then:
-          - delay: "00:00:01.5"
-          - action: media_player.media_play
-            target: { entity_id: media_player.yandex_station_m00zrw3008rajg }
-          - action: input_boolean.turn_off
-            target: { entity_id: input_boolean.audio_was_playing }
+      # Never resume music here: it would undo a requested Pause or Power action.
 
   # Handler for the 'audio' button itself. Detects double-tap, toggles mode,
   # and falls back to single-press play/pause on the speaker otherwise.
@@ -487,9 +468,9 @@ script:
       # play/pause as the single-press action.
       - delay: "00:00:00.8"
       - action: media_player.media_play_pause
-        target: { entity_id: media_player.yandex_station_m00zrw3008rajg }
+        target: { entity_id: media_player.aisis_speaker_m00zrw3008rajg }
 
-  # Route a button to a Yandex action. Called from the dispatcher only when
+  # Route a button to the local speaker action. Called from the dispatcher only when
   # audio_mode is on. Volume/nav keys keep the mode active (so you can
   # adjust multiple times); other keys are one-shot and deactivate.
   audio_mode_dispatch:
@@ -501,7 +482,7 @@ script:
         description: Button name (e.g. 'left', 'volume_up', 'info')
     sequence:
       - variables:
-          ys: media_player.yandex_station_m00zrw3008rajg
+          ys: media_player.aisis_speaker_m00zrw3008rajg
           # HA re-coerces template output back to native type after rendering
           # in variables. So `b = button | string` does NOT stick — digit-
           # looking strings become ints again. For digit checks we compare
@@ -512,39 +493,34 @@ script:
           # Buttons that DON'T exit the mode (repeatable in-mode controls).
           sticky: >-
             {{ button in ['volume_up','volume_down','up','down'] }}
-          # Commands that go through Alice NL ("скажи …") need a delay
-          # before the deactivation beep — otherwise beep-off fires before
-          # Alice starts speaking.
+          # Let the local spoken track title finish before the mode-off sound.
           via_alice: >-
-            {{ button in ['channel_down','info','apple_tv'] }}
+            {{ button == 'info' }}
       # Refresh inactivity timer.
       - action: input_text.set_value
         target: { entity_id: input_text.audio_last_press_ms }
         data:
           value: "{{ (now().timestamp() * 1000) | int }}"
       - choose:
-          # prev track — use sendText; standard media_previous_track
-          # doesn't always reach Station M through AlexxIT.
+          # Native AISIS track controls use the current local music queue.
           - conditions: "{{ button in ['left','prev'] }}"
             sequence:
-              - action: yandex_station.send_command
+              - action: media_player.media_previous_track
                 target: { entity_id: "{{ ys }}" }
-                data: { command: sendText, text: "Предыдущий трек", delay_secs: 0 }
           - conditions: "{{ button in ['right','next'] }}"
             sequence:
-              - action: yandex_station.send_command
+              - action: media_player.media_next_track
                 target: { entity_id: "{{ ys }}" }
-                data: { command: sendText, text: "Следующий трек", delay_secs: 0 }
           # play/mute/ok/0 → toggle play/pause via media_player (handles
           # both "playing → pause" and "paused → resume" automatically).
           - conditions: "{{ button in ['play','mute','ok'] or digit_num == 0 }}"
             sequence:
               - action: media_player.media_play_pause
                 target: { entity_id: "{{ ys }}" }
-          # power → turn off the speaker (one-shot).
+          # The always-powered station supports Pause rather than hardware power-off.
           - conditions: "{{ button == 'power' }}"
             sequence:
-              - action: media_player.turn_off
+              - action: media_player.media_pause
                 target: { entity_id: "{{ ys }}" }
           # back → exit audio mode without firing any speaker action.
           # The non-sticky deactivation below handles the actual exit.
@@ -568,23 +544,37 @@ script:
                   volume_level: "{{ digit_num / 10 }}"
           - conditions: "{{ button == 'info' }}"
             sequence:
-              - action: yandex_station.send_command
-                target: { entity_id: "{{ ys }}" }
-                data: { command: sendText, text: "Что сейчас играет?", delay_secs: 0 }
+              - action: notify.send_message
+                target: { entity_id: notify.aisis_speaker_m00zrw3008rajg_notify }
+                data:
+                  message: >-
+                    {% set title = state_attr(ys, 'media_title') %}
+                    {% set artist = state_attr(ys, 'media_artist') %}
+                    {% if states(ys) in ['playing', 'paused'] and title %}
+                      {{ artist ~ ' — ' if artist else '' }}{{ title }}
+                    {% else %}Сейчас ничего не играет.{% endif %}
           - conditions: "{{ button == 'channel_up' }}"
             sequence:
-              - action: button.press
-                target: { entity_id: button.gostinaia_favorite_current_song_2 }
+              - action: persistent_notification.create
+                data:
+                  notification_id: aisis_remote_rating_unavailable
+                  title: Пульт колонки
+                  message: Локальный сервер колонки пока не поддерживает лайк и дизлайк текущего трека.
           - conditions: "{{ button == 'channel_down' }}"
             sequence:
-              - action: yandex_station.send_command
-                target: { entity_id: "{{ ys }}" }
-                data: { command: sendText, text: "Поставь дизлайк", delay_secs: 0 }
+              - action: persistent_notification.create
+                data:
+                  notification_id: aisis_remote_rating_unavailable
+                  title: Пульт колонки
+                  message: Локальный сервер колонки пока не поддерживает лайк и дизлайк текущего трека.
           - conditions: "{{ button == 'apple_tv' }}"
             sequence:
-              - action: yandex_station.send_command
-                target: { entity_id: "{{ ys }}" }
-                data: { command: sendText, text: "Переключи блютуз", delay_secs: 0 }
+              # Enable is idempotent; the speaker does not report a reliable radio state for a toggle.
+              - action: aisis_speaker.send_directive
+                data:
+                  duid: M00ZRW3008RAJG
+                  name: smart_speaker_bluetooth
+                  arguments: { enable: true }
       # Non-sticky buttons exit the mode. For via-Alice commands, wait
       # for her to actually react before the deactivation beep.
       - if: "{{ not sticky }}"
@@ -602,24 +592,27 @@ automation:
     max: 100
     trigger:
       - platform: state
-        entity_id: event.universal_remote_universal_remote
+        entity_id: event.ekf_universal_remote
     condition:
-      # from_state guard: reject re-registration after ESP reconnect
-      # (to_state would carry the last event_type from attributes and fire a
-      # phantom press — e.g. "power" → TV turns on at every ESP boot).
+      # A fresh EKF reception may follow unknown; restored or availability-only states are rejected.
       - condition: template
         value_template: >-
-          {{ trigger.to_state is not none
-             and trigger.from_state is not none
-             and trigger.to_state.attributes.event_type is defined
-             and trigger.to_state.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined']
-             and trigger.to_state.state not in ['unknown', 'unavailable']
-             and trigger.from_state.state not in ['unknown', 'unavailable']
-             and (
-               trigger.to_state.state != trigger.from_state.state or
-               trigger.to_state.attributes.event_type !=
-                 (trigger.from_state.attributes.event_type | default('', true))
-             ) }}
+          {% set current = trigger.to_state %}
+          {% set previous = trigger.from_state %}
+          {% set received = current.attributes.last_received | default(0) | float(0) if current is not none else 0 %}
+          {% set age = as_timestamp(now()) - received %}
+          {{ current is not none and previous is not none
+             and current.attributes.event_type is defined
+             and current.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined']
+             and current.state not in ['unknown', 'unavailable']
+             and current.attributes.receiver_enabled | default(false)
+             and 0 <= age < 5
+             and (current.state != previous.state or
+                  current.attributes.event_type !=
+                    (previous.attributes.event_type | default('', true)))
+             and (previous.state not in ['unknown', 'unavailable']
+                  or received > as_timestamp(previous.last_updated, 0))
+              }}
     variables:
       # raw_button is the ESP event_type exactly as received.
       raw_button: "{{ trigger.to_state.attributes.event_type }}"
@@ -730,9 +723,8 @@ automation:
                   - action: button.press
                     target: { entity_id: button.projector_vol_up }
                 else:
-                  - action: remote.send_command
-                    target: { entity_id: remote.ue48j5500_ue48j5500 }
-                    data: { command: KEY_VOLUP }
+                  - action: media_player.volume_up
+                    target: { entity_id: media_player.ue48j5500_ue48j5500 }
           - conditions: "{{ button == 'volume_down' }}"
             sequence:
               - if: "{{ states('input_text.tv_source') == 'projector' }}"
@@ -740,9 +732,8 @@ automation:
                   - action: button.press
                     target: { entity_id: button.projector_vol_down }
                 else:
-                  - action: remote.send_command
-                    target: { entity_id: remote.ue48j5500_ue48j5500 }
-                    data: { command: KEY_VOLDOWN }
+                  - action: media_player.volume_down
+                    target: { entity_id: media_player.ue48j5500_ue48j5500 }
           - conditions: "{{ button == 'mute' }}"
             sequence:
               - if: "{{ states('input_text.tv_source') == 'projector' }}"
@@ -750,9 +741,10 @@ automation:
                   - action: button.press
                     target: { entity_id: button.projector_mute }
                 else:
-                  - action: remote.send_command
-                    target: { entity_id: remote.ue48j5500_ue48j5500 }
-                    data: { command: KEY_MUTE }
+                  - action: media_player.volume_mute
+                    target: { entity_id: media_player.ue48j5500_ue48j5500 }
+                    data:
+                      is_volume_muted: "{{ not state_attr('media_player.ue48j5500_ue48j5500', 'is_volume_muted') }}"
 
           # ---- Channel keys ----
           # Do not route ch± to the AC. A stray channel_up from the ESPHome
@@ -781,7 +773,7 @@ automation:
                     data: { level: warning, message: "IR-DBG ok: wait start" }
                   - wait_for_trigger:
                       - platform: state
-                        entity_id: event.universal_remote_universal_remote
+                        entity_id: event.ekf_universal_remote
                     timeout: "00:00:00.300"
                     continue_on_timeout: true
                   - action: system_log.write
@@ -972,20 +964,27 @@ automation:
     max: 5
     trigger:
       - platform: state
-        entity_id: event.universal_remote_universal_remote
+        entity_id: event.ekf_universal_remote
     condition:
+      # A fresh EKF reception may follow unknown; restored or availability-only states are rejected.
       - condition: template
         value_template: >-
-          {{ trigger.to_state is not none and
-             trigger.from_state is not none and
-             trigger.to_state.attributes.event_type is defined and
-             trigger.to_state.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined'] and
-             trigger.to_state.state not in ['unknown', 'unavailable'] and
-             trigger.from_state.state not in ['unknown', 'unavailable'] and
-             (trigger.to_state.state != trigger.from_state.state or
-              trigger.to_state.attributes.event_type !=
-                (trigger.from_state.attributes.event_type | default('', true))) and
-             trigger.to_state.attributes.event_type in ['prime', 'prime_hold'] }}
+          {% set current = trigger.to_state %}
+          {% set previous = trigger.from_state %}
+          {% set received = current.attributes.last_received | default(0) | float(0) if current is not none else 0 %}
+          {% set age = as_timestamp(now()) - received %}
+          {{ current is not none and previous is not none
+             and current.attributes.event_type is defined
+             and current.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined']
+             and current.state not in ['unknown', 'unavailable']
+             and current.attributes.receiver_enabled | default(false)
+             and 0 <= age < 5
+             and (current.state != previous.state or
+                  current.attributes.event_type !=
+                    (previous.attributes.event_type | default('', true)))
+             and (previous.state not in ['unknown', 'unavailable']
+                  or received > as_timestamp(previous.last_updated, 0))
+             and current.attributes.event_type in ['prime', 'prime_hold'] }}
     action:
       - variables:
           ev: "{{ trigger.to_state.attributes.event_type }}"
@@ -1007,7 +1006,7 @@ automation:
               # Wait 300ms for a possible prime_hold. If it arrives we abort.
               - wait_for_trigger:
                   - platform: state
-                    entity_id: event.universal_remote_universal_remote
+                    entity_id: event.ekf_universal_remote
                 timeout: "00:00:00.300"
                 continue_on_timeout: true
               - if: >-
@@ -1093,20 +1092,27 @@ automation:
     max: 5
     trigger:
       - platform: state
-        entity_id: event.universal_remote_universal_remote
+        entity_id: event.ekf_universal_remote
     condition:
+      # A fresh EKF reception may follow unknown; restored or availability-only states are rejected.
       - condition: template
         value_template: >-
-          {{ trigger.to_state is not none and
-             trigger.from_state is not none and
-             trigger.to_state.attributes.event_type is defined and
-             trigger.to_state.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined'] and
-             trigger.to_state.state not in ['unknown', 'unavailable'] and
-             trigger.from_state.state not in ['unknown', 'unavailable'] and
-             (trigger.to_state.state != trigger.from_state.state or
-              trigger.to_state.attributes.event_type !=
-                (trigger.from_state.attributes.event_type | default('', true))) and
-             trigger.to_state.attributes.event_type in ['disney', 'disney_hold'] }}
+          {% set current = trigger.to_state %}
+          {% set previous = trigger.from_state %}
+          {% set received = current.attributes.last_received | default(0) | float(0) if current is not none else 0 %}
+          {% set age = as_timestamp(now()) - received %}
+          {{ current is not none and previous is not none
+             and current.attributes.event_type is defined
+             and current.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined']
+             and current.state not in ['unknown', 'unavailable']
+             and current.attributes.receiver_enabled | default(false)
+             and 0 <= age < 5
+             and (current.state != previous.state or
+                  current.attributes.event_type !=
+                    (previous.attributes.event_type | default('', true)))
+             and (previous.state not in ['unknown', 'unavailable']
+                  or received > as_timestamp(previous.last_updated, 0))
+             and current.attributes.event_type in ['disney', 'disney_hold'] }}
     action:
       - variables:
           ev: "{{ trigger.to_state.attributes.event_type }}"
@@ -1121,7 +1127,7 @@ automation:
               # Wait 300ms for a possible disney_hold. If it arrives we abort.
               - wait_for_trigger:
                   - platform: state
-                    entity_id: event.universal_remote_universal_remote
+                    entity_id: event.ekf_universal_remote
                 timeout: "00:00:00.300"
                 continue_on_timeout: true
               - if: >-
@@ -1182,25 +1188,32 @@ automation:
     mode: restart
     trigger:
       - platform: state
-        entity_id: event.universal_remote_universal_remote
+        entity_id: event.ekf_universal_remote
     condition:
+      # A fresh EKF reception may follow unknown; restored or availability-only states are rejected.
       - condition: template
         value_template: >-
-          {{ trigger.to_state is not none
-             and trigger.from_state is not none
-             and trigger.to_state.attributes.event_type is defined
-             and trigger.to_state.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined']
-             and trigger.to_state.state not in ['unknown', 'unavailable']
-             and trigger.from_state.state not in ['unknown', 'unavailable']
-             and (trigger.to_state.state != trigger.from_state.state or
-                  trigger.to_state.attributes.event_type !=
-                    (trigger.from_state.attributes.event_type | default('', true)))
-             and trigger.to_state.attributes.event_type == 'samsung_ir_source' }}
+          {% set current = trigger.to_state %}
+          {% set previous = trigger.from_state %}
+          {% set received = current.attributes.last_received | default(0) | float(0) if current is not none else 0 %}
+          {% set age = as_timestamp(now()) - received %}
+          {{ current is not none and previous is not none
+             and current.attributes.event_type is defined
+             and current.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined']
+             and current.state not in ['unknown', 'unavailable']
+             and current.attributes.receiver_enabled | default(false)
+             and 0 <= age < 5
+             and (current.state != previous.state or
+                  current.attributes.event_type !=
+                    (previous.attributes.event_type | default('', true)))
+             and (previous.state not in ['unknown', 'unavailable']
+                  or received > as_timestamp(previous.last_updated, 0))
+             and current.attributes.event_type == 'samsung_ir_source' }}
     action:
       # Wait for a direction (left/right) within 5s
       - wait_for_trigger:
           - platform: state
-            entity_id: event.universal_remote_universal_remote
+            entity_id: event.ekf_universal_remote
         timeout: "00:00:05"
         continue_on_timeout: true
       - variables:
@@ -1212,7 +1225,7 @@ automation:
       # Wait for OK (user confirmation) within 5s
       - wait_for_trigger:
           - platform: state
-            entity_id: event.universal_remote_universal_remote
+            entity_id: event.ekf_universal_remote
         timeout: "00:00:05"
         continue_on_timeout: true
       - variables:
