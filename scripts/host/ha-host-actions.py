@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import importlib.util
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -31,6 +32,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+
+# Load the adjacent standalone controller when executed normally or by file-path
+# test import; it performs no network calls or background work during import.
+_fireplace_spec = importlib.util.spec_from_file_location(
+    "ha_kodi_fireplace", Path(__file__).with_name("ha_kodi_fireplace.py"))
+_fireplace_module = importlib.util.module_from_spec(_fireplace_spec)
+_fireplace_spec.loader.exec_module(_fireplace_module)
+FireplaceError = _fireplace_module.FireplaceError
+_FIREPLACE = None
+_FIREPLACE_LOCK = threading.Lock()
 
 
 CONFIG_DIR = Path.home() / ".config" / "ha-host-actions"
@@ -1833,10 +1845,45 @@ def network_summary(query: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fireplace_rpc(method: str, params: dict[str, Any], deadline: float) -> Any:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise FireplaceError("deadline")
+    response = kodi_jsonrpc(method, params, timeout=min(1.0, remaining))
+    body = response.get("body")
+    if not response.get("ok") or not isinstance(body, dict) or "error" in body or "result" not in body:
+        raise FireplaceError("rpc_unavailable")
+    return body["result"]
+
+
+def _fireplace_controller():
+    global _FIREPLACE
+    with _FIREPLACE_LOCK:
+        if _FIREPLACE is None:
+            _FIREPLACE = _fireplace_module.FireplaceController(
+                _fireplace_rpc, CONFIG_DIR / "fireplace-owner.json")
+        return _FIREPLACE
+
+
+def kodi_fireplace(payload: dict[str, Any]) -> dict[str, Any]:
+    # No URL, filename, player ID or arbitrary RPC is accepted from clients.
+    if (set(payload) != {"action"} or not isinstance(payload.get("action"), str)
+            or payload["action"] not in {"start", "stop"}):
+        raise InvalidInput("invalid_fireplace_action")
+    controller = _fireplace_controller()
+    return controller.start() if payload["action"] == "start" else controller.stop()
+
+
+def kodi_fireplace_status() -> dict[str, Any]:
+    return _fireplace_controller().status()
+
+
 ROUTES = {
     ("POST", "/projector/on"): projector_on,
     ("POST", "/projector/off"): projector_off,
     ("GET", "/kodi/status"): kodi_status,
+    ("GET", "/kodi/fireplace"): kodi_fireplace_status,
+    ("POST", "/kodi/fireplace"): kodi_fireplace,
     ("POST", "/kodi/start"): start_kodi,
     ("POST", "/kodi/stop"): stop_kodi,
     ("POST", "/kodi/text-input"): kodi_text_input,
@@ -1863,6 +1910,7 @@ ROUTES = {
 }
 
 BODY_ROUTES = {
+    ("POST", "/kodi/fireplace"),
     ("POST", "/network/update"),
     ("POST", "/kodi/text-input"),
     ("POST", "/kodi/keyboard"),
@@ -1985,6 +2033,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = route()
             status = 200
             self.send_json(status, {"ok": True, **result})
+        except FireplaceError as exc:
+            status, error_class = 409, type(exc).__name__
+            self.send_json(status, {"ok": False, "error": str(exc)})
         except KeyboardFailure as exc:
             status = 422 if exc.code == "invalid_input" else 409
             error_class = type(exc).__name__
@@ -2018,6 +2069,7 @@ def main() -> None:
         bind = os.environ.get("HA_HOST_ACTIONS_BIND", "172.20.0.1")
         port = int(os.environ.get("HA_HOST_ACTIONS_PORT", "8787"))
         server = ThreadingHTTPServer((bind, port), Handler)
+        _fireplace_controller().start_monitor()
         _audit("listener", outcome="ready", log=str(path))
         server.serve_forever()
     except BaseException as exc:
@@ -2027,6 +2079,8 @@ def main() -> None:
             outcome, error_class = "failed", type(exc).__name__
         raise
     finally:
+        if _FIREPLACE is not None:
+            _FIREPLACE.close()
         if server is not None:
             server.server_close()
         _audit("completion", outcome=outcome, error_class=error_class,
