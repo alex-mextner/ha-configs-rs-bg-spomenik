@@ -63,3 +63,7 @@
 [submodule "submodules/ha-tinyprint"]
 	path = submodules/ha-tinyprint
 	url = https://github.com/alex-mextner/ha-tinyprint.git
+[submodule "submodules/ha-androidtv-remote"]
+	path = submodules/ha-androidtv-remote
+	url = https://github.com/alex-mextner/ha-androidtv-remote.git
+	branch = local/ime-fix

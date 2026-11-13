@@ -107,5 +107,11 @@
     "submodule": "submodules/ha_creality_ws",
     "repository": "3dg1luk43/ha_creality_ws",
     "branch": "main"
+  },
+  "androidtv_remote": {
+    "submodule": "submodules/ha-androidtv-remote",
+    "repository": "alex-mextner/ha-androidtv-remote",
+    "branch": "local/ime-fix",
+    "protected_branch": "local/ime-fix"
   }
 }
