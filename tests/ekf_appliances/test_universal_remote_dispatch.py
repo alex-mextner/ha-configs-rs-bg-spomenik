@@ -1,5 +1,6 @@
 """Execute the living-room remote package against real HA script/template helpers."""
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
@@ -9,6 +10,7 @@ import unittest
 import yaml
 from homeassistant import loader
 from homeassistant.core import Context, HomeAssistant, State, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, frame, trigger
 from homeassistant.helpers.script import Script, script_stack_cv
 from homeassistant.helpers.template import Template
@@ -32,6 +34,7 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.doc = yaml.safe_load(PACKAGE.read_text())
         self.calls = []
         self.scripts = {}
+        self.automation_scripts = {}
         actions = {
             "media_player.turn_on", "media_player.turn_off", "media_player.toggle", "media_player.select_source",
             "media_player.media_pause", "media_player.media_play", "media_player.media_play_pause",
@@ -98,6 +101,7 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
 
             self.hass.services.async_register("script", name, run_script, supports_response=SupportsResponse.OPTIONAL)
         self.background = []
+        self.background_by_script = {}
         async def start_script(call):
             for entity in call.data.get("entity_id", []):
                 name = entity.split(".", 1)[1]
@@ -106,11 +110,12 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
                 script_stack_cv.set([])
                 task = self.hass.async_create_task(self.scripts[name].async_run(variables, context=call.context))
                 self.background.append(task)
+                self.background_by_script.setdefault(name, []).append(task)
         self.hass.services.async_register("script", "turn_on", start_script)
         self.reset()
 
     async def asyncTearDown(self):
-        for script in self.scripts.values():
+        for script in [*self.automation_scripts.values(), *self.scripts.values()]:
             await script.async_stop()
         await self.hass.async_block_till_done()
         for task in self.background:
@@ -128,6 +133,8 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             ("input_boolean.universal_remote_native_target", navigation),
             ("input_text.universal_remote_input_ms", "0"),
             ("input_text.universal_remote_input_context", "{}"),
+            ("input_text.universal_remote_focus_seconds", "60"),
+            ("input_text.universal_remote_wake_context", "{}"),
             ("input_text.universal_remote_projector_until_ms", str(int(dt_util.utcnow().timestamp()*1000)+60000)),
             ("timer.universal_remote_projector", "active" if source == "projector" else "idle"),
             ("input_boolean.nav_to_tv", navigation), ("input_boolean.projector_power", "off"),
@@ -169,8 +176,14 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             sequence.append({"variables": config["variables"]})
         sequence.extend(config.get("condition", []))
         sequence.extend(config["action"])
-        script = Script(self.hass, cv.SCRIPT_SCHEMA(sequence), identity, "automation")
-        await script.async_run({"trigger": trigger, **variables}, context=Context())
+        if identity not in self.automation_scripts:
+            self.automation_scripts[identity] = Script(
+                self.hass, cv.SCRIPT_SCHEMA(sequence), identity, "automation",
+                script_mode=config.get("mode", "single"), max_runs=config.get("max", 10),
+            )
+        await self.automation_scripts[identity].async_run(
+            {"trigger": trigger, **variables}, context=Context()
+        )
 
     def appliance_calls(self):
         return [item for item in self.calls if item[0].split(".")[0] in
@@ -347,6 +360,7 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(pair=pair, native=native, state=state, button=button):
                 self.reset((pair, "off", native))
                 self.hass.states.async_set(TV, state, {"is_volume_muted": False})
+                self.hass.states.async_set("media_player.projector", state)
                 self.hass.states.async_set("media_player.home", state, {"is_volume_muted": False})
                 self.hass.states.async_set("media_player.ue48j5500_ue48j5500_network", state, {"is_volume_muted": False})
                 await self.run_automation("universal_remote_dispatcher", button)
@@ -565,6 +579,249 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
                     "from_state": old, "to_state": current,
                 })
                 self.assertEqual(self.calls, [])
+
+    def set_power_pair(self, tv, projector, **projector_attributes):
+        self.hass.states.async_set(TV, tv)
+        self.hass.states.async_set("media_player.projector", projector, projector_attributes)
+
+    def clear_explicit_focus(self):
+        self.hass.states.async_set("input_text.universal_remote_projector_until_ms", "0")
+        self.hass.states.async_set("input_text.universal_remote_focus_seconds", "60")
+        self.hass.states.async_set("input_text.universal_remote_wake_context", "{}")
+
+    async def prepare_mode(self, button, **data):
+        result = await self.scripts["remote_modes_prepare"].async_run(
+            {"button": button, **data}, context=Context()
+        )
+        return result.service_response
+
+    async def test_only_powered_projector_is_automatic_pair(self):
+        for state in ("on", "playing", "paused", "idle", "buffering"):
+            with self.subTest(projector=state):
+                self.reset()
+                self.clear_explicit_focus()
+                self.set_power_pair("off", state)
+                await self.run_automation("universal_remote_dispatcher", "up")
+                self.assertEqual(self.appliance_calls(), [
+                    ("kodi.call_method", {"entity_id": "media_player.home", "method": "Input.Up"})
+                ])
+                self.assertEqual(self.hass.states.get("input_select.universal_remote_pair").state, "projector")
+                self.assertEqual(self.hass.states.get("input_text.universal_remote_projector_until_ms").state, "0")
+
+    async def test_automatic_focus_defaults_tv_when_tv_both_or_neither_are_on(self):
+        for tv, projector in [("on", "off"), ("playing", "on"), ("off", "off"),
+                              ("unknown", "unavailable")]:
+            with self.subTest(tv=tv, projector=projector):
+                self.reset(("projector", "off", "on"))
+                self.clear_explicit_focus()
+                self.set_power_pair(tv, projector)
+                route = await self.prepare_mode("power_state")
+                self.assertEqual(route, {"pair": "tv", "native": False})
+                self.assertEqual(self.appliance_calls(), [])
+
+    async def test_expired_focus_follows_current_power_state_without_power_action(self):
+        for tv, projector, expected in [("off", "on", "projector"), ("on", "off", "tv"),
+                                         ("on", "on", "tv"), ("off", "off", "tv")]:
+            with self.subTest(tv=tv, projector=projector):
+                self.reset(("projector", "off", "on"))
+                self.set_power_pair(tv, projector)
+                self.hass.states.async_set("input_text.universal_remote_projector_until_ms", "1")
+                self.assertEqual(await self.prepare_mode("projector_timeout"),
+                                 {"pair": expected, "native": False})
+                self.assertEqual(self.appliance_calls(), [])
+
+    async def test_input_wakes_only_other_off_pair_without_blocking_navigation(self):
+        for original, destination in [("tv", "projector"), ("projector", "tv")]:
+            with self.subTest(original=original):
+                self.reset()
+                self.clear_explicit_focus()
+                self.set_power_pair("on" if original == "tv" else "off",
+                                    "on" if original == "projector" else "off")
+                entered, release = asyncio.Event(), asyncio.Event()
+                target = TV if destination == "tv" else "media_player.projector"
+
+                async def slow_wake(call):
+                    self.calls.append(("media_player.turn_on", dict(call.data)))
+                    entered.set()
+                    await release.wait()
+                    self.hass.states.async_set(target, "on", {"power_sync_target": None})
+
+                self.hass.services.async_register("media_player", "turn_on", slow_wake)
+                try:
+                    await self.prepare_mode("input")
+                    await asyncio.wait_for(
+                        self.run_automation("universal_remote_dispatcher", "up"), 0.3
+                    )
+                    await asyncio.wait_for(entered.wait(), 0.3)
+                    self.assertEqual(self.hass.states.get("input_select.universal_remote_pair").state, destination)
+                    self.assertEqual(self.hass.states.get("input_text.universal_remote_focus_seconds").state, "300")
+                    # A state event before the power service has published its own
+                    # intent must not bounce the focus back to the already-on pair.
+                    self.assertEqual((await self.prepare_mode("power_state"))["pair"], destination)
+                    await asyncio.wait_for(
+                        self.run_automation("universal_remote_dispatcher", "down"), 0.3
+                    )
+                    power = [x for x in self.appliance_calls() if x[0].startswith("media_player.")]
+                    self.assertEqual(power, [("media_player.turn_on", {"entity_id": [target]})])
+                    nav = [x for x in self.appliance_calls() if x[0] != "media_player.turn_on"]
+                    if destination == "projector":
+                        self.assertEqual([x[1]["method"] for x in nav], ["Input.Up", "Input.Down"])
+                    else:
+                        self.assertEqual([x[1]["command"] for x in nav], ["KEYCODE_DPAD_UP", "KEYCODE_DPAD_DOWN"])
+                finally:
+                    release.set()
+                    tasks = self.background_by_script.get("remote_pair_wake", [])
+                    if tasks:
+                        await asyncio.wait_for(asyncio.gather(*tasks), 0.5)
+                self.assertEqual(self.hass.states.get("input_text.universal_remote_wake_context").state, "{}")
+                self.assertEqual((await self.prepare_mode("power_state"))["pair"], destination)
+
+    async def test_both_off_both_on_and_unknown_destinations_do_not_wake(self):
+        for tv, projector, expected in [
+            ("off", "off", "projector"), ("on", "on", "projector"),
+            ("on", "unknown", "projector"), ("unknown", "on", "tv"),
+            ("unknown", "off", "projector"), ("on", "unavailable", "projector"),
+        ]:
+            with self.subTest(tv=tv, projector=projector):
+                self.reset()
+                self.clear_explicit_focus()
+                self.set_power_pair(tv, projector)
+                await self.prepare_mode("input")
+                route = await self.prepare_mode("up")
+                self.assertEqual(route, {"pair": expected, "native": False})
+                self.assertEqual(self.appliance_calls(), [])
+                self.assertEqual(self.hass.states.get("input_text.universal_remote_focus_seconds").state, "60")
+
+    async def test_only_projector_on_double_input_changes_target_without_waking_tv(self):
+        self.reset()
+        self.clear_explicit_focus()
+        self.set_power_pair("off", "on")
+        await self.prepare_mode("input")
+        stamp = int(self.hass.states.get("input_text.universal_remote_input_ms").state)
+        self.assertEqual(await self.prepare_mode("input", received_ms=stamp + 1000),
+                         {"pair": "projector", "native": True})
+        self.assertEqual(self.appliance_calls(), [])
+        await asyncio.sleep(1.1)
+        self.assertEqual(self.hass.states.get("input_select.universal_remote_pair").state, "projector")
+        self.assertEqual(self.appliance_calls(), [])
+
+    async def test_off_focus_follows_remaining_on_pair_but_pending_boot_keeps_focus(self):
+        self.reset(("projector", "off", "on"))
+        self.set_power_pair("on", "off")
+        self.assertEqual(await self.prepare_mode("power_state"), {"pair": "tv", "native": False})
+        self.reset(("projector", "off", "off"))
+        self.set_power_pair("on", "off", power_sync_target=True)
+        self.hass.states.async_set("input_text.universal_remote_projector_until_ms", "1")
+        self.assertEqual((await self.prepare_mode("power_state"))["pair"], "projector")
+        self.hass.states.async_set("media_player.projector", "off", {
+            "power_sync_target": None, "power_sync_error": "Boot failed",
+        })
+        self.assertEqual(await self.prepare_mode("power_state"), {"pair": "tv", "native": False})
+        self.assertEqual(self.appliance_calls(), [])
+
+    async def test_long_focus_refreshes_for_av_only_in_either_pair(self):
+        for pair, button, audio, refresh in [
+            ("tv", "up", "off", True), ("projector", "volume_up", "off", True),
+            ("tv", "power", "on", True), ("projector", "smart", "off", False),
+            ("tv", "channel_up", "off", False), ("projector", "prime", "off", False),
+            ("tv", "volume_up", "on", False),
+        ]:
+            with self.subTest(pair=pair, button=button, audio=audio):
+                self.reset((pair, audio, "off"))
+                self.set_power_pair("on", "on")
+                self.hass.states.async_set("input_text.universal_remote_focus_seconds", "300")
+                deadline = int(dt_util.utcnow().timestamp() * 1000) + 12345
+                self.hass.states.async_set("input_text.universal_remote_projector_until_ms", str(deadline))
+                await self.prepare_mode(button)
+                actual = int(self.hass.states.get("input_text.universal_remote_projector_until_ms").state)
+                if refresh:
+                    self.assertGreater(actual, int(dt_util.utcnow().timestamp() * 1000) + 299000)
+                else:
+                    self.assertEqual(actual, deadline)
+
+    async def test_old_wake_completion_does_not_clear_a_newer_intent(self):
+        self.reset()
+        self.set_power_pair("off", "on")
+        future = int(dt_util.utcnow().timestamp() * 1000) + 300000
+        context = json.dumps({"pair": "tv", "id": "new", "until_ms": future})
+        self.hass.states.async_set("input_text.universal_remote_wake_context", context)
+        self.hass.states.async_set("input_text.universal_remote_projector_until_ms", str(future))
+        self.hass.states.async_set("input_text.universal_remote_focus_seconds", "300")
+        self.assertEqual((await self.prepare_mode("wake_done", wake_id="old"))["pair"], "tv")
+        self.assertEqual(self.hass.states.get("input_text.universal_remote_wake_context").state, context)
+        self.assertEqual((await self.prepare_mode("wake_done", wake_id="new"))["pair"], "projector")
+        self.assertEqual(self.hass.states.get("input_text.universal_remote_wake_context").state, "{}")
+        self.assertEqual(self.appliance_calls(), [])
+
+    async def test_pending_power_does_not_block_smart_ac_or_input(self):
+        self.reset()
+        self.set_power_pair("on", "on")
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def pending_power(call):
+            self.calls.append(("media_player.toggle", dict(call.data)))
+            entered.set()
+            await release.wait()
+
+        self.hass.services.async_register("media_player", "toggle", pending_power)
+        power = asyncio.create_task(self.run_automation("universal_remote_dispatcher", "power"))
+        try:
+            await asyncio.wait_for(entered.wait(), 0.3)
+            for button in ("smart", "channel_up", "input", "up"):
+                await asyncio.wait_for(
+                    self.run_automation("universal_remote_dispatcher", button), 0.3
+                )
+            self.assertFalse(power.done())
+            calls = self.appliance_calls()
+            self.assertIn(("light.toggle", {"entity_id": [GLOBUS]}), calls)
+            self.assertIn(("climate.set_temperature", {"entity_id": [AC], "temperature": 25}), calls)
+            self.assertIn(("kodi.call_method", {"entity_id": "media_player.home", "method": "Input.Up"}), calls)
+            self.assertEqual([x for x in calls if x[0].startswith("media_player.")],
+                             [("media_player.toggle", {"entity_id": [TV]})])
+        finally:
+            release.set()
+            await asyncio.wait_for(power, 0.5)
+
+    async def test_wake_failure_clears_intent_and_follows_remaining_pair(self):
+        self.reset()
+        self.clear_explicit_focus()
+        self.set_power_pair("on", "off")
+
+        async def failed_wake(call):
+            self.calls.append(("media_player.turn_on", dict(call.data)))
+            raise HomeAssistantError("Confirmed pair boot failure")
+
+        self.hass.services.async_register("media_player", "turn_on", failed_wake)
+        await self.prepare_mode("input")
+        await self.prepare_mode("up")
+        await asyncio.wait_for(
+            asyncio.gather(*self.background_by_script.get("remote_pair_wake", [])), 0.5
+        )
+        self.assertEqual(self.hass.states.get("input_text.universal_remote_wake_context").state, "{}")
+        self.assertEqual(self.hass.states.get("input_select.universal_remote_pair").state, "tv")
+        self.assertEqual(self.appliance_calls(), [
+            ("media_player.turn_on", {"entity_id": ["media_player.projector"]})
+        ])
+
+    async def test_input_into_pending_boot_does_not_send_another_wake(self):
+        self.reset()
+        self.clear_explicit_focus()
+        self.set_power_pair("on", "off", power_sync_target=True)
+        await self.prepare_mode("input")
+        self.assertEqual(await self.prepare_mode("up"), {"pair": "projector", "native": False})
+        self.assertEqual(self.hass.states.get("input_text.universal_remote_focus_seconds").state, "300")
+        self.assertEqual(self.appliance_calls(), [])
+
+    async def test_expired_wake_task_cannot_send_a_delayed_power_command(self):
+        self.reset(("projector", "off", "off"))
+        self.set_power_pair("on", "off")
+        self.hass.states.async_set("input_text.universal_remote_wake_context",
+                                   json.dumps({"pair": "projector", "id": "expired", "until_ms": 1}))
+        await self.scripts["remote_pair_wake"].async_run(
+            {"pair": "projector", "wake_id": "expired"}, context=Context()
+        )
+        self.assertEqual(await self.prepare_mode("power_state"), {"pair": "tv", "native": False})
+        self.assertEqual(self.appliance_calls(), [])
 
 
 if __name__ == "__main__":
