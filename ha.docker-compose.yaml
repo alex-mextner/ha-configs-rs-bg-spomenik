@@ -6,6 +6,9 @@ include:
 services:
   homeassistant:
     image: ghcr.io/home-assistant/home-assistant:stable
+    # Keep HA responsive when the shared USB disk is busy.
+    blkio_config:
+      weight: 1000
     volumes:
       - /home/ultra/homeassistant:/config
       - /run/dbus:/run/dbus:ro
