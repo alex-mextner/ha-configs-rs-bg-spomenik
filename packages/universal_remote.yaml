@@ -35,7 +35,7 @@ input_boolean:
 
 script:
   # Source-aware nav. Routing:
-  #   nav_to_tv: on (guide mode) → Samsung TV IR (control its menu)
+  #   nav_to_tv: on (guide mode) → Samsung TV LAN remote (control its menu)
   #   source == chromecast → Android TV native keycode via remote.televizor
   #     (direct TCP to AndroidTV — FAST, no IR round-trip via HDMI-CEC)
   #   source == pc → Kodi JSON-RPC
@@ -60,13 +60,13 @@ script:
             back: Input.Back
             menu: Input.ContextMenu
           samsung_map:
-            up: button.samsung_tv_up
-            down: button.samsung_tv_down
-            left: button.samsung_tv_left
-            right: button.samsung_tv_right
-            ok: button.samsung_tv_ok
-            back: button.samsung_tv_back
-            menu: button.samsung_tv_menu
+            up: KEY_UP
+            down: KEY_DOWN
+            left: KEY_LEFT
+            right: KEY_RIGHT
+            ok: KEY_ENTER
+            back: KEY_RETURN
+            menu: KEY_MENU
           atv_map:
             up: KEYCODE_DPAD_UP
             down: KEYCODE_DPAD_DOWN
@@ -78,9 +78,10 @@ script:
       - choose:
           - conditions: "{{ to_tv }}"
             sequence:
-              - action: button.press
-                target:
-                  entity_id: "{{ samsung_map[direction] }}"
+              - action: remote.send_command
+                target: { entity_id: remote.ue48j5500_ue48j5500 }
+                data:
+                  command: "{{ samsung_map[direction] }}"
           - conditions: "{{ source == 'chromecast' }}"
             sequence:
               - action: remote.send_command
@@ -689,8 +690,13 @@ automation:
                         default:
                           - action: script.projector_turn_on
                 default:
-                  - action: button.press
-                    target: { entity_id: button.samsung_tv_power }
+                  - if: "{{ states('media_player.ue48j5500_ue48j5500') in ['off', 'unavailable', 'unknown'] }}"
+                    then:
+                      - action: media_player.turn_on
+                        target: { entity_id: media_player.ue48j5500_ue48j5500 }
+                    else:
+                      - action: media_player.turn_off
+                        target: { entity_id: media_player.ue48j5500_ue48j5500 }
                   - if: "{{ states('input_text.tv_source') == 'chromecast' }}"
                     then:
                       - choose:
@@ -719,28 +725,34 @@ automation:
           # ---- Volume / mute ----
           - conditions: "{{ button == 'volume_up' }}"
             sequence:
-              - action: button.press
-                target:
-                  entity_id: >-
-                    {{ 'button.projector_vol_up'
-                       if states('input_text.tv_source') == 'projector'
-                       else 'button.samsung_tv_vol' }}
+              - if: "{{ states('input_text.tv_source') == 'projector' }}"
+                then:
+                  - action: button.press
+                    target: { entity_id: button.projector_vol_up }
+                else:
+                  - action: remote.send_command
+                    target: { entity_id: remote.ue48j5500_ue48j5500 }
+                    data: { command: KEY_VOLUP }
           - conditions: "{{ button == 'volume_down' }}"
             sequence:
-              - action: button.press
-                target:
-                  entity_id: >-
-                    {{ 'button.projector_vol_down'
-                       if states('input_text.tv_source') == 'projector'
-                       else 'button.samsung_tv_vol_2' }}
+              - if: "{{ states('input_text.tv_source') == 'projector' }}"
+                then:
+                  - action: button.press
+                    target: { entity_id: button.projector_vol_down }
+                else:
+                  - action: remote.send_command
+                    target: { entity_id: remote.ue48j5500_ue48j5500 }
+                    data: { command: KEY_VOLDOWN }
           - conditions: "{{ button == 'mute' }}"
             sequence:
-              - action: button.press
-                target:
-                  entity_id: >-
-                    {{ 'button.projector_mute'
-                       if states('input_text.tv_source') == 'projector'
-                       else 'button.samsung_tv_mute' }}
+              - if: "{{ states('input_text.tv_source') == 'projector' }}"
+                then:
+                  - action: button.press
+                    target: { entity_id: button.projector_mute }
+                else:
+                  - action: remote.send_command
+                    target: { entity_id: remote.ue48j5500_ue48j5500 }
+                    data: { command: KEY_MUTE }
 
           # ---- Channel keys ----
           # Do not route ch± to the AC. A stray channel_up from the ESPHome
@@ -846,12 +858,14 @@ automation:
                           entity_id: media_player.home
                           method: Input.Back
                 default:
-                  - action: button.press
-                    target: { entity_id: button.samsung_tv_exit }
+                  - action: remote.send_command
+                    target: { entity_id: remote.ue48j5500_ue48j5500 }
+                    data: { command: KEY_EXIT }
           - conditions: "{{ button == 'home' }}"
             sequence:
-              - action: button.press
-                target: { entity_id: button.samsung_tv_home }
+              - action: remote.send_command
+                target: { entity_id: remote.ue48j5500_ue48j5500 }
+                data: { command: KEY_CONTENTS }
 
           # ---- Media transport ----
           - conditions: "{{ button == 'play' }}"
@@ -922,8 +936,9 @@ automation:
                       entity_id: media_player.home
                       method: Input.Info
                 else:
-                  - action: button.press
-                    target: { entity_id: button.samsung_tv_info }
+                  - action: remote.send_command
+                    target: { entity_id: remote.ue48j5500_ue48j5500 }
+                    data: { command: KEY_INFO }
           - conditions: "{{ button == 'guide' }}"
             sequence:
               - action: script.guide_toggle
