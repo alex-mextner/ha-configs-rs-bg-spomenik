@@ -26,6 +26,7 @@ class Kodi:
         self.ignore_repeat = False
         self.crash_after_repeat = False
         self.open_foreign = False
+        self.open_uncertain = False
         self.preferred_audio = False
         self.before_call = None
 
@@ -48,6 +49,8 @@ class Kodi:
         if method == "Player.Open":
             self.active, self.speed = 1, 1
             self.file = "/private/other-film.mkv" if self.open_foreign else params["item"]["file"]
+            if self.open_uncertain:
+                raise TimeoutError("Open outcome is uncertain")
             # Kodi's single-file open deliberately ignores options.repeat.
             return "OK"
         if method == "Player.SetRepeat":
@@ -249,14 +252,35 @@ class HostFireplaceTests(unittest.TestCase):
         self.assertNotEqual(proof["state"], "playing")
         self.assertTrue(self.receipt.exists())
         self.assertEqual(self.kodi.calls, [("Player.GetActivePlayers", {})])
-        with self.assertRaises(self.module.FireplaceError):
-            self.controller.start()
-        self.assertEqual(self.kodi.changes(), [])
         self.controller.stop()
         self.assertEqual(self.kodi.changes(), [])
         self.kodi.active, self.kodi.file, self.kodi.speed = None, None, 0
         self.controller.observe()
         self.assertEqual(self.kodi.repeat, "off")
+
+    def test_explicit_new_request_can_replace_audio_preserving_prior_and_never_retry_open(self):
+        self.kodi.repeat = "all"
+        self.controller.start()
+        self.kodi.active, self.kodi.file, self.kodi.speed = 0, "/private/song.flac", 1
+        self.controller.observe()
+        self.kodi.calls.clear()
+        proof = self.controller.start()
+        self.assertEqual(proof["state"], "playing")
+        self.assertEqual(self.kodi.changes(), [("Player.Open", {"item": {"file": str(self.media)}})])
+        first_open = next(i for i, call in enumerate(self.kodi.calls) if call[0] == "Player.Open")
+        self.assertTrue(all(method == "Player.GetActivePlayers" for method, _ in self.kodi.calls[:first_open]))
+        self.assertEqual(json.loads(self.receipt.read_text())["prior_repeat"], "all")
+        self.controller.stop()
+        self.assertEqual(self.kodi.repeat, "all")
+        self.controller.start()
+        self.kodi.active, self.kodi.file, self.kodi.speed = 0, "/private/song.flac", 1
+        self.kodi.open_uncertain = True
+        self.kodi.calls.clear()
+        with self.assertRaises(self.module.FireplaceError):
+            self.controller.start()
+        self.assertEqual(self.kodi.changes(), [("Player.Open", {"item": {"file": str(self.media)}})])
+        self.assertEqual(json.loads(self.receipt.read_text())["prior_repeat"], "all")
+        self.assertNotEqual(self.controller.status()["state"], "playing")
 
     def test_crash_between_setrepeat_and_readback_recovers_from_durable_owner(self):
         self.kodi.crash_after_repeat = True

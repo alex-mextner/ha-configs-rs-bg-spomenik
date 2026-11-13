@@ -266,6 +266,17 @@ class FireplaceController:
                             raise FireplaceError("previous_owner_pending") from exc
                         opened = self._open_confirmed(deadline)
                         proof = self._observe(deadline)
+                    if opened is None and proof.get("error") == "foreign_player_active":
+                        players = self._rpc("Player.GetActivePlayers", {}, deadline)
+                        if (isinstance(players, list) and len(players) == 1
+                                and isinstance(players[0], dict)
+                                and players[0].get("playerid") == 0
+                                and players[0].get("type") == "audio"):
+                            # This explicit new request may replace audio. Keep
+                            # the old receipt's prior video mode, and do not
+                            # query that playlist until our one Open selects it.
+                            opened = self._open_confirmed(deadline)
+                            proof = self._observe(deadline)
                     if proof["state"] == "paused":
                         self._rpc("Player.PlayPause", {"playerid": 1, "play": True}, deadline)
                         proof = self._observe(deadline)
