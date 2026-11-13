@@ -33,7 +33,7 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.scripts = {}
         actions = {
-            "media_player.turn_on", "media_player.turn_off", "media_player.toggle",
+            "media_player.turn_on", "media_player.turn_off", "media_player.toggle", "media_player.select_source",
             "media_player.media_pause", "media_player.media_play", "media_player.media_play_pause",
             "media_player.media_previous_track", "media_player.media_next_track",
             "media_player.volume_up", "media_player.volume_down",
@@ -514,6 +514,19 @@ class UniversalRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.appliance_calls(), [("media_player."+action, {"entity_id":[target]})])
                 self.assertEqual(self.hass.states.get("input_select.universal_remote_pair").state, "projector")
                 self.assertEqual(self.hass.states.get("input_text.tv_source").state, source)
+
+    async def test_legacy_music_switches_target_living_room_station_and_named_sources(self):
+        legacy = yaml.safe_load((PACKAGE.parents[1] / "scripts.yaml").read_text())
+        for name, source in [("igraj_na_teleke","Телевизор"),("igraj_na_kolonke","Станция")]:
+            self.reset()
+            config = legacy[name]
+            script = Script(self.hass, cv.SCRIPT_SCHEMA(config["sequence"]), name, "script")
+            await script.async_run({}, context=Context())
+            self.assertEqual(self.appliance_calls(), [
+                ("media_player.select_source", {
+                    "entity_id":["media_player.yandex_station_m0011hm00z86hg"], "source":source,
+                }),
+            ])
 
     async def test_t9_cycles_are_serialized_text_edit_not_back_navigation(self):
         self.reset()
