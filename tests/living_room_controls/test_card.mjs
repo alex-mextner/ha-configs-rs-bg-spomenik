@@ -146,3 +146,37 @@ test('Kodi track navigation goes to the supported native Kodi service',async()=>
  assert.equal(f.button('Следующий').disabled,false);f.button('Следующий').click();await flush();
  assert.deepEqual(f.calls,[['media_player','media_next_track',{entity_id:E.kodi}]]);f.close();
 });
+
+test('An IR-only outage leaves working Kodi navigation enabled and disables Power and native IR controls',async()=>{
+ const overrides={[E.ir]:state(E.ir,'unavailable')};
+ const player=fixture('kodi',overrides),power=fixture('projector_power',overrides),native=fixture('projector',overrides);
+ assert.equal(player.button('OK').disabled,false);
+ assert.equal(power.button('Питание').disabled,true);
+ assert.ok([...native.card.shadowRoot.querySelectorAll('button')].every(b=>b.disabled));
+ player.button('OK').click();power.button('Питание').click();native.button('OK').click();await flush();
+ assert.deepEqual(player.calls,[['kodi','call_method',{entity_id:E.kodi,method:'Input.Select'}]]);
+ assert.deepEqual(power.calls,[]);assert.deepEqual(native.calls,[]);
+ player.close();power.close();native.close();
+});
+
+
+test('Native TV menu reports canonical power despite contradictory Samsung feedback',async()=>{
+ const cases=[
+  {tv:'off',native:'on',expected:'off',blocked:true},
+  {tv:'unknown',native:'on',expected:'unknown',blocked:true},
+  {tv:'on',native:'off',expected:'on',blocked:false},
+  {tv:'off',native:'on',pending:true,expected:'Включается…',blocked:true},
+  {tv:'on',native:'off',pending:false,expected:'Выключается…',blocked:false},
+ ];
+ for(const item of cases){
+  const attributes=typeof item.pending==='boolean'?{power_sync_target:item.pending}:{};
+  const f=fixture('samsung',{
+   [E.tv]:state(E.tv,item.tv,attributes),
+   [E.samsung]:state(E.samsung,item.native,{supported_features:65535,source_list:['TV','HDMI']}),
+  });
+  assert.equal(f.card.shadowRoot.querySelector('.status').textContent,item.expected);
+  assert.equal(f.button('OK').disabled,item.blocked);
+  if(item.blocked){f.button('OK').click();await flush();assert.deepEqual(f.calls,[]);}
+  f.close();
+ }
+});

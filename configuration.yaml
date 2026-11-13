@@ -183,7 +183,7 @@ homeassistant:
 lovelace:
   resource_mode: yaml
   resources:
-    - url: /local/living-room-controls/living-room-controls-card.js?v=3e068de934c4
+    - url: /local/living-room-controls/living-room-controls-card.js?v=82d52df4a10e
       type: module
     - url: /local/plant-care/plant-care-card.js?v=20261111-speaker
       type: module

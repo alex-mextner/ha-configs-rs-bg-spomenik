@@ -13,7 +13,7 @@ input_text:
     initial: "0"
   universal_remote_input_context:
     name: Пульт — режим при первом INPUT
-    max: 128
+    max: 255
     initial: "{}"
   universal_remote_focus_seconds:
     name: Пульт — длительность фокуса
@@ -21,7 +21,7 @@ input_text:
     initial: "60"
   universal_remote_wake_context:
     name: Пульт — запрос включения пары
-    max: 128
+    max: 255
     initial: "{}"
   universal_remote_projector_until_ms:
     name: Пульт — срок выбранного режима
@@ -183,17 +183,32 @@ script:
         description: Token belonging to this INPUT request
     sequence:
       - variables:
-          request: "{{ states('input_text.universal_remote_wake_context') | from_json({}) }}"
+          request: >-
+            {% set payload = states('input_text.universal_remote_wake_context') | from_json({}) %}
+            {{ payload if payload is mapping else {} }}
+          wake_entity: "{{ 'media_player.projector' if request.get('pair') == 'projector' else 'media_player.ue48j5500_ue48j5500' }}"
+          wake_cancelled: >-
+            {{ (state_attr(wake_entity, 'power_intent_revision') | default('', true))
+               != request.get('power_intent_revision', '') }}
       - if: >-
           {{ request.get('id') | string != wake_id | string
              or request.get('pair') != pair
              or (request.get('until_ms', 0) | int) <= (now().timestamp() * 1000) | int }}
         then:
           - stop: Superseded or expired wake request
-      - action: media_player.turn_on
+      - if: "{{ wake_cancelled }}"
+        then:
+          - action: script.remote_modes_prepare
+            data: { button: wake_done, wake_id: "{{ wake_id }}" }
+          - stop: A newer power intent superseded this wake
+      # The backend compares and accepts the intent atomically. A later OFF
+      # between this script's check and service execution must still win.
+      - action: ekf_appliances.wake_if_current
         continue_on_error: true
         target:
-          entity_id: "{{ 'media_player.projector' if pair == 'projector' else 'media_player.ue48j5500_ue48j5500' }}"
+          entity_id: "{{ wake_entity }}"
+        data:
+          expected_revision: "{{ request.get('power_intent_revision', '') }}"
       - action: script.remote_modes_prepare
         data:
           button: wake_done
@@ -205,7 +220,9 @@ script:
     max: 20
     sequence:
       - variables:
-          first_route: "{{ states('input_text.universal_remote_input_context') | from_json({}) }}"
+          first_route: >-
+            {% set payload = states('input_text.universal_remote_input_context') | from_json({}) %}
+            {{ payload if payload is mapping else {} }}
           destination: >-
             {{ 'tv' if first_route.get('pair', states('input_select.universal_remote_pair')) == 'projector'
                else 'projector' }}
@@ -218,6 +235,19 @@ script:
                and state_attr(destination_entity, 'power_sync_target') is not true }}
           focus_seconds: "{{ 300 if wake_needed or state_attr(destination_entity, 'power_sync_target') is true else 60 }}"
           wake_id: "{{ (now().timestamp() * 1000000) | int }}"
+      # The physical first INPUT owns this snapshot, before the double-click
+      # wait. An intervening OFF must not be reinterpreted as permission to wake.
+      - if: >-
+          {{ (state_attr(destination_entity, 'power_intent_revision') | default('', true))
+             != first_route.get('destination_revision', '') }}
+        then:
+          - action: input_text.set_value
+            target: { entity_id: input_text.universal_remote_input_ms }
+            data: { value: "0" }
+          - action: input_text.set_value
+            target: { entity_id: input_text.universal_remote_input_context }
+            data: { value: "{}" }
+          - stop: Power intent changed after the first INPUT
       - if: "{{ wake_needed }}"
         then:
           # Publish intent before the asynchronous service can start. Its token
@@ -227,6 +257,7 @@ script:
             data:
               value: >-
                 {{ {'pair': destination, 'id': wake_id,
+                    'power_intent_revision': first_route.get('destination_revision', ''),
                     'until_ms': (now().timestamp() * 1000) | int + 300000} | to_json }}
       - action: input_text.set_value
         target: { entity_id: input_text.universal_remote_input_ms }
@@ -278,10 +309,20 @@ script:
           clock_ms: "{{ (now().timestamp() * 1000) | int }}"
           press_ms: "{{ received_ms | default((now().timestamp() * 1000) | int, true) | int }}"
           deadline_ms: "{{ states('input_text.universal_remote_projector_until_ms') | int(0) }}"
-          previous_wake: "{{ states('input_text.universal_remote_wake_context') | from_json({}) }}"
+          previous_wake: >-
+            {% set payload = states('input_text.universal_remote_wake_context') | from_json({}) %}
+            {{ payload if payload is mapping else {} }}
+          wake_entity: "{{ 'media_player.projector' if previous_wake.get('pair') == 'projector' else 'media_player.ue48j5500_ue48j5500' }}"
+          # This context only bridges the gap before a backend accepts intent.
+          # Its revision survives completion and ignores unrelated metadata.
+          # Once ON is accepted, power_sync_target itself protects boot focus.
+          wake_cancelled: >-
+            {{ previous_wake.get('pair') in ['tv', 'projector']
+               and (state_attr(wake_entity, 'power_intent_revision') | default('', true))
+                   != previous_wake.get('power_intent_revision', '') }}
       - if: >-
-          {{ button == 'wake_done'
-             and previous_wake.get('id') | string == wake_id | default('') | string }}
+          {{ wake_cancelled or (button == 'wake_done'
+             and previous_wake.get('id') | string == wake_id | default('') | string) }}
         then:
           - action: input_text.set_value
             target: { entity_id: input_text.universal_remote_wake_context }
@@ -294,7 +335,9 @@ script:
           automatic_pair: >-
             {{ 'projector' if states('media_player.projector') in on_states
                and states('media_player.ue48j5500_ue48j5500') not in on_states else 'tv' }}
-          current_wake: "{{ states('input_text.universal_remote_wake_context') | from_json({}) }}"
+          current_wake: >-
+            {% set payload = states('input_text.universal_remote_wake_context') | from_json({}) %}
+            {{ payload if payload is mapping else {} }}
           waking: >-
             {{ state_attr(focused_entity, 'power_sync_target') is true
                or (current_wake.get('pair') == focused_pair
@@ -312,7 +355,9 @@ script:
             data: { pair: "{{ automatic_pair }}", explicit: false }
       - variables:
           pending_ms: "{{ states('input_text.universal_remote_input_ms') | int(0) }}"
-          first_route: "{{ states('input_text.universal_remote_input_context') | from_json({}) }}"
+          first_route: >-
+            {% set payload = states('input_text.universal_remote_input_context') | from_json({}) %}
+            {{ payload if payload is mapping else {} }}
       - choose:
           - conditions: "{{ button == 'input_timeout' }}"
             sequence:
@@ -350,6 +395,7 @@ script:
                       value: >-
                         {{ {'pair': states('input_select.universal_remote_pair'),
                             'native': is_state('input_boolean.universal_remote_native_target', 'on'),
+                            'destination_revision': state_attr('media_player.ue48j5500_ue48j5500' if is_state('input_select.universal_remote_pair', 'projector') else 'media_player.projector', 'power_intent_revision') | default('', true),
                             'lease_seconds': states('input_text.universal_remote_focus_seconds') | int(60)} | to_json }}
                   - action: input_text.set_value
                     target: { entity_id: input_text.universal_remote_input_ms }
@@ -432,7 +478,7 @@ script:
             right: KEYCODE_DPAD_RIGHT
             ok: KEYCODE_DPAD_CENTER
             back: KEYCODE_BACK
-            exit: KEYCODE_BACK
+            exit: KEYCODE_HOME
             menu: KEYCODE_MENU
             home: KEYCODE_HOME
             info: KEYCODE_INFO
@@ -637,42 +683,40 @@ script:
   # this script is kept so external callers no longer touch deleted T9 helpers.
   t9_commit:
     alias: T9 commit (submit)
-    mode: single
+    mode: parallel
+    max: 20
     sequence:
-      - variables:
-          source: "{{ 'projector' if (pair | default(states('input_select.universal_remote_pair'))) == 'projector' else 'chromecast' }}"
-      - choose:
-          - conditions: "{{ source == 'chromecast' }}"
-            sequence:
-              - action: remote.send_command
-                target: { entity_id: remote.televizor }
-                data: { command: KEYCODE_ENTER, delay_secs: 0 }
-          - conditions: "{{ source in ['pc', 'projector'] }}"
-            sequence:
-              - action: kodi.call_method
-                data:
-                  entity_id: media_player.home
-                  method: Input.SendText
-                  text: ""
-                  done: true
+      # Capture the target now; all edits then enter the same ordered queue.
+      - action: script.t9_send_char
+        data:
+          mode: commit
+          pair: "{{ pair | default(states('input_select.universal_remote_pair')) }}"
+          native: "{{ native | default(is_state('input_boolean.universal_remote_native_target', 'on')) }}"
 
-  # T9 character send — called from dispatcher for each t9_add_* / t9_cycle_*
-  # event. `char` is the logical character name ('a'-'z', 'space', '1').
+  # One queue orders characters, deletion and submit for either player. Separate
+  # queues allow a later backspace/commit to overtake an already waiting char.
   t9_send_char:
     alias: T9 send char
     mode: queued
     max: 20
     fields:
       char:
-        description: "a-z, space, 1"
+        description: "a-z, space, 1; used by add and cycle"
       mode:
-        description: "add | cycle"
+        description: "add | cycle | backspace | commit"
     sequence:
       - variables:
           source: "{{ 'projector' if (pair | default(states('input_select.universal_remote_pair'))) == 'projector' else 'chromecast' }}"
+      - if: "{{ mode not in ['add', 'cycle', 'backspace', 'commit'] }}"
+        then:
+          - stop: Unsupported T9 text operation
+            error: true
       - choose:
           - conditions: "{{ native | default(is_state('input_boolean.universal_remote_native_target', 'on')) }}"
             sequence:
+              - if: "{{ mode in ['backspace', 'commit'] }}"
+                then:
+                  - stop: Text editing is available only in the player target
               - if: "{{ source == 'projector' }}"
                 then:
                   - stop: This projector has no verified numeric keypad
@@ -680,6 +724,16 @@ script:
               - action: remote.send_command
                 target: { entity_id: remote.ue48j5500_ue48j5500 }
                 data: { command: "KEY_{{ digit }}", delay_secs: 0 }
+          - conditions: "{{ mode == 'backspace' and source == 'chromecast' }}"
+            sequence:
+              - action: remote.send_command
+                target: { entity_id: remote.televizor }
+                data: { command: KEYCODE_DEL, delay_secs: 0 }
+          - conditions: "{{ mode == 'commit' and source == 'chromecast' }}"
+            sequence:
+              - action: remote.send_command
+                target: { entity_id: remote.televizor }
+                data: { command: KEYCODE_ENTER, delay_secs: 0 }
           - conditions: "{{ mode == 'cycle' and source == 'chromecast' }}"
             sequence:
               - action: remote.send_command
@@ -687,33 +741,30 @@ script:
                 data: { command: KEYCODE_DEL, delay_secs: 0 }
               - action: remote.send_command
                 target: { entity_id: remote.televizor }
-                data: { command: "text:{{ ' ' if (char | string) == 'space' else (char | string) }}", delay_secs: 0 }
+                data: { command: "{{ ['text: '] if (char | string) == 'space' else 'text:' ~ (char | string) }}", delay_secs: 0 }
           - conditions: "{{ mode == 'add' and source == 'chromecast' }}"
             sequence:
               - action: remote.send_command
                 target: { entity_id: remote.televizor }
-                data: { command: "text:{{ ' ' if (char | string) == 'space' else (char | string) }}", delay_secs: 0 }
-          - conditions: "{{ mode == 'cycle' and source in ['pc', 'projector'] }}"
+                data: { command: "{{ ['text: '] if (char | string) == 'space' else 'text:' ~ (char | string) }}", delay_secs: 0 }
+          - conditions: "{{ source in ['pc', 'projector'] }}"
             sequence:
-              - action: kodi.call_method
+              # Keep 'space' logical until the JSON payload: HA trims a template
+              # whose whole result is whitespace. SendText would replace the word.
+              - action: rest_command.host_kodi_text_input
                 data:
-                  entity_id: media_player.home
-                  method: Input.ExecuteAction
-                  action: backspace
-              - action: kodi.call_method
-                data:
-                  entity_id: media_player.home
-                  method: Input.SendText
-                  text: "{{ ' ' if (char | string) == 'space' else (char | string) }}"
-                  done: false
-          - conditions: "{{ mode == 'add' and source in ['pc', 'projector'] }}"
-            sequence:
-              - action: kodi.call_method
-                data:
-                  entity_id: media_player.home
-                  method: Input.SendText
-                  text: "{{ ' ' if (char | string) == 'space' else (char | string) }}"
-                  done: false
+                  action: "{{ mode }}"
+                  char: "{{ char | default('') | string }}"
+                response_variable: kodi_text_result
+              - if: >-
+                  {% set body = kodi_text_result.content | default({}) %}
+                  {{ kodi_text_result.status | default(0) != 200
+                     or body is not mapping
+                     or body.get('ok') is not sameas true
+                     or body.get('verified') is not sameas true }}
+                then:
+                  - stop: Kodi text edit was not confirmed by the host
+                    error: true
 
   # Universal TV search: opens search and types the query on the active
   # source. Used from Yandex intent ("Алиса, спроси Умный дом найди в
@@ -765,27 +816,14 @@ script:
 
   t9_backspace:
     alias: T9 backspace
-    mode: queued
-    max: 5
+    mode: parallel
+    max: 20
     sequence:
-      - if: "{{ native | default(is_state('input_boolean.universal_remote_native_target', 'on')) }}"
-        then:
-          - stop: Text editing is available only in the player target
-      - variables:
-          source: "{{ 'projector' if (pair | default(states('input_select.universal_remote_pair'))) == 'projector' else 'chromecast' }}"
-      - choose:
-          - conditions: "{{ source == 'chromecast' }}"
-            sequence:
-              - action: remote.send_command
-                target: { entity_id: remote.televizor }
-                data: { command: KEYCODE_DEL, delay_secs: 0 }
-          - conditions: "{{ source in ['pc', 'projector'] }}"
-            sequence:
-              - action: kodi.call_method
-                data:
-                  entity_id: media_player.home
-                  method: Input.ExecuteAction
-                  action: backspace
+      - action: script.t9_send_char
+        data:
+          mode: backspace
+          pair: "{{ pair | default(states('input_select.universal_remote_pair')) }}"
+          native: "{{ native | default(is_state('input_boolean.universal_remote_native_target', 'on')) }}"
 
   # ========== Audio mode (selected music backend) ==========
   # Backend-specific sound support is handled by the music command router.
@@ -1309,51 +1347,3 @@ automation:
           explicit: false
       - action: script.remote_modes_prepare
         data: { button: power_state }
-  - alias: Samsung physical remote (fixed HDMI wiring)
-    id: samsung_ir_passback_source_sync
-    mode: single
-    trigger:
-      - platform: state
-        entity_id: event.ekf_universal_remote
-    condition:
-      - condition: template
-        value_template: >-
-          {% set current = trigger.to_state %} {% set previous = trigger.from_state %} {% set received
-          = current.attributes.last_received | default(0) | float(0) if current is not none else 0 %}
-          {% set age = as_timestamp(now()) - received %} {{ current is not none and previous is not none
-             and current.attributes.event_type is defined
-             and current.attributes.event_type not in ['', none, 'unknown', 'unavailable', 'undefined']
-             and current.state not in ['unknown', 'unavailable']
-             and current.attributes.receiver_enabled | default(false)
-             and 0 <= age < 5
-             and (current.state != previous.state or
-                  current.attributes.event_type !=
-                    (previous.attributes.event_type | default('', true)))
-             and (previous.state not in ['unknown', 'unavailable']
-                  or received > as_timestamp(previous.last_updated, 0))
-             and current.attributes.event_type == 'samsung_ir_source' }}
-      - condition: template
-        value_template: '{{ false }}'
-    action:
-      - stop: TV is permanently connected to Chromecast; remote selection is independent
-  - alias: Chromecast fixed HDMI wiring
-    id: chromecast_auto_source_sync
-    mode: single
-    trigger:
-      - platform: state
-        entity_id: media_player.televizor
-        from:
-          - 'off'
-          - unavailable
-          - unknown
-        to:
-          - 'on'
-          - playing
-          - paused
-          - idle
-        for: 00:00:30
-    condition:
-      - condition: template
-        value_template: '{{ false }}'
-    action:
-      - stop: TV is permanently connected to Chromecast; remote selection is independent

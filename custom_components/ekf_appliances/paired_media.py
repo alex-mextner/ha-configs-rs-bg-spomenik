@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
@@ -23,6 +24,15 @@ def observed_boolean(hass, entity_id: str, *, max_age: float | None = None) -> b
     if max_age is not None and (dt_util.utcnow() - state.last_reported).total_seconds() > max_age:
         return None
     return state.state == "on"
+
+
+async def async_guarded_wake(runtime, pair: PowerPair | None, expected_revision: str) -> None:
+    """Preserve physical-power safety before accepting a queued wake."""
+    if pair is None:
+        raise HomeAssistantError("Power synchronization is not ready")
+    if pair.endpoints["display"].read() is False and not runtime.available:
+        raise HomeAssistantError(f"IR transmitter {runtime.remote_entity_id} is unavailable")
+    await pair.wake_if_current(expected_revision)
 
 
 def install_power_pairs(runtime, projector, television=None) -> None:

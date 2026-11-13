@@ -34,6 +34,10 @@ calling a service.
 
 Cast session off does not disable Android navigation. It is not hardware power
 feedback. Unknown mute state disables an absolute mute toggle instead of guessing.
+A lost IR transmitter disables Power and native projector IR controls while
+confirmed, working Kodi controls remain available.
+Native display-menu headers use the same canonical power state as their controls,
+so delayed Samsung feedback cannot contradict the displayed power.
 Unknown display power disables the single Power button. It never guesses which
 direction a toggle would take. The card never sends a second projector Power frame
 itself.
@@ -57,8 +61,9 @@ The card does not claim an independently captured or physically verified OK code
 
 ## Focused tests
 
-Run the real-DOM tests on the development PC, with Node and happy-dom 21.0.4
-installed in an isolated development environment:
+Run these adversarial tests in established CI or RunPod, with Node and
+happy-dom 21.0.4 installed in an isolated test environment. Do not run the
+suite on the HA host or a user workstation:
 
 ~~~sh
 LIVING_ROOM_DOM_MODULE=/absolute/path/to/happy-dom/lib/index.js \
@@ -68,3 +73,32 @@ LIVING_ROOM_DOM_MODULE=/absolute/path/to/happy-dom/lib/index.js \
 The tests cover disabled visibility, live state changes before clicks, correct
 Chromecast/Kodi/native routes, Cast idleness, unknown mute, single pair-aware Power,
 pending requests and transport errors. They perform no appliance or HA network I/O.
+
+## Browser component proof
+
+The Chromium proof exercises the actual card module with a minimal HA shell,
+state and service fixture. It verifies pointer and keyboard blocking, exact
+Chromecast/Kodi service payloads, a lost IR transmitter, state changes immediately
+before clicks, duplicate requests, failed services and Music Assistant mute
+ownership. Desktop and mobile screenshots also check that disabled controls stay
+visible and touch targets remain usable.
+
+Install Playwright 1.65.0 and Chromium in the same CI or RunPod environment, then
+run:
+
+~~~sh
+LIVING_ROOM_PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
+LIVING_ROOM_BROWSER_OUTPUT=/absolute/path/to/proof-output \
+  node tests/living_room_controls/browser_proof.mjs
+~~~
+
+If the module was captured from the live HA resource, set
+`LIVING_ROOM_CARD_SOURCE` to the captured file and `LIVING_ROOM_PUBLISHED_SHA`
+to its independently recorded SHA256. The same SHA check can validate the
+repository module when its bytes match the published resource.
+
+The proof writes eight screenshots, a Playwright trace and `results.json` with
+the executed source hash. Every browser network request is blocked. HA shell
+elements and icons are fixture stand-ins; these are component screenshots, not
+an authenticated live Home Assistant page. No credentials or appliance access
+are needed in the test environment.

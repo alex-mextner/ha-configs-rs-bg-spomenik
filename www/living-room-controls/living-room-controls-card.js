@@ -78,7 +78,7 @@
       ],
     },
     samsung: {
-      title: "Меню телевизора", status: E.samsung,
+      title: "Меню телевизора", status: E.tv,
       gate: h => tvGate(h) || (!on(h, E.samsungRemote) ? "Сетевой пульт Samsung недоступен." : ""),
       buttons: [
         remote("Меню", "mdi:menu", E.samsungRemote, "KEY_MENU"),

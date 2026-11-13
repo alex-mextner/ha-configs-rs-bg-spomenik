@@ -12,7 +12,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from .const import CONF_TV_ENTITY_ID
 from .entity import EkfEntity
 from .runtime import ApplianceRuntime
-from .paired_media import install_power_pairs
+from .paired_media import async_guarded_wake, install_power_pairs
 from .samsung_tv import SamsungTvMediaPlayer
 
 _LOGGER = logging.getLogger(__name__)
@@ -51,6 +51,11 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
         super().__init__(runtime, "projector", "projector")
 
     @property
+    def available(self) -> bool:
+        """Keep confirmed Kodi controls usable during an IR-only outage."""
+        return self.runtime.available or self._kodi_state is not None
+
+    @property
     def state(self) -> MediaPlayerState | None:
         state = self.runtime.projector_power_state
         if state is True:
@@ -82,6 +87,8 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
             "paired_player_entity_id": self.kodi_entity_id,
             "power_sync_target": pair.target if pair else None,
             "power_sync_error": pair.last_error if pair else None,
+            "power_intent_revision": pair.intent_revision if pair else None,
+            "last_power_intent": pair.last_intent if pair else None,
         }
 
     async def async_toggle(self) -> None:
@@ -101,6 +108,9 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
             await pair.request(target)
         else:
             await self.runtime.async_projector_power(target)
+
+    async def async_wake_if_current(self, expected_revision: str) -> None:
+        await async_guarded_wake(self.runtime, self.runtime.projector_power_pair, expected_revision)
 
     async def async_turn_on(self) -> None:
         await self._async_pair_power(True)

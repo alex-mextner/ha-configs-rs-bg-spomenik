@@ -116,6 +116,106 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
         await self.hass.async_block_till_done()
         self.tmp.cleanup()
 
+    async def guarded_pair(self):
+        from custom_components.ekf_appliances import async_setup
+        from custom_components.ekf_appliances.power_pair import PowerEndpoint, PowerPair
+        player = [False]
+        calls = []
+
+        async def display_command(target):
+            calls.append(("display", target))
+            self.hass.states.async_set(
+                "binary_sensor.projector_hdmi_connected", "on" if target else "off"
+            )
+            pair.observe()
+
+        async def player_command(target):
+            calls.append(("player", target))
+            player[0] = target
+            pair.observe()
+
+        pair = PowerPair(
+            "Guarded test", PowerEndpoint(lambda: self.runtime.projector_power_state, display_command),
+            PowerEndpoint(lambda: player[0], player_command),
+            changed=lambda: self.player.async_write_ha_state(),
+        )
+        self.runtime.projector_power_pair = pair
+        await self.attach(self.player, "media_player.ekf_projector")
+        pair.start()
+        self.addAsyncCleanup(pair.close)
+        await async_setup(self.hass, {})
+        return pair, calls
+
+    async def test_guarded_entity_service_preserves_completed_intent_and_rejects_old_wake(self):
+        pair, calls = await self.guarded_pair()
+        snapshot = pair.intent_revision
+        await self.hass.services.async_call("ekf_appliances", "wake_if_current", {
+            "entity_id": self.player.entity_id, "expected_revision": snapshot,
+        }, blocking=True)
+        self.assertEqual(calls, [("display", True), ("player", True)])
+        published = self.hass.states.get(self.player.entity_id)
+        self.assertEqual(published.attributes["power_intent_revision"], pair.intent_revision)
+        self.assertIs(published.attributes["last_power_intent"], True)
+        self.assertIsNone(published.attributes["power_sync_target"])
+        await pair.request(False)
+        calls.clear()
+        with self.assertRaisesRegex(HomeAssistantError, "superseded"):
+            await self.hass.services.async_call("ekf_appliances", "wake_if_current", {
+                "entity_id": self.player.entity_id, "expected_revision": snapshot,
+            }, blocking=True)
+        self.assertEqual(calls, [])
+        self.assertIs(self.player.extra_state_attributes["last_power_intent"], False)
+        self.assertIsNone(self.player.extra_state_attributes["power_sync_target"])
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.script_calls, [])
+
+    async def test_guarded_entity_service_does_not_authorize_unknown_or_unavailable_power(self):
+        pair, calls = await self.guarded_pair()
+        snapshot = pair.intent_revision
+        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "unknown")
+        with self.assertRaisesRegex(HomeAssistantError, "unknown"):
+            await self.hass.services.async_call("ekf_appliances", "wake_if_current", {
+                "entity_id": self.player.entity_id, "expected_revision": snapshot,
+            }, blocking=True)
+        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "off")
+        self.hass.states.async_set("remote.ekf_connect_ir", "unavailable")
+        await self.hass.async_block_till_done()
+        # HA filters unavailable entities before dispatching an entity service.
+        await self.hass.services.async_call("ekf_appliances", "wake_if_current", {
+            "entity_id": self.player.entity_id, "expected_revision": snapshot,
+        }, blocking=True)
+        self.assertEqual(calls, [])
+        self.assertEqual(pair.intent_revision, snapshot)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.script_calls, [])
+
+    async def test_guarded_entity_service_cannot_target_a_foreign_media_player(self):
+        pair, calls = await self.guarded_pair()
+        from homeassistant.components.media_player import MediaPlayerEntity, MediaPlayerState
+
+        class ForeignMediaPlayer(MediaPlayerEntity):
+            _attr_state = MediaPlayerState.OFF
+
+            async def async_wake_if_current(self, expected_revision):
+                calls.append(("foreign", expected_revision))
+
+        foreign = ForeignMediaPlayer()
+        foreign.entity_id = "media_player.foreign"
+        platform = EntityPlatform(
+            hass=self.hass, logger=logging.getLogger(__name__), domain="media_player",
+            platform_name="foreign_integration", platform=None,
+            scan_interval=timedelta(seconds=30), entity_namespace=None,
+        )
+        await platform.async_add_entities([foreign])
+        self.addAsyncCleanup(platform.async_reset)
+        await self.hass.services.async_call("ekf_appliances", "wake_if_current", {
+            "entity_id": foreign.entity_id, "expected_revision": pair.intent_revision,
+        }, blocking=True)
+        self.assertEqual(calls, [])
+        self.assertIsNone(pair.last_intent)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.script_calls, [])
+
     async def test_legacy_comfort_restore_normalizes_without_transmitting(self):
         restored = State("climate.old", "heat", {
             "temperature":27, "fan_mode":"low", "swing_mode":"vertical",
@@ -494,6 +594,52 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set("media_player.home", "idle", {"volume_level": None})
         self.assertIsNone(self.player.volume_level)
         self.assertIsNone(self.player.is_volume_muted)
+
+
+    async def test_kodi_controls_remain_available_during_only_an_ir_outage(self):
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**CONFIG, "tv_kodi_entity_id": "media_player.home"}
+        )
+        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "on")
+        self.hass.states.async_set("media_player.home", "paused")
+        await self.attach(self.player, "media_player.ekf_projector")
+        self.hass.states.async_set("remote.ekf_connect_ir", "unavailable")
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.hass.states.get(self.player.entity_id).state, "paused")
+        calls = []
+
+        async def control(call):
+            calls.append((call.service, dict(call.data)))
+
+        self.hass.services.async_register("media_player", "media_play_pause", control)
+        await self.player.async_media_play_pause()
+        self.assertEqual(calls, [
+            ("media_play_pause", {"entity_id": "media_player.home"}),
+        ])
+        with self.assertRaisesRegex(HomeAssistantError, "unavailable"):
+            await self.player.async_turn_off()
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.script_calls, [])
+
+    async def test_ir_outage_without_confirmed_kodi_path_stays_unavailable(self):
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**CONFIG, "tv_kodi_entity_id": "media_player.home"}
+        )
+        self.hass.states.async_set("remote.ekf_connect_ir", "unavailable")
+        for hdmi, kodi in (("off", "playing"), ("unknown", "playing"), ("on", "off"),
+                           ("on", "unknown"), ("on", "unavailable")):
+            with self.subTest(hdmi=hdmi, kodi=kodi):
+                self.hass.states.async_set("binary_sensor.projector_hdmi_connected", hdmi)
+                self.hass.states.async_set("media_player.home", kodi)
+                self.assertFalse(self.player.available)
+        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "on")
+        self.hass.states.async_set("media_player.home", "playing")
+        self.hass.states.get("binary_sensor.projector_hdmi_connected").last_reported = (
+            self.hass.states.get("binary_sensor.projector_hdmi_connected").last_reported
+            - timedelta(seconds=30)
+        )
+        self.assertFalse(self.player.available)
+        self.assertEqual(self.commands, [])
 
     async def test_configured_offline_kodi_never_falls_back_to_ir(self):
         self.hass.config_entries.async_update_entry(

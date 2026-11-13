@@ -99,3 +99,62 @@ Explicit canonical power requests drive both partners. An observed external tran
 On startup, the first complete pair of live observations is reconciled using the physical display; an explicit request during startup takes precedence. Unloading cancels monitoring and emits no power commands. Projector commands require known, fresh HDMI state; Samsung's discrete ON/OFF remains safe to request when its endpoint is unknown. The host Kodi launcher allows 90 seconds for HDMI so an externally started Kodi cannot prematurely select its headless windowing mode during projector boot.
 
 The implementation does not modify the native Samsung, Android TV Remote or Google Cast integrations and contains no universal remote key mapping.
+
+
+Queued INPUT wakes call `ekf_appliances.wake_if_current` on the canonical media
+entity with its captured `power_intent_revision`. The controller compares that
+opaque token and records ON atomically, without awaiting between the two steps.
+A newer request, including a coalesced duplicate OFF, rejects the old wake before
+any appliance command. A new controller instance has a different token, so a
+restored helper cannot authorize an old request after reload.
+
+`last_power_intent` and `power_intent_revision` remain available after completion;
+`power_sync_target` describes only a pending operation. Unchanged feedback,
+volume and media metadata do not create a new power intent. Duplicate requests
+advance intent history without restarting an in-flight physical transition.
+The guarded service requires known display power and a usable IR transmitter
+when the display needs waking; it never turns unknown power into permission.
+
+
+### Odroid native IR reception
+
+The receiver selector `select.universal_remote_receiver` chooses exactly one
+semantic event source: `EKF` or `Odroid`. Existing installs keep their EKF opt-in.
+The unchanged `event.ekf_universal_remote` event ID and the original ESPHome
+profile remain the public remote interface; downstream TV/Kodi/Samsung
+integrations do not know which physical receiver is selected.
+
+Odroid opens its already exposed meson-ir `/dev/lirc0` read-only and nonblocking,
+sets SCANCODE mode only on that file descriptor, and uses loop FD readiness.
+It neither changes kernel protocols/keymaps nor grabs an input keyboard. A
+passive native observer runs while EKF is selected, but cannot dispatch actions.
+The explicit Odroid choice requires a connected receiver; `validated` separately
+means this runtime has decoded a known profile frame. It is never inferred from
+opening a device or from a transmit acknowledgement. Switching resets T9/hold
+memory and discards input queued before the switch. There is no automatic
+fallback that could cause both receivers to dispatch the same press.
+
+Kernel monotonic timestamps and NEC repeat flags preserve rapid clicks and
+holds. Unknown addresses/protocols, stale input, orphan repeats, and known
+profile scancodes mapped to Linux keys are rejected. Disconnect closes the fd
+and retries at a bounded two-second interval; unload cancels the retry and
+closes any late-opened fd. Native diagnostics report the last protocol/scancode,
+input lag, connection/error state, and suppression counters without retaining
+a history of button input.
+
+Explicit raw IR sends to the configured EKF hub suppress only matching decoded
+frame fingerprints for their bounded transmit window. Chromecast API commands
+do not pause native input. Native reception has no Tuya study/learning cycle and
+never waits for the shared infrared transmit lock. Named external IR macros or
+area-only targets cannot be fingerprinted from the call-service payload; the
+canonical appliance paths use explicit EKF targets and raw frames.
+
+Linux ABI references:
+- https://www.kernel.org/doc/html/latest/userspace-api/media/rc/lirc-dev-intro.html
+- https://www.kernel.org/doc/html/latest/userspace-api/media/rc/lirc-get-rec-mode.html
+- https://github.com/torvalds/linux/blob/master/drivers/media/rc/ir-nec-decoder.c
+
+Adversarial native-reader/selector tests live in `test_native_ir.py`; run them
+only through the established CI/RunPod route, like the other HA integration
+tests. The held Delete mapping also uses the existing repeat path; no extra
+script delay is added.

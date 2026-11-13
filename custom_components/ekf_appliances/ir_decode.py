@@ -22,7 +22,7 @@ SAMSUNG = {0x807F: "samsung_ir_source", 0xA659: "samsung_ir_left",
 DIGITS = (" ", "1", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz")
 HOLD = {"prime", "disney", "ok"}
 REPEAT = {"volume_up", "volume_down", "channel_up", "channel_down",
-          "up", "down", "left", "right", "back"}
+          "up", "down", "left", "right", "back", "dash"}
 EVENT_TYPES = sorted(set(MAIN.values()) | set(SAMSUNG.values()) |
                      {"apple_tv", *map(str, range(10)), *(x + "_hold" for x in HOLD)} |
                      {f"t9_{mode}_{digit}_{'space' if char == ' ' else char}"

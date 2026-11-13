@@ -1,4 +1,4 @@
-"""Physical universal remote events received by the EKF hub."""
+"""Physical universal remote events from the selected receiver."""
 from homeassistant.components.event import EventEntity
 from .ir_decode import EVENT_TYPES
 
@@ -30,6 +30,6 @@ class EkfRemoteEvent(EventEntity):
         await super().async_added_to_hass()
         def update(name):
             if name is not None:
-                self._trigger_event(name, {"receiver": "EKF"})
+                self._trigger_event(name, {"receiver": self.receiver.source})
             self.async_write_ha_state()
         self.async_on_remove(self.receiver.add_callback(update))

@@ -18,6 +18,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .paired_media import async_guarded_wake
 from .const import CONF_TV_ENTITY_ID, CONF_TV_ANDROIDTV_ENTITY_ID
 from .media_routing import TelevisionMediaRouting
 from .protocol import samsung_pulses
@@ -169,6 +170,8 @@ class SamsungTvMediaPlayer(CoordinatorEntity[SamsungPowerCoordinator], MediaPlay
             "paired_player_entity_id": self.runtime.entry.data.get(CONF_TV_ANDROIDTV_ENTITY_ID),
             "power_sync_target": self.runtime.tv_power_pair.target if self.runtime.tv_power_pair else None,
             "power_sync_error": self.runtime.tv_power_pair.last_error if self.runtime.tv_power_pair else None,
+            "power_intent_revision": self.runtime.tv_power_pair.intent_revision if self.runtime.tv_power_pair else None,
+            "last_power_intent": self.runtime.tv_power_pair.last_intent if self.runtime.tv_power_pair else None,
         }
 
     @callback
@@ -252,6 +255,9 @@ class SamsungTvMediaPlayer(CoordinatorEntity[SamsungPowerCoordinator], MediaPlay
             await pair.request(target)
         else:
             await self._async_power(target)
+
+    async def async_wake_if_current(self, expected_revision: str) -> None:
+        await async_guarded_wake(self.runtime, self.runtime.tv_power_pair, expected_revision)
 
     async def async_turn_on(self) -> None:
         await self._async_pair_power(True)

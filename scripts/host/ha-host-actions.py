@@ -3,16 +3,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import re
 import shutil
+import signal
+import socket
+import struct
 import sqlite3
 import subprocess
+import sys
+import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -233,6 +242,181 @@ def kodi_jsonrpc(method: str, params: dict[str, Any] | None = None, timeout: flo
     except json.JSONDecodeError:
         decoded = body
     return {"ok": True, "status": response.status, "body": decoded}
+
+
+
+# Kodi's JSON-RPC Input.SendText is a whole-field replacement, and the v21.2
+# Input.ButtonEvent KB path does not populate printable Unicode. Use its native
+# local EventServer Unicode path instead; keep every edit behind existing HTTP
+# authentication, a real keyboard dialog, and an observed field change.
+_KODI_TEXT_LOCK = threading.Lock()
+_KODI_TEXT_CLIENT_ID = int.from_bytes(os.urandom(4), "big") or 1
+_KODI_KEYBOARD_WINDOW = 10103
+_KODI_KEYBOARD_LABEL = "Control.GetLabel(312).index(1)"
+# A cycle may replace only the character produced by our immediately preceding
+# confirmed operation. Keep a short, volatile witness, never stored field text.
+_KODI_TEXT_CONTEXT: tuple[bytes, float] | None = None
+_KODI_TEXT_CONTEXT_KEY = os.urandom(32)
+_KODI_TEXT_CONTEXT_TTL = 3.0
+
+
+def _kodi_text_fingerprint(text: str) -> bytes:
+    return hmac.digest(_KODI_TEXT_CONTEXT_KEY, text.encode("utf-8", "surrogatepass"), hashlib.sha256)
+
+
+def _kodi_text_rpc(method: str, params: dict[str, Any], deadline: float) -> Any:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Kodi text input deadline exceeded")
+    response = kodi_jsonrpc(method, params, timeout=min(1.0, remaining))
+    body = response.get("body")
+    if not response.get("ok") or not isinstance(body, dict) or "error" in body or "result" not in body:
+        raise RuntimeError("Kodi text input JSON-RPC request failed")
+    return body["result"]
+
+
+def _kodi_keyboard_window(deadline: float) -> bool:
+    result = _kodi_text_rpc("GUI.GetProperties", {"properties": ["currentwindow"]}, deadline)
+    return isinstance(result, dict) and result.get("currentwindow", {}).get("id") == _KODI_KEYBOARD_WINDOW
+
+
+def _kodi_keyboard_text(deadline: float) -> str:
+    if not _kodi_keyboard_window(deadline):
+        raise RuntimeError("Kodi keyboard dialog is not active")
+    result = _kodi_text_rpc("XBMC.GetInfoLabels", {"labels": [_KODI_KEYBOARD_LABEL]}, deadline)
+    text = result.get(_KODI_KEYBOARD_LABEL) if isinstance(result, dict) else None
+    if not isinstance(text, str):
+        raise RuntimeError("Kodi keyboard field cannot be read")
+    return text
+
+
+def _kodi_eventserver_listening(port: int) -> bool:
+    # Linux /proc reports the socket actually bound now, rather than merely a
+    # configured preference. Only a socket reachable through IPv4 loopback fits
+    # this local-only transport. This never enables a listener or changes a bind.
+    try:
+        lines = Path("/proc/net/udp").read_text().splitlines()[1:]
+    except OSError:
+        return False
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        local = fields[1].split(":")
+        if len(local) == 2 and local[0] in {"0100007F", "00000000"}:
+            try:
+                if int(local[1], 16) == port:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def _kodi_unicode_packet(codepoint: int) -> bytes:
+    # Kodi21.2 EventPacket.h + EventClient::OnPacketBUTTON:
+    # PT_BUTTON=3, PTB_UNICODE|NO_REPEAT|QUEUE|DOWN=0x232, no named keymap.
+    payload = struct.pack("!HHH2s", codepoint, 0x232, 0, b"\0\0")
+    return struct.pack("!4sBBHIIHI10s", b"XBMC", 2, 0, 3, 1, 1,
+                       len(payload), _KODI_TEXT_CLIENT_ID, bytes(10)) + payload
+
+
+def _kodi_text_edit_observed(action: str, before: str, after: str, char: str) -> bool:
+    # Compare a single edit at any cursor position. Do not assume the caret is at
+    # the end and do not hold a stale mirror of the user's text between presses.
+    if action == "add" and len(after) == len(before) + 1:
+        return any(after[i] == char and after[:i] + after[i + 1:] == before
+                   for i in range(len(after)))
+    if action == "cycle" and len(after) == len(before) and after != before:
+        return any(after[i] == char and before[:i] == after[:i] and before[i + 1:] == after[i + 1:]
+                   for i in range(len(before)))
+    if action == "backspace" and len(after) + 1 == len(before):
+        return any(before[:i] + before[i + 1:] == after for i in range(len(before)))
+    return False
+
+
+def kodi_text_input(payload: dict[str, Any]) -> dict[str, Any]:
+    """Edit only an observable Kodi keyboard; never start Kodi or change power.
+
+    EventServer carries one BMP code point per 16-bit button. Reject unsupported
+    non-BMP/control/format characters explicitly, rather than truncating them.
+    Results contain no field text, entered character, or keyboard heading.
+    """
+    if not isinstance(payload, dict):
+        raise InvalidInput("Kodi text input requires a JSON object")
+    action = payload.get("action")
+    if not isinstance(action, str) or action not in {"add", "cycle", "backspace", "commit"}:
+        raise InvalidInput("Unsupported Kodi text input action")
+    char = ""
+    allowed_keys = {"action"}
+    if action in {"add", "cycle"}:
+        allowed_keys.add("char")
+        char = payload.get("char")
+        if (not isinstance(char, str) or len(char) != 1 or ord(char) > 0xFFFF
+                or not char.isprintable() or unicodedata.category(char).startswith("C")):
+            raise InvalidInput("Kodi text input requires one printable BMP Unicode character")
+    if set(payload) != allowed_keys:
+        raise InvalidInput("Unexpected Kodi text input fields")
+    global _KODI_TEXT_CONTEXT
+    deadline = time.monotonic() + 4.0
+    if not _KODI_TEXT_LOCK.acquire(timeout=0.5):
+        raise RuntimeError("Kodi text input is busy")
+    try:
+        previous = _KODI_TEXT_CONTEXT
+        # Invalidate before any I/O. A timeout, failed send, foreign edit or focus
+        # loss must never authorize a later backspace against pre-existing text.
+        _KODI_TEXT_CONTEXT = None
+        if not kodi_running():
+            raise RuntimeError("Kodi is not running")
+        before = _kodi_keyboard_text(deadline)
+        if action == "cycle" and (
+            not before or previous is None
+            or time.monotonic() - previous[1] > _KODI_TEXT_CONTEXT_TTL
+            or not hmac.compare_digest(previous[0], _kodi_text_fingerprint(before))
+        ):
+            raise RuntimeError("Kodi cycle has no current confirmed character")
+        if action == "backspace" and not before:
+            return {"kodi": "text_input", "action": action, "verified": True}
+        if action in {"add", "cycle"}:
+            enabled = _kodi_text_rpc("Settings.GetSettingValue", {"setting": "services.esenabled"}, deadline)
+            port_result = _kodi_text_rpc("Settings.GetSettingValue", {"setting": "services.esport"}, deadline)
+            port = port_result.get("value") if isinstance(port_result, dict) else None
+            if not isinstance(enabled, dict) or enabled.get("value") is not True:
+                raise RuntimeError("Kodi EventServer is disabled")
+            if type(port) is not int or not 0 < port < 65536 or not _kodi_eventserver_listening(port):
+                raise RuntimeError("Kodi EventServer loopback socket is not available")
+            # Settings/socket checks take time. Re-read the actual text as well
+            # as focus immediately before sending; our lock cannot stop external
+            # remotes or Kodi itself from editing the field.
+            if _kodi_keyboard_text(deadline) != before:
+                raise RuntimeError("Kodi keyboard field changed before input")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Kodi text input deadline exceeded")
+            codes = ([8] if action == "cycle" else []) + [ord(char)]
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                udp.settimeout(0.2)
+                for code in codes:
+                    packet = _kodi_unicode_packet(code)
+                    if udp.sendto(packet, ("127.0.0.1", port)) != len(packet):
+                        raise RuntimeError("Kodi EventServer packet was not sent completely")
+        else:
+            _kodi_text_rpc("Input.ExecuteAction", {"action": "enter" if action == "commit" else "backspace"}, deadline)
+        observe_until = min(deadline, time.monotonic() + 1.2)
+        while time.monotonic() < observe_until:
+            if action == "commit":
+                if not _kodi_keyboard_window(deadline):
+                    return {"kodi": "text_input", "action": action, "verified": True}
+            else:
+                after = _kodi_keyboard_text(deadline)
+                if _kodi_text_edit_observed(action, before, after, char):
+                    if action in {"add", "cycle"}:
+                        _KODI_TEXT_CONTEXT = (_kodi_text_fingerprint(after), time.monotonic())
+                    return {"kodi": "text_input", "action": action, "verified": True}
+            time.sleep(0.03)
+        # UDP delivery is not an acknowledgement. Never retry a text edit: a late
+        # packet plus a retry would duplicate/delete input. Surface lack of proof.
+        raise TimeoutError("Kodi text edit was sent but its field change was not observed")
+    finally:
+        _KODI_TEXT_LOCK.release()
 
 
 def transmission_rpc(method: str, arguments: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:
@@ -1460,6 +1644,7 @@ ROUTES = {
     ("GET", "/kodi/status"): kodi_status,
     ("POST", "/kodi/start"): start_kodi,
     ("POST", "/kodi/stop"): stop_kodi,
+    ("POST", "/kodi/text-input"): kodi_text_input,
     ("POST", "/kodi/play-path"): kodi_play_path,
     ("POST", "/kodi/sync-library"): sync_completed_files_to_kodi,
     ("POST", "/screen/unlock"): wake_and_unlock_screen,
@@ -1483,6 +1668,7 @@ ROUTES = {
 
 BODY_ROUTES = {
     ("POST", "/network/update"),
+    ("POST", "/kodi/text-input"),
     ("POST", "/kodi/play-path"),
     ("POST", "/kodi/sync-library"),
     ("POST", "/rutracker/login"),
@@ -1503,11 +1689,54 @@ QUERY_ROUTES = {
 }
 
 
+_AUDIT = logging.getLogger("ha-host-actions.audit")
+_AUDIT.addHandler(logging.NullHandler())
+
+
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    def _open(self):
+        # Initial and rotated files are private without altering the daemon's
+        # umask or the permissions of files created by unrelated host routes.
+        fd = os.open(self.baseFilename, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
+
+
+def _start_audit() -> tuple[Path, float]:
+    # A private unique run directory avoids following somebody else's /tmp
+    # symlinks. Rotation caps this daemon's disk use at three 256 KiB files.
+    directory = Path(tempfile.mkdtemp(prefix=f"ha-host-actions-{os.getpid()}-", dir="/tmp"))
+    directory.chmod(0o700)
+    path = directory / "ha-host-actions.jsonl"
+    with path.open("x", encoding="utf-8"):
+        pass
+    path.chmod(0o600)
+    file_handler = _PrivateRotatingFileHandler(path, maxBytes=256 * 1024, backupCount=2, encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter("%(message)s"))
+    terminal_handler = logging.StreamHandler(sys.stderr)
+    terminal_handler.setFormatter(logging.Formatter("%(message)s"))
+    _AUDIT.handlers = [file_handler, terminal_handler]
+    _AUDIT.setLevel(logging.INFO)
+    _AUDIT.propagate = False
+    started = time.monotonic()
+    _audit("startup", outcome="started", log=str(path))
+    return path, started
+
+
+def _audit(stage: str, **metadata: Any) -> None:
+    # Callers supply only fixed labels, status codes, durations and the log path.
+    # Never include a request body/query, text/character, token, heading or an
+    # exception message (which could contain user-provided data).
+    record = {"at": datetime.now().astimezone().isoformat(), "stage": stage, **metadata}
+    _AUDIT.info(json.dumps(record, ensure_ascii=True, sort_keys=True))
+
+
 class Handler(BaseHTTPRequestHandler):
     token = read_secret(TOKEN_FILE)
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        print(f"{self.address_string()} - {fmt % args}", flush=True)
+        # BaseHTTPRequestHandler logs the raw request target, including query
+        # strings. handle_route emits a sanitized record instead.
+        return
 
     def authorized(self) -> bool:
         supplied = self.headers.get("X-HA-Host-Token", "")
@@ -1536,28 +1765,38 @@ class Handler(BaseHTTPRequestHandler):
         return parsed
 
     def handle_route(self) -> None:
+        started = time.monotonic()
         url = urllib.parse.urlsplit(self.path)
         route_key = (self.command, url.path)
         route = ROUTES.get(route_key)
-        if route is None:
-            self.send_json(404, {"ok": False, "error": "not_found"})
-            return
-        if not self.authorized():
-            self.send_json(403, {"ok": False, "error": "forbidden"})
-            return
+        label = url.path if route is not None else "unknown"
+        status, error_class = 500, None
         try:
+            if route is None:
+                status = 404
+                self.send_json(status, {"ok": False, "error": "not_found"})
+                return
+            if not self.authorized():
+                status = 403
+                self.send_json(status, {"ok": False, "error": "forbidden"})
+                return
             if route_key in BODY_ROUTES:
                 result = route(self.read_json_body())
             elif route_key in QUERY_ROUTES:
                 result = route(urllib.parse.parse_qs(url.query))
             else:
                 result = route()
-            self.send_json(200, {"ok": True, **result})
+            status = 200
+            self.send_json(status, {"ok": True, **result})
         except InvalidInput as exc:
-            # Validation errors (bad MAC/IP/filter/...) are the caller's fault.
-            self.send_json(400, {"ok": False, "error": str(exc)})
+            status, error_class = 400, type(exc).__name__
+            self.send_json(status, {"ok": False, "error": str(exc)})
         except Exception as exc:  # noqa: BLE001 - keep bridge alive and report error to HA.
-            self.send_json(500, {"ok": False, "error": repr(exc)})
+            status, error_class = 500, type(exc).__name__
+            self.send_json(status, {"ok": False, "error": repr(exc)})
+        finally:
+            _audit("request", route=label, method=self.command, status=status,
+                   error_class=error_class, elapsed_ms=round((time.monotonic() - started) * 1000))
 
     def do_GET(self) -> None:
         self.handle_route()
@@ -1567,11 +1806,32 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    bind = os.environ.get("HA_HOST_ACTIONS_BIND", "172.20.0.1")
-    port = int(os.environ.get("HA_HOST_ACTIONS_PORT", "8787"))
-    server = ThreadingHTTPServer((bind, port), Handler)
-    print(f"ha-host-actions listening on {bind}:{port}", flush=True)
-    server.serve_forever()
+    path, started = _start_audit()
+    # systemd uses SIGTERM; unwind through the same sanitized completion record.
+    def stop_requested(signum: int, frame: Any) -> None:
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop_requested)
+    server = None
+    outcome, error_class = "stopped", None
+    try:
+        bind = os.environ.get("HA_HOST_ACTIONS_BIND", "172.20.0.1")
+        port = int(os.environ.get("HA_HOST_ACTIONS_PORT", "8787"))
+        server = ThreadingHTTPServer((bind, port), Handler)
+        _audit("listener", outcome="ready", log=str(path))
+        server.serve_forever()
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)) and getattr(exc, "code", 0) in {None, 0}:
+            outcome = "stopped"
+        else:
+            outcome, error_class = "failed", type(exc).__name__
+        raise
+    finally:
+        if server is not None:
+            server.server_close()
+        _audit("completion", outcome=outcome, error_class=error_class,
+               elapsed_ms=round((time.monotonic() - started) * 1000), log=str(path))
+        for handler in _AUDIT.handlers:
+            handler.flush()
 
 
 if __name__ == "__main__":

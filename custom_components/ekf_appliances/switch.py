@@ -7,7 +7,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class EkfRemoteReceiverSwitch(SwitchEntity):
     _attr_should_poll = False
-    _attr_name = "EKF — приём универсального пульта"
+    _attr_name = "Приём универсального пульта"
     _attr_icon = "mdi:remote"
     _attr_entity_category = EntityCategory.CONFIG
 

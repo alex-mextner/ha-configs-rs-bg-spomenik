@@ -42,6 +42,14 @@ class TestDecoder(unittest.TestCase):
         self.assertEqual(mapper.feed([{"repeat": True, "offset": 0}], 10.108), [])
         self.assertEqual(mapper.feed([{"repeat": True, "offset": 0}], 10.216), ["volume_up"])
 
+    def test_held_delete_repeats_after_initial_debounce_and_expires(self):
+        mapper = RemoteMapper()
+        self.assertEqual(mapper.feed(decode_frames(code(command=0x9E61)), 10), ["dash"])
+        self.assertEqual(mapper.feed([{"repeat": True, "offset": 0}], 10.108), [])
+        self.assertEqual(mapper.feed([{"repeat": True, "offset": 0}], 10.216), ["dash"])
+        self.assertEqual(mapper.feed([{"repeat": True, "offset": 0}], 10.324), ["dash"])
+        self.assertEqual(mapper.feed([{"repeat": True, "offset": 0}], 11), [])
+
     def test_digit_t9_cycles_and_resets_after_pause(self):
         mapper = RemoteMapper()
         frame = decode_frames(code(command=0xFD02))

@@ -158,6 +158,138 @@ class PowerPairTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(self.states, {"display": False, "player": False})
 
+
+    async def test_cancelled_caller_cannot_cancel_the_shared_power_transition(self):
+        self.hold["display"] = asyncio.Event()
+        first = asyncio.create_task(self.pair.request(True))
+        await self.settle()
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(self.pair.request(True))
+        await self.settle()
+        self.assertEqual(self.calls, [("display", True), ("player", True)])
+        self.assertIs(self.pair.target, True)
+        self.hold["display"].set()
+        await second
+        self.assertEqual(self.states, {"display": True, "player": True})
+        self.assertIsNone(self.pair.target)
+
+    async def test_latest_on_supersedes_an_unexecuted_off_without_extra_commands(self):
+        self.hold["display"] = asyncio.Event()
+        first_on = asyncio.create_task(self.pair.request(True))
+        await self.settle()
+        old_off = asyncio.create_task(self.pair.request(False))
+        await self.settle()
+        latest_on = asyncio.create_task(self.pair.request(True))
+        await self.settle()
+        self.hold["display"].set()
+        with self.assertRaises(HomeAssistantError):
+            await first_on
+        with self.assertRaises(HomeAssistantError):
+            await old_off
+        await latest_on
+        self.assertEqual(self.calls, [("display", True), ("player", True)])
+        self.assertEqual(self.states, {"display": True, "player": True})
+        self.assertIsNone(self.pair.last_error)
+
+    async def test_intent_revision_survives_completion_and_ignores_unchanged_feedback(self):
+        initial = self.pair.intent_revision
+        self.assertIsNone(self.pair.last_intent)
+        await self.pair.request(False)
+        completed = self.pair.intent_revision
+        self.assertNotEqual(completed, initial)
+        self.assertIs(self.pair.last_intent, False)
+        self.assertIsNone(self.pair.target)
+        self.pair.observe()
+        await self.settle()
+        self.assertEqual(self.pair.intent_revision, completed)
+        await self.pair.request(False)
+        self.assertNotEqual(self.pair.intent_revision, completed)
+        self.assertIs(self.pair.last_intent, False)
+        self.assertEqual(self.calls, [])
+
+    async def test_coalesced_request_records_a_new_intent_without_duplicate_commands(self):
+        self.hold["display"] = asyncio.Event()
+        first = asyncio.create_task(self.pair.request(True))
+        await self.settle()
+        first_revision = self.pair.intent_revision
+        second = asyncio.create_task(self.pair.request(True))
+        await self.settle()
+        latest_revision = self.pair.intent_revision
+        self.assertNotEqual(first_revision, latest_revision)
+        self.assertIs(self.pair.last_intent, True)
+        self.assertEqual(self.calls, [("display", True), ("player", True)])
+        self.hold["display"].set()
+        await asyncio.gather(first, second)
+        self.assertEqual(self.pair.intent_revision, latest_revision)
+        self.assertIsNone(self.pair.target)
+
+    async def test_new_controller_has_a_distinct_intent_revision_before_any_command(self):
+        other = PowerPair("New", *self.pair.endpoints.values())
+        self.assertNotEqual(self.pair.intent_revision, other.intent_revision)
+        self.assertIsNone(other.last_intent)
+        await other.close()
+
+    async def test_completed_newer_off_rejects_a_queued_old_wake_without_io(self):
+        wake_snapshot = self.pair.intent_revision
+        await self.pair.request(False)
+        latest = self.pair.intent_revision
+        self.assertIsNone(self.pair.target)
+        with self.assertRaisesRegex(HomeAssistantError, "superseded"):
+            await self.pair.wake_if_current(wake_snapshot)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.pair.intent_revision, latest)
+        self.assertIs(self.pair.last_intent, False)
+
+    async def test_guarded_wake_accepts_current_revision_once(self):
+        self.hold["display"] = asyncio.Event()
+        snapshot = self.pair.intent_revision
+        first = asyncio.create_task(self.pair.wake_if_current(snapshot))
+        await self.settle()
+        with self.assertRaisesRegex(HomeAssistantError, "superseded"):
+            await self.pair.wake_if_current(snapshot)
+        self.assertEqual(self.calls, [("display", True), ("player", True)])
+        self.hold["display"].set()
+        await first
+
+    async def test_guarded_wake_rejects_unknown_display_without_changing_intent(self):
+        self.states["display"] = None
+        snapshot = self.pair.intent_revision
+        with self.assertRaisesRegex(HomeAssistantError, "unknown"):
+            await self.pair.wake_if_current(snapshot)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.pair.intent_revision, snapshot)
+        self.assertIsNone(self.pair.last_intent)
+
+    async def test_guarded_wake_rejects_a_previous_controller_incarnation(self):
+        old_snapshot = self.pair.intent_revision
+        other = PowerPair("New", *self.pair.endpoints.values())
+        other.start()
+        try:
+            with self.assertRaisesRegex(HomeAssistantError, "superseded"):
+                await other.wake_if_current(old_snapshot)
+            self.assertEqual(self.calls, [])
+            self.assertIsNone(other.last_intent)
+        finally:
+            await other.close()
+
+    async def test_repeated_pending_off_records_intent_without_restarting_physical_work(self):
+        await self.pair.request(True)
+        self.calls.clear()
+        self.hold["display"] = asyncio.Event()
+        first = asyncio.create_task(self.pair.request(False))
+        await self.settle()
+        first_revision = self.pair.intent_revision
+        second = asyncio.create_task(self.pair.request(False))
+        await self.settle()
+        self.assertNotEqual(self.pair.intent_revision, first_revision)
+        self.assertEqual(self.calls, [("display", False), ("player", False)])
+        self.hold["display"].set()
+        await asyncio.gather(first, second)
+        self.assertIs(self.pair.last_intent, False)
+        self.assertIsNone(self.pair.target)
+
     async def test_close_cancels_waits_without_an_appliance_command(self):
         self.hold["display"] = asyncio.Event()
         old = asyncio.create_task(self.pair.request(True))

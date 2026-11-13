@@ -69,5 +69,17 @@
       "already_in_progress": "This infrared remote is already being configured.",
       "reconfigure_successful": "The appliance connections have been updated."
     }
+  },
+  "services": {
+    "wake_if_current": {
+      "name": "Wake if the request is still current",
+      "description": "Start the display and its player only if no newer power request has superseded the queued wake.",
+      "fields": {
+        "expected_revision": {
+          "name": "Expected power intent revision",
+          "description": "The canonical media entity's power_intent_revision captured when the wake was requested."
+        }
+      }
+    }
   }
 }

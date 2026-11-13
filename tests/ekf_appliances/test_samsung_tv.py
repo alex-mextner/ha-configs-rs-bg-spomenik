@@ -204,6 +204,47 @@ class SamsungAdapterTests(unittest.IsolatedAsyncioTestCase):
         await self.hass.async_block_till_done()
         self.tmp.cleanup()
 
+    async def test_guarded_tv_service_routes_verified_power_and_rejects_completed_newer_off(self):
+        from custom_components.ekf_appliances import async_setup
+        from custom_components.ekf_appliances.power_pair import PowerEndpoint, PowerPair
+        player_state = [False]
+        player_calls = []
+
+        async def player_power(target):
+            player_calls.append(target)
+            player_state[0] = target
+            pair.observe()
+
+        await self.attach()
+        self.feedback = True
+        pair = PowerPair(
+            "TV guarded test", PowerEndpoint(lambda: self.coordinator.data, self.player._async_power),
+            PowerEndpoint(lambda: player_state[0], player_power),
+            changed=lambda: self.player.async_write_ha_state(),
+        )
+        self.runtime.tv_power_pair = pair
+        pair.start()
+        self.addAsyncCleanup(pair.close)
+        await async_setup(self.hass, {})
+        snapshot = pair.intent_revision
+        await self.hass.services.async_call("ekf_appliances", "wake_if_current", {
+            "entity_id": self.player.entity_id, "expected_revision": snapshot,
+        }, blocking=True)
+        self.assertEqual([wire_code(c["command"]) for c in self.commands], [0xE0E09966])
+        self.assertEqual(player_calls, [True])
+        self.assertIs(self.player.extra_state_attributes["last_power_intent"], True)
+        self.assertEqual(self.player.extra_state_attributes["power_intent_revision"], pair.intent_revision)
+        await pair.request(False)
+        self.assertIsNone(pair.target)
+        with self.assertRaisesRegex(HomeAssistantError, "superseded"):
+            await self.hass.services.async_call("ekf_appliances", "wake_if_current", {
+                "entity_id": self.player.entity_id, "expected_revision": snapshot,
+            }, blocking=True)
+        self.assertEqual([wire_code(c["command"]) for c in self.commands], [0xE0E09966, 0xE0E019E6])
+        self.assertEqual(player_calls, [True, False])
+        self.assertEqual(self.native_calls, [])
+        self.assertIs(self.player.extra_state_attributes["last_power_intent"], False)
+
     async def test_optional_backend_creates_no_tv_when_omitted(self):
         data = dict(CONFIG)
         data.pop("tv_entity_id")

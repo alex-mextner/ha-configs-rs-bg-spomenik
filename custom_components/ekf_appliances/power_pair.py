@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import logging
+from uuid import uuid4
 
 from homeassistant.exceptions import HomeAssistantError
 
@@ -40,6 +41,9 @@ class PowerPair:
         self._create_task = create_task or (lambda coro, name: asyncio.create_task(coro, name=name))
         self.target: bool | None = None
         self.last_error: str | None = None
+        self.last_intent: bool | None = None
+        self._intent_epoch = uuid4().hex
+        self._intent_sequence = 0
         self._last = {side: None for side in self.endpoints}
         self._expected: dict[str, tuple[int, bool]] = {}
         self._started = False
@@ -49,6 +53,11 @@ class PowerPair:
         self._future: asyncio.Future[None] | None = None
         self._worker: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
+
+    @property
+    def intent_revision(self) -> str:
+        """Identify accepted intent, independent of status updates and completion."""
+        return f"{self._intent_epoch}:{self._intent_sequence}"
 
     def start(self) -> None:
         """Establish a baseline, then reconcile startup from the physical display."""
@@ -100,7 +109,12 @@ class PowerPair:
         self._wake.set()
 
     def _request(self, target: bool) -> asyncio.Future[None]:
+        # A repeated explicit OFF still supersedes an older queued INPUT wake.
+        # Keep this separate from physical-command generation and coalescing.
+        self._intent_sequence += 1
+        self.last_intent = target
         if self.target is target and self._future is not None and not self._future.done():
+            self.changed()
             return self._future
         if self._future is not None and not self._future.done():
             self._future.set_exception(HomeAssistantError(
@@ -127,6 +141,17 @@ class PowerPair:
         if not self._started:
             raise HomeAssistantError(f"{self.name}: power synchronization is not ready")
         await asyncio.shield(self._request(target))
+
+    async def wake_if_current(self, expected_revision: str) -> None:
+        """Accept queued ON only if no newer power intent has been received."""
+        if not self._started:
+            raise HomeAssistantError(f"{self.name}: power synchronization is not ready")
+        if expected_revision != self.intent_revision:
+            raise HomeAssistantError(f"{self.name}: queued wake was superseded by a newer request")
+        if self.endpoints["display"].read() is None:
+            raise HomeAssistantError(f"{self.name}: display power state is unknown")
+        # No await separates the compare from recording the new intent.
+        await asyncio.shield(self._request(True))
 
     async def _drive(self) -> None:
         attempted: set[tuple[int, str]] = set()
