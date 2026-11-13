@@ -555,18 +555,26 @@ script:
                     {% else %}Сейчас ничего не играет.{% endif %}
           - conditions: "{{ button == 'channel_up' }}"
             sequence:
-              - action: persistent_notification.create
-                data:
-                  notification_id: aisis_remote_rating_unavailable
-                  title: Пульт колонки
-                  message: Локальный сервер колонки пока не поддерживает лайк и дизлайк текущего трека.
+              - if: >-
+                  {{ states('media_player.yandex_mini2_rajg_airplay') in ['playing', 'paused']
+                     and state_attr('media_player.yandex_mini2_rajg_airplay', 'active_queue') not in [none, '']
+                     and state_attr('media_player.yandex_mini2_rajg_airplay', 'media_content_id') not in [none, ''] }}
+                then:
+                  - action: button.press
+                    target: { entity_id: button.yandex_mini2_rajg_airplay_favorite_current_song }
+                else:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: aisis_remote_rating_unavailable
+                      title: "Избранное Music Assistant"
+                      message: "На этой колонке сейчас нет активного трека Music Assistant для добавления в избранное."
           - conditions: "{{ button == 'channel_down' }}"
             sequence:
               - action: persistent_notification.create
                 data:
                   notification_id: aisis_remote_rating_unavailable
                   title: Пульт колонки
-                  message: Локальный сервер колонки пока не поддерживает лайк и дизлайк текущего трека.
+                  message: Для CH− пока нет поддерживаемой команды исключения трека из рекомендаций.
           - conditions: "{{ button == 'apple_tv' }}"
             sequence:
               # Enable is idempotent; the speaker does not report a reliable radio state for a toggle.
