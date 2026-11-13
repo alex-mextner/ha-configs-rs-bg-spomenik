@@ -40,6 +40,7 @@ class T9ContractFixture:
         self.bridge_response = None
         self.native_response = None
         self.block_first_native = False
+        self.native_lock = asyncio.Lock()
         self.completed_operations = []
         self.submitted_text = None
         self.block_first_bridge = False
@@ -47,7 +48,10 @@ class T9ContractFixture:
         self.bridge_release = asyncio.Event()
         self.scripts = {}
         doc = yaml.safe_load(PACKAGE.read_text())
-        for name in ("t9_send_char", "t9_commit", "t9_backspace"):
+        names = ["t9_send_char", "t9_commit", "t9_backspace"]
+        if "t9_kodi_text" in doc["script"]:
+            names.append("t9_kodi_text")
+        for name in names:
             cfg = doc["script"][name]
             sequence = list(cfg["sequence"])
             if name == "t9_send_char":
@@ -69,6 +73,8 @@ class T9ContractFixture:
                                           supports_response=SupportsResponse.OPTIONAL)
         self.hass.services.async_register("remote", "send_command", self.remote)
         self.hass.services.async_register("androidtv_remote", "edit_text", self.native,
+                                          supports_response=SupportsResponse.OPTIONAL)
+        self.hass.services.async_register("androidtv_remote", "send_text", self.native,
                                           supports_response=SupportsResponse.OPTIONAL)
         async def completed(call):
             self.completed_operations.append(True)
@@ -131,19 +137,21 @@ class T9ContractFixture:
 
     async def native(self, call):
         data = dict(call.data)
-        self.calls.append(("androidtv_remote.edit_text", data))
-        if self.block_first_native and not self.bridge_entered.is_set():
-            self.bridge_entered.set()
-            await self.bridge_release.wait()
-        if self.native_response is not None:
-            return self.native_response
-        operation = data["operation"]
-        char = data.get("text", "")
-        if operation in ("insert", "replace_previous"):
-            self.assertIsInstance(char, str)
-            self.assertEqual(len(char), 1)
-        self.edit({"insert":"add","replace_previous":"cycle","delete_backward":"backspace","submit":"commit"}[operation],char)
-        return {"remote.televizor":{"verified":True,"revision":1}}
+        async with self.native_lock:
+            self.calls.append(("androidtv_remote." + call.service, data))
+            if self.block_first_native and not self.bridge_entered.is_set():
+                self.bridge_entered.set()
+                await self.bridge_release.wait()
+            if self.native_response is not None:
+                return self.native_response
+            operation = data["operation"]
+            char = data.get("text", "")
+            if operation in ("insert", "replace_previous"):
+                self.assertIsInstance(char, str)
+                self.assertEqual(len(char), 1)
+            self.edit({"insert":"add","replace_previous":"cycle","delete_backward":"backspace","submit":"commit"}[operation],char)
+            return ({"remote.televizor":{"sent":True,"verified":False}} if call.service == "send_text"
+                    else {"remote.televizor":{"verified":True,"revision":1}})
 
     async def run_t9(self, name, **variables):
         await self.scripts[name].async_run(variables, context=Context())
@@ -251,6 +259,6 @@ class KodiT9ContractTests(T9ContractFixture, unittest.IsolatedAsyncioTestCase):
                 await self.run_t9("t9_send_char", char="space", mode=mode, pair="tv", native=False)
                 self.assertEqual(len(self.calls), 1)
                 name, data = self.calls[0]
-                self.assertEqual(name, "androidtv_remote.edit_text")
+                self.assertEqual(name, "androidtv_remote.send_text")
                 self.assertEqual(data["operation"], "insert" if mode == "add" else "replace_previous")
                 self.assertEqual(data["text"], " ")

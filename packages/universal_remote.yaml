@@ -689,21 +689,21 @@ script:
   t9_commit:
     alias: T9 commit (submit)
     mode: parallel
-    max: 20
+    max: 100
     sequence:
-      # Capture the target now; all edits then enter the same ordered queue.
+      # Capture the target now; each transport has one ordered write queue.
       - action: script.t9_send_char
         data:
           mode: commit
           pair: "{{ pair | default(states('input_select.universal_remote_pair')) }}"
           native: "{{ native | default(is_state('input_boolean.universal_remote_native_target', 'on')) }}"
 
-  # One queue orders characters, deletion and submit for either player. Separate
-  # queues allow a later backspace/commit to overtake an already waiting char.
+  # Enter the native FIFO immediately so queued keys capture its current app
+  # generation. Kodi HTTP operations use their own shared queue below.
   t9_send_char:
     alias: T9 send char
-    mode: queued
-    max: 20
+    mode: parallel
+    max: 100
     fields:
       char:
         description: "a-z, space, 1; used by add and cycle"
@@ -731,9 +731,9 @@ script:
                 data: { command: "KEY_{{ digit }}", delay_secs: 0 }
           - conditions: "{{ source == 'chromecast' }}"
             sequence:
-              # One observed native range edit per operation. Keeping text inside
-              # a dictionary preserves literal space and the string digit "1".
-              - action: androidtv_remote.edit_text
+              # One ordered relative input batch per physical operation. Keeping text
+              # in a dictionary preserves literal space and the string digit "1".
+              - action: androidtv_remote.send_text
                 target: { entity_id: remote.televizor }
                 data: >-
                   {{ {'operation': {'add': 'insert', 'cycle': 'replace_previous',
@@ -745,17 +745,18 @@ script:
                   {% set response = chromecast_text_result | default({}) %}
                   {% set body = response.get('remote.televizor', {})
                      if response is mapping else {} %}
-                  {{ body is not mapping or body.get('verified') is not sameas true }}
+                  {{ body is not mapping or body.get('sent') is not sameas true
+                     or body.get('verified') is not sameas false }}
                 then:
-                  - stop: Chromecast text edit was not confirmed by the native integration
+                  - stop: Chromecast physical text input was not sent by the native integration
                     error: true
           - conditions: "{{ source in ['pc', 'projector'] }}"
             sequence:
               # Keep 'space' logical until the JSON payload: HA trims a template
               # whose whole result is whitespace. SendText would replace the word.
-              - action: rest_command.host_kodi_text_input
+              - action: script.t9_kodi_text
                 data:
-                  action: "{{ mode }}"
+                  mode: "{{ mode }}"
                   char: "{{ char | default('') | string }}"
                 response_variable: kodi_text_result
               - if: >-
@@ -767,6 +768,19 @@ script:
                 then:
                   - stop: Kodi text edit was not confirmed by the host
                     error: true
+
+  t9_kodi_text:
+    alias: T9 — ordered Kodi text input
+    mode: queued
+    max: 100
+    sequence:
+      - action: rest_command.host_kodi_text_input
+        data:
+          action: "{{ mode }}"
+          char: "{{ char | default('') | string }}"
+        response_variable: result
+      - stop: Return the actual bridge response to the caller
+        response_variable: result
 
   # Universal TV search: opens search and types the query on the active
   # source. Used from Yandex intent ("Алиса, спроси Умный дом найди в
@@ -819,7 +833,7 @@ script:
   t9_backspace:
     alias: T9 backspace
     mode: parallel
-    max: 20
+    max: 100
     sequence:
       - action: script.t9_send_char
         data:
