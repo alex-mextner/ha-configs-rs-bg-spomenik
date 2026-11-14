@@ -176,7 +176,7 @@ yandex_smart_home:
         precision: 5
 
     media_player.gostinaia:
-      name: Телевизор
+      name: Аудиоплеер гостиной
       room: Гостиная
       state_template: >-
         {%- set s = states('media_player.gostinaia') -%}
