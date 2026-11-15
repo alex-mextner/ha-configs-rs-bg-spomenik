@@ -1528,15 +1528,7 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
 
     def retired_alias_owners(self, path: str | Path) -> set[str]:
         """Identify retired generated aliases without resolving replacement bytes."""
-        probe = Path(path)
-        return {
-            key
-            for key, item in self.state["items"].items()
-            for asset in item["assets"].values()
-            if (asset.get("superseded_by") or asset.get("superseded_asset_id"))
-            and asset["library_path"] != asset["source_path"]
-            and Path(asset["library_path"]) == probe
-        }
+        return _identity.retired_alias_owners(self.state["items"], path)
 
     def native_path_owner(self, path: str | Path) -> tuple[str | None, bool]:
         """Keep a historical alias distinct from its current symlink target."""
@@ -1840,7 +1832,26 @@ class MediaController(_torrent_module.TorrentOperations):
             asset = _identity.native_file_asset(native_file, library_path=file)
             item["assets"].setdefault("legacy:" + _digest(native_file), asset)
         native = self._native_progress(row)
+        observed = item.get("native_observations", {}).get(
+            self._native_key(row, kind), {}
+        )
         restored = self._import_progress(row, kind, item, native, restore=restore)
+        if (
+            not retired_alias
+            and not restored
+            and kind == "series"
+            and _parsing.multiple_filename_episodes(Path(file).name, EPISODE)
+        ):
+            _identity.record_native_label(
+                self.catalog.state,
+                item,
+                {
+                    "file": file,
+                    "previous": observed,
+                    "lastplayed": native["lastplayed"],
+                },
+                _torrent_module.asset_instance,
+            )
         counts["restored"] += restored
         counts["episodes" if kind == "series" else "movies"] += 1
         counts["resume"] += native["position"] > 0

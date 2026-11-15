@@ -1484,23 +1484,19 @@ def _split_assets_isolated(
 
 
 def _untyped_path_fallback(items: JsonObject, context: JsonObject) -> bool:
-    """Keep ordinary movies on one proven file-history identity."""
+    """Delegate untyped movie input through its proven current movie owner."""
     if len(context["owners"]) != 1:
         return False
-    key = next(iter(context["owners"]))
-    item = items[key]
+    item = items[next(iter(context["owners"]))]
     assets = item.get("assets", {})
-    previous = context["previous_paths"].get(key, context["source"])
-    paths = _same_instance_paths(item, previous) | {context["source"]}
     return (
         item.get("media_type") == "movies"
-        and key.startswith("file:")
-        and not content_ids(item)
         and not show_ids(item)
-        and any(asset.get("legacy") for asset in assets.values())
         and _combined_path_continuity(item, context)
-        and all(
-            any(native_source_matches_path(asset, path) for path in paths)
+        and any(
+            asset.get("legacy")
+            and _current_path_witness(assets, asset)
+            and native_source_matches_path(asset, context["source"])
             for asset in assets.values()
         )
     )
@@ -1511,9 +1507,11 @@ def _recorded_label_witness(assets: JsonObject, asset: JsonObject) -> bool:
     if not _current_path_witness(assets, asset):
         return False
     replacement = asset.get("superseded_asset_id")
+    current = assets[replacement] if replacement else asset
+    if "native_label_binding" in asset:
+        return _renewed_label_witness(current, asset, asset["native_label_binding"])
     if not replacement:
         return True
-    current = assets[replacement]
     witnesses = assets.values() if asset.get("legacy") else (asset,)
     return all(
         row.get("torrent_hash") == current.get("torrent_hash")
@@ -1523,3 +1521,142 @@ def _recorded_label_witness(assets: JsonObject, asset: JsonObject) -> bool:
         if not row.get("legacy")
         and native_source_matches_path(row, asset["source_path"])
     )
+
+
+def _native_label_asset(
+    state: JsonObject,
+    item: JsonObject,
+    file: str,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> tuple[str, JsonObject] | None:
+    """Require one current mapped torrent asset and its validated incarnation."""
+    if current_path_owners(state["items"], file) != {item["content_key"]}:
+        return None
+    candidates = [
+        (key, asset)
+        for key, asset in item.get("assets", {}).items()
+        if not asset.get("legacy")
+        and not key.startswith("retired:")
+        and not (asset.get("superseded_by") or asset.get("superseded_asset_id"))
+        and native_source_matches_path(asset, file)
+    ]
+    if len(candidates) != 1:
+        return None
+    key, asset = candidates[0]
+    record = state["torrents"].get(asset["torrent_hash"], {})
+    proof = instance(
+        {
+            "id": record.get("native_id"),
+            "_daemon_epoch": record.get("daemon_epoch"),
+            "addedDate": record.get("added_at"),
+        }
+    )
+    mapped = record.get("file_keys", {}).get(str(asset["file_index"]))
+    if (
+        proof is None
+        or asset.get("torrent_instance") != proof
+        or canonical_key(state["items"], mapped) != item["content_key"]
+        or key != f"{asset['torrent_hash']}:{asset['file_index']}"
+    ):
+        return None
+    return key, asset
+
+
+def record_native_label(
+    state: JsonObject,
+    item: JsonObject,
+    observation: JsonObject,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> None:
+    """Bind an accepted renewed alias without rewriting original file history."""
+    file = observation["file"]
+    previous = observation["previous"]
+    if previous.get("file") == file and _positive_number(
+        observation["lastplayed"]
+    ) <= _positive_number(previous.get("progress", {}).get("lastplayed")):
+        return
+    owner = _native_label_asset(state, item, file, instance)
+    if owner is None:
+        return
+    asset_key, current = owner
+    source = current["source_path"]
+    alias_key = (
+        "legacy:"
+        + hashlib.sha256(
+            json.dumps([source, file], ensure_ascii=False).encode("utf-8")
+        ).hexdigest()[:24]
+    )
+    asset = item["assets"].get(alias_key)
+    if asset is not None and (
+        asset.get("legacy") is not True
+        or asset.get("source_path") != source
+        or asset.get("library_path") != file
+    ):
+        return
+    if asset is None:
+        asset = native_file_asset(source, library_path=file)
+        item["assets"][alias_key] = asset
+    asset["superseded_asset_id"] = asset_key
+    asset["native_label_binding"] = {
+        "source_path": source,
+        "library_path": file,
+        "torrent_hash": current["torrent_hash"],
+        "file_index": current["file_index"],
+        "torrent_instance": dict(current["torrent_instance"]),
+    }
+
+
+def _renewed_label_witness(
+    current: JsonObject, asset: JsonObject, binding: Any
+) -> bool:
+    """Validate a label receipt against the retained current-instance evidence."""
+    fields = {
+        "source_path",
+        "library_path",
+        "torrent_hash",
+        "file_index",
+        "torrent_instance",
+    }
+    if not isinstance(binding, dict) or set(binding) != fields:
+        return False
+    previous = binding["torrent_instance"]
+    if not isinstance(previous, dict) or set(previous) != {
+        "id",
+        "daemon_epoch",
+        "added_at",
+    }:
+        return False
+    return (
+        asset.get("legacy") is True
+        and isinstance(binding["source_path"], str)
+        and Path(binding["source_path"]).is_absolute()
+        and binding["source_path"] == asset.get("source_path")
+        and binding["library_path"] == asset.get("library_path")
+        and isinstance(binding["torrent_hash"], str)
+        and binding["torrent_hash"] == current.get("torrent_hash")
+        and type(binding["file_index"]) is int
+        and binding["file_index"] == current.get("file_index")
+        and type(previous["id"]) is int
+        and previous["id"] >= 0
+        and type(previous["added_at"]) is int
+        and previous["added_at"] > 0
+        and isinstance(previous["daemon_epoch"], str)
+        and _retained_split_observation(current, binding)
+    )
+
+
+def retired_alias_owners(items: JsonObject, path: str | Path) -> set[str]:
+    """Identify retired generated aliases without resolving replacement bytes."""
+    probe = Path(path)
+    return {
+        key
+        for key, item in items.items()
+        for asset in item["assets"].values()
+        if (asset.get("superseded_by") or asset.get("superseded_asset_id"))
+        and asset["library_path"] != asset["source_path"]
+        and Path(asset["library_path"]) == probe
+        and not (
+            "native_label_binding" in asset
+            and _recorded_label_witness(item["assets"], asset)
+        )
+    }
