@@ -330,6 +330,7 @@ class HostMediaRoutesTests(unittest.TestCase):
                 selected,
             ]
             controller.catalog.known_under.return_value = False
+            controller.catalog.new_local_paths.return_value = [file]
             controller.catalog.select_manual_file.return_value = selected
             with (
                 patch.object(self.host, "KODI_MEDIA_ENABLED", new=True),
@@ -348,6 +349,7 @@ class HostMediaRoutesTests(unittest.TestCase):
             controller.add_local.assert_called_once_with(
                 [file], "movies", deadline=1025.0
             )
+            controller.catalog.new_local_paths.assert_called_once_with([file], 1025.0)
             controller.catalog.add_local.assert_not_called()
 
     def test_disabled_sync_ignores_persisted_managed_queue_and_keeps_links(
@@ -503,6 +505,19 @@ class HostMediaRoutesTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory(prefix="ha-queue-route-") as folder:
             catalogue, controller, rpc = self.queue_route_fixture(folder)
+            read_torrents = Mock(
+                return_value=[
+                    {
+                        "hashString": "a" * 40,
+                        "id": 7,
+                        "addedDate": 1,
+                        "status": 0,
+                        "_daemon_epoch": proof["daemon_epoch"],
+                        "_rpc_session": "fixture-session",
+                    }
+                ]
+            )
+            controller.playback_torrents = read_torrents
             with patch.object(self.host, "_media_controller", return_value=controller):
                 result = self.host.kodi_media_queue(
                     {
@@ -518,6 +533,7 @@ class HostMediaRoutesTests(unittest.TestCase):
             self.assertTrue(source["managed_queue"])
             self.assertFalse(source["start_after_setup"])
             self.assertTrue(controller.wake.is_set())
+            read_torrents.assert_called_once_with()
             rpc.assert_not_called()
 
     def test_queue_enable_rejects_missing_or_malformed_creation_proof(self) -> None:

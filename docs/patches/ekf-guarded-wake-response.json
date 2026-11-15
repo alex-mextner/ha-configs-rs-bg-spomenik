@@ -1,26 +1,26 @@
 {
   "base_commit": "d2dd79e5e9f90ad104dfe77054fd7486ff473360",
-  "patch_sha256": "4ce7254959d60429e721f2ed3d5acf18aa788975ad996167631f95a9a7275c7c",
+  "patch_sha256": "0d4b3c511df193577e803f6dc38351f747d31954b456692db79e92e2a8765251",
   "files": [
     {
       "path": "custom_components/ekf_appliances/__init__.py",
       "base_sha256": "48b55b4369b3f011f0c1e805a821463ff72c5a80581bdd1808db326be6d4bc67",
-      "new_sha256": "a0f79ef84e9024e923f27dea63e055837169d204c4e5977598ad06fe307dce96"
+      "new_sha256": "f20dd2b3b9bf6211ca96382291ca7abd8f3376a4ff0cb824e4cb6d829f8dc305"
     },
     {
       "path": "custom_components/ekf_appliances/power_pair.py",
       "base_sha256": "299e01a9bf1e2f3443e0854dd235d3987bf83556dfc13acfeac17eadba0c65b6",
-      "new_sha256": "04fde57c8d7659bd73c9eb2dbd2617d42db807fa8b4a2a95aa32a91fe2d301e9"
+      "new_sha256": "f2175db5e3a27bebeb54c5b1de99425393e40941f7607491491defac4049e482"
     },
     {
       "path": "custom_components/ekf_appliances/paired_media.py",
       "base_sha256": "8955063709e19531098bf85ba8ae4582e827a22554c402392f22e0e3cb667432",
-      "new_sha256": "c75cc3af1faaab2cfd80aa4a469e0bad14923687cbc85eec0b558e7a18aa2deb"
+      "new_sha256": "964ce1342c969029e490bc458c1f25364ad292b90cb7cdb9546860daef6ad638"
     },
     {
       "path": "custom_components/ekf_appliances/media_player.py",
       "base_sha256": "37287b5e53e4e0e0f4cf4a71ef9753cf2b90962969349b338d42700b10b2995f",
-      "new_sha256": "1ecdaa99308aa3fd1b4a304156ec19c5eb52e6cc6fa2414cc8038acfe6b0a386"
+      "new_sha256": "02b86369c70af79a0629a9c87633f57620766e012a89ef5b2598adbdc4dc8d9c"
     },
     {
       "path": "custom_components/ekf_appliances/samsung_tv.py",
@@ -36,6 +36,11 @@
       "path": "tests/ekf_appliances/test_host_power_freshness.py",
       "base_sha256": null,
       "new_sha256": "470ac8620c89b6d61ac7139aac9508d12a496b27c35671bda6b8451eceae8e36"
+    },
+    {
+      "path": "tests/ekf_appliances/test_host_accepted_wake_focus.py",
+      "base_sha256": null,
+      "new_sha256": "8d78276d7c7f21532b9784ced3511ec5b1c410e3662a12b585e3ca3c5b0ef9d9"
     }
   ]
 }

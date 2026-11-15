@@ -172,6 +172,53 @@ class NativeResumeClearTests(unittest.TestCase):
         self.assertEqual(item["progress"]["position"], 100)
         self.assertGreater(item["native_edit_at"], 0)
 
+    def test_polling_accepts_a_later_edit_from_another_encode(self) -> None:
+        """Accept a newly changed source after polling without native restoration."""
+        for row in self.rows:
+            row["lastplayed"] = ""
+        item = self._establish()
+        first, second = self.rows
+        self.now.return_value += 10
+        first["resume"]["position"] = 150
+        self.controller.import_library(restore=False)
+        self.assertEqual(item["progress"]["position"], 150)
+        self.assertEqual(self.setters, [])
+        first_edit = item["native_edit_at"]
+        self.now.return_value += 10
+        second["resume"]["position"] = 250
+        self.controller.import_library(restore=False)
+        self.assertEqual(item["progress"]["position"], 250)
+        self.assertGreater(item["native_edit_at"], first_edit)
+        self.assertEqual(self.setters, [])
+        self.controller.import_library(restore=True)
+        self.assertEqual([row["resume"]["position"] for row in self.rows], [250, 250])
+        self.assertTrue(all(call["resume"]["position"] == 250 for call in self.setters))
+
+    def test_equal_native_bookmark_receives_the_current_edit_watermark(self) -> None:
+        """A synchronized copy needs no setter to retain its later edit authority."""
+        first, second = self.rows
+        second["resume"]["position"] = 150
+        self.controller.import_library(restore=False)
+        key = self.catalog.find_path(first["file"])
+        item = self.catalog.state["items"][key]
+        self.assertEqual(item["progress"]["position"], 150)
+        self.now.return_value += 10
+        first["resume"]["position"] = 150
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"]["position"], 150)
+        self.assertEqual(self.setters, [])
+        native_key = self.controller._native_key(second, "movies")
+        self.assertGreater(item["native_edit_at"], 0)
+        self.assertEqual(
+            item["native_observations"][native_key]["edit_at"], item["native_edit_at"]
+        )
+        self.now.return_value += 10
+        second["resume"]["position"] = 250
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"]["position"], 250)
+        self.assertEqual([row["resume"]["position"] for row in self.rows], [250, 250])
+        self.assertTrue(all(call["resume"]["position"] == 250 for call in self.setters))
+
 
 if __name__ == "__main__":
     unittest.main()

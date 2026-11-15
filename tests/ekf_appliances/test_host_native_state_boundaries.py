@@ -239,6 +239,88 @@ class NativeStateBoundaryTests(unittest.TestCase):
             901.25,
         )
 
+    def _first_zero_clock_then_stop(self, *, indexed: bool, watched: bool) -> None:
+        case = self.root / f"indexed-{indexed}-watched-{watched}"
+        case.mkdir()
+        file = case / "Clip.2020.mkv"
+        file.write_bytes(b"complete synthetic video")
+        catalog = self.media.MediaCatalog(
+            case / "state", case / "library", case / "archive", minimum_size=1
+        )
+        row = {
+            "movieid": 1,
+            "file": str(file),
+            "title": "Clip",
+            "year": 2020,
+            "uniqueid": {"tmdb": "700"},
+            "playcount": 0,
+            "lastplayed": "",
+            "resume": {"position": 900, "total": 1200},
+        }
+        playing = True
+        calls: list[str] = []
+
+        def rpc(method: str, params: dict[str, Any]) -> Any:
+            calls.append(method)
+            library = {
+                "VideoLibrary.GetTVShows": {"tvshows": []},
+                "VideoLibrary.GetEpisodes": {"episodes": []},
+                "VideoLibrary.GetMovies": {"movies": [row] if indexed else []},
+            }
+            if method in library:
+                return library[method]
+            if method == "Player.GetActivePlayers":
+                return [{"playerid": 1, "type": "video"}] if playing else []
+            if method == "Player.GetItem":
+                return {"item": {"file": str(file)}}
+            if method == "Player.GetProperties":
+                return {"time": {}, "totaltime": {}, "speed": 1}
+            if method == "Files.GetFileDetails":
+                self.assertEqual(params["file"], str(file))
+                return {
+                    "filedetails": {
+                        "playcount": int(watched),
+                        "resume": {"position": 0, "total": 0 if watched else 1200},
+                    }
+                }
+            raise AssertionError(method)
+
+        controller = self.media.MediaController(
+            catalog, self.media.MediaServices(rpc, None, list, lambda: True, Mock())
+        )
+        if indexed:
+            controller.import_library(restore=False)
+        else:
+            catalog.add_local([file], "movies")
+        key = catalog.find_path(file)
+        self.assertIsNotNone(key)
+        catalog.progress(key, position=900, total=1200, playcount=0, now=100)
+        before = dict(catalog.state["items"][key]["progress"])
+        controller.capture()
+        self.assertEqual(catalog.state["items"][key]["progress"], before)
+        initial_active = controller.active
+        self.assertNotIn("Files.GetFileDetails", calls)
+        playing = False
+        controller.capture()
+        self.assertEqual(calls.count("Files.GetFileDetails"), 1)
+        self.assertIsNotNone(initial_active)
+        self.assertEqual(initial_active["key"], key)
+        self.assertEqual(initial_active["file"], str(file))
+        self.assertIsNone(controller.active)
+        progress = catalog.state["items"][key]["progress"]
+        self.assertEqual(progress["position"], 0)
+        self.assertEqual(progress["playcount"], int(watched))
+        self.assertEqual(progress["total"], 1200)
+        if not indexed:
+            self.assertNotIn("VideoLibrary.GetMovies", calls)
+
+    def test_first_zero_clock_retains_final_native_history(self) -> None:
+        """Capture a final reset or watched count even before the first clock."""
+        for indexed in (False, True):
+            for watched in (False, True):
+                with self.subTest(indexed=indexed, watched=watched):
+                    self._first_zero_clock_then_stop(indexed=indexed, watched=watched)
+
 
 if __name__ == "__main__":
     unittest.main()

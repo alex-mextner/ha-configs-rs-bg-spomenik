@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import re
 from functools import partial
 from typing import TYPE_CHECKING, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import voluptuous as vol
 from homeassistant.components.transmission.helpers import format_torrent
@@ -30,6 +31,22 @@ _ENTRY_REQUIRED = "transmission_entry_required"
 _HASH_REQUIRED = "transmission_hash_required"
 _ACTION_INVALID = "transmission_action_invalid"
 _RPC_FAILED = "transmission_request_failed"
+_MAGNET_CONFLICT = "Conflicting BTIH values in magnet link."
+
+
+def creation_hash(magnet: str) -> str:
+    """Require one canonical BTIH identity before locking or submitting a magnet."""
+    digests: set[str] = set()
+    for urn in parse_qs(urlsplit(magnet).query).get("xt", []):
+        if not urn.lower().startswith("urn:btih:"):
+            continue
+        digest = urn[9:].upper()
+        if re.fullmatch(r"[A-Z2-7]{32}", digest):
+            digest = base64.b32decode(digest).hex()
+        digests.add(digest.lower())
+    if len(digests) > 1:
+        raise ValueError(_MAGNET_CONFLICT)
+    return next(iter(digests), "")
 
 
 def _coordinator(call: ServiceCall) -> TransmissionDataUpdateCoordinator:

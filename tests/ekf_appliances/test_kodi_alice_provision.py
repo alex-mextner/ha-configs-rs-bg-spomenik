@@ -1290,6 +1290,62 @@ class AliceProvisionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(set(journal["operations"]), {PHRASE})
                 self.assertIn("owner-series", journal["preexisting"])
 
+    async def test_rejected_target_observed_during_prepare_stays_owner_protected(
+        self,
+    ) -> None:
+        runner, transport = self.native_runner()
+        transport.reject_status = 403
+        with self.assertRaisesRegex(
+            self.module.ProvisionError, "^scenario_create_rejected$"
+        ):
+            await runner.run(apply=True)
+        rejected = json.loads(self.journal.read_text())["operations"][PHRASE]
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(self.api.attempts, 1)
+        devices = self.module.resolve_devices(
+            self.api.device_rows, self.current_binding
+        )
+        owner = dict(
+            self.module.scenario_payload(PHRASE, devices[MOVIE]),
+            id="owner-movie",
+            is_active=True,
+        )
+        transport.reject_status = None
+
+        def appear() -> None:
+            self.api.rows["owner-movie"] = copy.deepcopy(owner)
+            transport.csrf_hook = None
+
+        transport.csrf_hook = appear
+        protected = []
+
+        async def context() -> dict[str, Any]:
+            if "owner-movie" in self.api.rows:
+                journal = json.loads(self.journal.read_text())
+                protected.append(journal["preexisting"].get("owner-movie"))
+                del self.api.rows["owner-movie"]
+            return copy.deepcopy(self.current_binding)
+
+        runner.context_check = context
+        with self.assertRaisesRegex(
+            self.module.ProvisionError, "^preexisting_scenario_changed$"
+        ):
+            await runner.run(apply=True)
+        self.assertEqual(protected, [self.module.digest(self.module.semantic(owner))])
+        self.assertEqual(self.api.attempts, 1)
+        self.assertEqual(self.api.rows, {"keep": existing_scenario()})
+        saved = json.loads(self.journal.read_text())
+        self.assertEqual(saved["operations"][PHRASE], rejected)
+        self.assertEqual(set(saved["operations"]), {PHRASE})
+        self.assertIn("owner-movie", saved["preexisting"])
+        with self.assertRaisesRegex(
+            self.module.ProvisionError, "^preexisting_scenario_changed$"
+        ):
+            await runner.run(apply=True)
+        self.assertEqual(self.api.attempts, 1)
+        self.assertEqual(self.api.rows, {"keep": existing_scenario()})
+        self.assertEqual(json.loads(self.journal.read_text()), saved)
+
 
 if __name__ == "__main__":
     unittest.main()

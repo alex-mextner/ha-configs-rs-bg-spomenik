@@ -201,6 +201,27 @@ def _fallback_compatible(metadata: JsonObject, item: JsonObject) -> bool:
     ) == movie_key(item.get("title", ""), year)
 
 
+def migrate_movie_title(
+    metadata: JsonObject,
+    previous: JsonObject,
+    *,
+    legacy_title: str,
+    fallback_title: str,
+) -> None:
+    """Update a retained fallback movie only for an exact container-title upgrade."""
+    if (
+        metadata.get("media_type") == previous.get("media_type") == "movies"
+        and previous.get("identity_basis") == "normalized_title"
+        and not content_ids(previous)
+        and not content_ids(metadata)
+        and legacy_title != fallback_title
+        and previous.get("title") == legacy_title
+        and metadata.get("title") == fallback_title
+        and previous.get("year") == metadata.get("year")
+    ):
+        previous["title"] = fallback_title
+
+
 def _previous_matches(metadata: JsonObject, item: JsonObject) -> bool:
     if (
         item.get("identity_basis") == "native_file"

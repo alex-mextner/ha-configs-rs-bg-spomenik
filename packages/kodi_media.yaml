@@ -126,6 +126,7 @@ script:
           entity_id: media_player.projector
         data:
           expected_revision: "{{ initial_power_revision }}"
+          route_focus: true
         response_variable: wake_response
       - variables:
           wake_result: >-
@@ -161,9 +162,6 @@ script:
         then:
           - stop: Проектор не подтвердил готовность или команда питания изменилась.
             error: true
-      - action: script.remote_mode_select_pair
-        data:
-          pair: projector
       - variables:
           playback_response: {}
       - action: rest_command.host_kodi_media_play

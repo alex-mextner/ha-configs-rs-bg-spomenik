@@ -120,9 +120,9 @@ manual_replay_allowed = _torrent_module.manual_replay_allowed
 media_type_probe = _torrent_module.media_type_probe
 
 
-def _title(value: Any) -> str:
+def _title(value: Any, *, strip_container: bool = True) -> str:
     name = str(value)
-    if Path(name).suffix.lower() in VIDEO_SUFFIXES:
+    if strip_container and Path(name).suffix.lower() in VIDEO_SUFFIXES:
         name = Path(name).stem
     text = re.sub(r"[._]+", " ", name)
     match = CUT.search(text)
@@ -818,12 +818,21 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
             self.state["items"], asset_key
         )
         previous = self.state["items"].get(legacy_key, {})
-        if (
+        combined = metadata.get("ambiguous") and _parsing.multiple_filename_episodes(
+            path.name, EPISODE
+        )
+        if not combined and (
             previous.get("identity_basis") == "native_file"
             or previous.get("ambiguous") is True
             or asset_key in previous.get("assets", {})
         ):
             metadata["content_key"] = legacy_key
+            _identity.migrate_movie_title(
+                metadata,
+                previous,
+                legacy_title=_title(torrent["name"], strip_container=False),
+                fallback_title=_title(torrent["name"]),
+            )
         metadata = self.resolve_identity(metadata)
         key = metadata["content_key"]
         item = self.state["items"].setdefault(
@@ -1896,14 +1905,7 @@ class MediaController(_torrent_module.TorrentOperations):
     ) -> bool:
         edited = self._native_observation_changed(row, observed, native)
         reset = _identity.native_progress_reset(row, observed, native, edited=edited)
-        owns_edit = (
-            item.get("native_edit_at", 0) > 0
-            and observed.get("edit_at") == item["native_edit_at"]
-        )
-        if reset or (
-            edited
-            and (owns_edit or native["lastplayed"] >= item.get("native_edit_at", 0))
-        ):
+        if reset or edited:
             item["native_edit_at"] = time.time()
             observed["edit_at"] = item["native_edit_at"]
             return True
@@ -1943,8 +1945,9 @@ class MediaController(_torrent_module.TorrentOperations):
             )
         elif restore and different and not active:
             self._restore_native(row, kind, previous)
-            observed["edit_at"] = item.get("native_edit_at", 0)
             restored = True
+        if restored or not different:
+            observed["edit_at"] = item.get("native_edit_at", 0)
         if key:
             observations[key] = {
                 "file": row["file"],
@@ -2068,9 +2071,17 @@ class MediaController(_torrent_module.TorrentOperations):
                 _seconds(values.get("time")),
                 _seconds(values.get("totaltime")),
             )
-            if position == total == 0:
-                return
             previous = self.catalog.state["items"][key].get("progress", {})
+            self.active = {
+                "key": key,
+                "file": file,
+                "position": position,
+                "total": total,
+                "playcount": previous.get("playcount", 0),
+            }
+            if position == total == 0:
+                self.active["total"] = previous.get("total", 0)
+                return
             # Kodi itself decides watched state. Crossing a percentage or downloading
             # a file never marks it watched; native playcount is authoritative.
             self.catalog.progress(
@@ -2079,13 +2090,6 @@ class MediaController(_torrent_module.TorrentOperations):
                 total=total,
                 playcount=previous.get("playcount", 0),
             )
-            self.active = {
-                "key": key,
-                "file": file,
-                "position": position,
-                "total": total,
-                "playcount": previous.get("playcount", 0),
-            }
 
     def refresh_for_playback(self, deadline: float) -> JsonObject:
         """Refresh completed files within one budget without running any queue."""
