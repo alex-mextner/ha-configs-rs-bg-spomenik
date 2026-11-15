@@ -419,6 +419,7 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         return {
             "ambiguous": False,
             **movie_metadata,
+            "_filename_title": local is None,
             "_filename_type_fallback": local is None
             and source.get("media_type") not in {"series", "movies"}
             and movie_metadata.get("identity_basis") == "normalized_title",
@@ -868,6 +869,9 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
                 previous,
                 legacy_title=_title(torrent["name"], strip_container=False),
                 fallback_title=_title(torrent["name"]),
+            )
+            _identity.retain_movie_path(
+                self.state, metadata, (torrent, index, path), _torrent_module
             )
         metadata, _ = self.resolve_path_metadata(
             metadata, path, snapshot=(torrent, index)
@@ -1700,9 +1704,11 @@ class MediaController(_torrent_module.TorrentOperations):
                     "restored": 0,
                 }
                 batches = (("movies", movies), ("series", episodes))
+                labels = _identity.native_label_batch(self.catalog.state["items"])
                 self._prune_native_observations(batches)
                 imported = []
                 self._native_import_edits = {}
+                self._native_label_candidates = labels
                 try:
                     for kind, rows in batches:
                         for row in rows:
@@ -1712,8 +1718,12 @@ class MediaController(_torrent_module.TorrentOperations):
                             imported.append((kind, row, key))
                 finally:
                     self._native_import_edits = None
+                    self._native_label_candidates = None
                 if restore:
                     counts["restored"] = self._restore_imported_rows(imported)
+                _identity.publish_native_labels(
+                    self.catalog.state, labels, _torrent_module.asset_instance
+                )
                 self.catalog.save()
                 self.import_counts = counts
                 self.audit("media_import", **counts)
@@ -1726,13 +1736,14 @@ class MediaController(_torrent_module.TorrentOperations):
         for kind, row, resolved in rows:
             key = _identity.canonical_key(self.catalog.state["items"], resolved)
             if key in self.catalog.state["items"]:
-                restored += self._import_progress(
+                row_restored, _ = self._import_progress(
                     row,
                     kind,
                     self.catalog.state["items"][key],
                     self._native_progress(row),
                     restore=True,
                 )
+                restored += row_restored
         return restored
 
     def _file_history_metadata(self, file: str) -> JsonObject:
@@ -1768,13 +1779,7 @@ class MediaController(_torrent_module.TorrentOperations):
 
     @staticmethod
     def _native_progress(row: JsonObject) -> JsonObject:
-        resume = row.get("resume") or {}
-        return {
-            "position": float(resume.get("position") or 0),
-            "total": float(resume.get("total") or 0),
-            "playcount": _number(row.get("playcount")),
-            "lastplayed": _played_at(row.get("lastplayed")),
-        }
+        return _identity.native_progress(row, _number, _played_at)
 
     def _import_row(
         self,
@@ -1832,13 +1837,13 @@ class MediaController(_torrent_module.TorrentOperations):
             asset = _identity.native_file_asset(native_file, library_path=file)
             item["assets"].setdefault("legacy:" + _digest(native_file), asset)
         native = self._native_progress(row)
-        observed = item.get("native_observations", {}).get(
-            self._native_key(row, kind), {}
+        observed = _identity.native_label_observation(item, file)
+        restored, accepted = self._import_progress(
+            row, kind, item, native, restore=restore
         )
-        restored = self._import_progress(row, kind, item, native, restore=restore)
         if (
             not retired_alias
-            and not restored
+            and accepted
             and kind == "series"
             and _parsing.multiple_filename_episodes(Path(file).name, EPISODE)
         ):
@@ -1848,9 +1853,11 @@ class MediaController(_torrent_module.TorrentOperations):
                 {
                     "file": file,
                     "previous": observed,
-                    "lastplayed": native["lastplayed"],
+                    "native": native,
+                    "accepted": accepted,
                 },
                 _torrent_module.asset_instance,
+                pending=getattr(self, "_native_label_candidates", None),
             )
         counts["restored"] += restored
         counts["episodes" if kind == "series" else "movies"] += 1
@@ -1912,7 +1919,7 @@ class MediaController(_torrent_module.TorrentOperations):
         native: JsonObject,
         *,
         restore: bool,
-    ) -> bool:
+    ) -> tuple[bool, bool]:
         previous = item.get("progress") or {}
         key = self._native_key(row, kind)
         observations = item.setdefault("native_observations", {})
@@ -1932,7 +1939,8 @@ class MediaController(_torrent_module.TorrentOperations):
             previous.get("lastplayed", 0), item.get("native_edit_at", 0)
         )
         initial = self._initial_native_progress(item, native, observed)
-        if not previous or newer or edited or initial is not None:
+        accepted = not previous or newer or edited or initial is not None
+        if accepted:
             self.catalog.update_progress(
                 item["content_key"], native if initial is None else initial
             )
@@ -1947,7 +1955,7 @@ class MediaController(_torrent_module.TorrentOperations):
                 "progress": dict(previous if restored else native),
                 "edit_at": observed.get("edit_at", 0),
             }
-        return restored
+        return restored, accepted
 
     def _restore_native(self, row: JsonObject, kind: str, previous: JsonObject) -> None:
         setter = (
