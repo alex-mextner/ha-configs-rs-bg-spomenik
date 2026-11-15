@@ -2270,6 +2270,93 @@ class NativeMigrationCompatibilityTests(fixture.MovieTitleMigrationTests):
         self.assertEqual(self.catalog.find_path(source), key)
         self._assert_migration_progress(key, 731, 2)
 
+    def test_file_only_combined_alias_keeps_untyped_torrent_fallback(self) -> None:
+        source = self.download / "capture.mkv"
+        source.write_bytes(b"fixture-video")
+        alias = self.root / "native-library" / "Show.S01E01-E02.mkv"
+        alias.parent.mkdir()
+        alias.symlink_to(source)
+        key = self._save_id_free_review_history(alias)
+        saved = self.catalog.state["items"][key]
+        self.assertEqual(saved["media_type"], "movies")
+        self.assertEqual(saved["identity_basis"], "native_file")
+        size = source.stat().st_size
+        torrent = {
+            "hashString": "a" * 40,
+            "name": "capture.mkv",
+            "downloadDir": str(self.download),
+            "files": [{"name": "capture.mkv", "length": size, "bytesCompleted": size}],
+            "fileStats": [{"wanted": True, "bytesCompleted": size}],
+            "status": 6,
+            "doneDate": 100,
+        }
+        self._migration_instance(torrent, 7)
+        self.assertNotIn(torrent["hashString"], self.catalog.state["sources"])
+        self.assertFalse(source.with_suffix(".nfo").exists())
+        for now in (102, 103):
+            self._reload()
+            self.assertEqual(self.catalog.ingest([torrent], now=now)["errors"], [])
+            item = self.rows(torrent)[0]
+            self.assertEqual(item["content_key"], key)
+            self.assertEqual(item["media_type"], "movies")
+            self.assertEqual(self.media._identity.content_ids(item), {})
+            self.assertEqual(self.media._identity.show_ids(item), {})
+            self._assert_migration_progress(key, 731, 2)
+            selected = self.catalog.select_manual_file(source)
+            self.assertEqual(selected["content_key"], key)
+            self.assertEqual(selected["torrent_hash"], torrent["hashString"])
+            self.assertEqual(
+                self.catalog.state["torrents"][torrent["hashString"]]["file_keys"],
+                {"0": key},
+            )
+        self._reload()
+        self.assertEqual(self.catalog.find_path(source), key)
+        self.assertEqual(len(self.catalog.state["items"]), 1)
+        self._assert_migration_progress(key, 731, 2)
+
+    def test_replacement_torrent_cannot_reuse_retired_combined_label(self) -> None:
+        name = "Show.S01E01.mkv"
+        first = self.torrent("a" * 40, "Show", [name])
+        self._migration_instance(first, 7)
+        source = self.download / name
+        alias = self.root / "native-library" / "Show.S01E01-E02.mkv"
+        alias.parent.mkdir()
+        alias.symlink_to(source)
+        row = self._migration_episode(alias, "Show", position=731, count=2)
+        self.assertEqual(self._import_migration_rows({"episodes": [row]}), [])
+        self.assertEqual(self.catalog.ingest([first], now=102)["errors"], [])
+        self.assertTrue(self.rows(first)[0]["ambiguous"])
+        second = self.torrent("b" * 40, "Show", [name])
+        self._migration_instance(second, 8)
+        second["addedDate"] = 20
+        self.assertEqual(self.catalog.ingest([second], now=103)["errors"], [])
+        current = self.rows(second)[0]
+        key, progress = current["content_key"], copy.deepcopy(current["progress"])
+        self.assertFalse(current["ambiguous"])
+        self.assertEqual((current["season"], current["episode"]), (1, 1))
+        self.assertTrue(
+            any(
+                asset.get("legacy")
+                and asset.get("library_path") == str(alias)
+                and asset.get("superseded_asset_id") == second["hashString"] + ":0"
+                for item in self.catalog.state["items"].values()
+                for asset in item["assets"].values()
+            )
+        )
+        for now in (104, 105):
+            self._reload()
+            self.assertEqual(self.catalog.ingest([second], now=now)["errors"], [])
+            current = self.rows(second)[0]
+            self.assertEqual(current["content_key"], key)
+            self.assertFalse(current["ambiguous"])
+            self.assertEqual((current["season"], current["episode"]), (1, 1))
+            self.assertEqual(current["progress"], progress)
+            selected = self.catalog.select(
+                "series", torrent_hash=second["hashString"], root=source
+            )
+            self.assertEqual(selected["content_key"], key)
+            self.assertEqual(selected["torrent_hash"], second["hashString"])
+
 
 if __name__ == "__main__":
     unittest.main()
