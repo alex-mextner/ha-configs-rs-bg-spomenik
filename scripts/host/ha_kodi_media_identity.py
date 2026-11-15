@@ -674,93 +674,72 @@ def resolve_identity(
 
 
 def native_source_matches_path(asset: JsonObject, file: str | Path) -> bool:
-    """Prove the raw source or a currently resolving alias of that same file."""
-    source, probe = Path(asset["source_path"]), Path(file)
-    return source == probe or (
-        (probe.exists() or probe.is_symlink()) and source.resolve() == probe.resolve()
-    )
-
-
-def _isolated_native_path(item: JsonObject, metadata: JsonObject, file: str) -> bool:
-    """Require exclusive current file provenance and compatible show evidence."""
-    key = item.get("content_key", "")
-    assets = item.get("assets", {})
+    """Match frozen source provenance without following a retargeted alias."""
+    if _unanchored_native_alias(asset):
+        return False
+    source = Path(asset.get("source_path") or "")
+    probe = Path(file)
+    library = Path(asset.get("library_path") or source)
+    if source == probe:
+        return True
+    if probe.exists() or probe.is_symlink():
+        return probe.resolve() == source.resolve()
+    if source.is_symlink():
+        return source.resolve() == probe
     return (
-        key.startswith("file:")
-        and not content_ids({"content_key": key})
-        and bool(assets)
-        and all(native_source_matches_path(asset, file) for asset in assets.values())
-        and any(asset_claims_path(asset, file) for asset in assets.values())
-        and _evidence_compatible(metadata, item)
+        probe == library
+        and library != source
+        and not probe.exists()
+        and bool(asset.get("legacy") or asset.get("owned_link"))
     )
+
+
+def _isolated_native_path(
+    item: JsonObject, context: JsonObject, metadata: JsonObject
+) -> bool:
+    key, assets = item.get("content_key", ""), item.get("assets", {})
+    if not key.startswith("file:") or content_ids({"content_key": key}) or not assets:
+        return False
+    paths = _same_instance_paths(item, context["source"])
+    previous = context["previous_paths"].get(key)
+    if previous:
+        paths.add(previous)
+    return all(
+        any(native_source_matches_path(asset, path) for path in paths)
+        for asset in assets.values()
+    ) and _combined_show_compatible(metadata, item)
 
 
 def _native_combined_key(
-    items: JsonObject, metadata: JsonObject, file: str, source: str
+    metadata: JsonObject, items: JsonObject, context: JsonObject
 ) -> str:
-    """Reuse an isolated owner or choose an unoccupied deterministic file key."""
-    previous = items.get(metadata["content_key"], {})
-    if _isolated_native_path(previous, metadata, file):
-        return previous["content_key"]
-    key = "file:" + hashlib.sha256(source.encode()).hexdigest()
-    if key in items and not _isolated_native_path(items[key], metadata, file):
-        key = "file:" + hashlib.sha256(("combined:" + source).encode()).hexdigest()
-    if key in items and not _isolated_native_path(items[key], metadata, file):
+    compatible = {
+        key
+        for key, item in items.items()
+        if _isolated_native_path(item, context, metadata)
+    }
+    current = compatible & context["owners"]
+    choices = current or compatible
+    if len(choices) == 1:
+        return next(iter(choices))
+    if choices:
+        message = "combined_native_identity_conflict"
+        raise ValueError(message)
+    base = "file:" + hashlib.sha256(context["source"].encode()).hexdigest()
+    key = (
+        base if base not in items else _conflict_key({**metadata, "content_key": base})
+    )
+    if key in items:
         message = "combined_native_identity_conflict"
         raise ValueError(message)
     return key
 
 
-def resolve_native_path_metadata(
-    metadata: JsonObject,
-    items: JsonObject,
-    file: str,
-    *,
-    resolve: Callable[[JsonObject], JsonObject],
-    combined: Callable[[str], bool],
-) -> tuple[JsonObject, str]:
-    """Keep a recognized multi-episode file outside singleton provider identity."""
-    previous = items.get(metadata["content_key"], {})
-    source = next(
-        (
-            asset["source_path"]
-            for asset in previous.get("assets", {}).values()
-            if asset_claims_path(asset, file)
-            and native_source_matches_path(asset, file)
-            and combined(asset["source_path"])
-        ),
-        file,
-    )
-    if not combined(source) or metadata["media_type"] != "series":
-        return resolve(metadata), file
-    metadata = dict(metadata)
-    metadata.update(
-        title=Path(source).stem,
-        provider_key=None,
-        provider_ids={},
-        season=None,
-        episode=None,
-        native_episode_identified=False,
-        ambiguous=True,
-        identity_basis="show_provider" if show_ids(metadata) else "normalized_title",
-    )
-
-    key = _native_combined_key(items, metadata, file, source)
-    metadata["content_key"] = key
-    metadata["content_aliases"] = [
-        alias
-        for alias in items.get(key, {}).get("content_aliases", [])
-        if alias.startswith("file:") and not content_ids({"content_key": alias})
-    ]
-    _canonical_show(metadata, items)
-    return metadata, source
-
-
-def native_file_asset(file: str) -> JsonObject:
-    """Build the unchanged legacy provenance for one native file."""
+def native_file_asset(file: str, *, library_path: str | None = None) -> JsonObject:
+    """Retain the observed alias and its frozen raw target as existing provenance."""
     return {
         "source_path": file,
-        "library_path": file,
+        "library_path": library_path or file,
         "torrent_hash": "",
         "torrent_name": "Kodi",
         "file_index": 0,
@@ -935,3 +914,213 @@ def normalize_migrated_native_title(metadata: JsonObject, previous: JsonObject) 
         and previous.get("year") == metadata.get("year") == migration.get("year")
     ):
         metadata["title"] = previous["title"]
+
+
+def native_path_source(items: JsonObject, file: str | Path) -> str:
+    """Freeze the observed raw target while retaining the native alias separately."""
+    probe = Path(file)
+    if native_alias_unverified(items, probe):
+        message = "native_source_unverified"
+        raise ValueError(message)
+    sources = {
+        str(Path(asset["source_path"]).resolve())
+        for item in items.values()
+        for asset in item.get("assets", {}).values()
+        if not (asset.get("superseded_by") or asset.get("superseded_asset_id"))
+        and native_source_matches_path(asset, probe)
+    }
+    if len(sources) > 1:
+        message = "combined_native_source_conflict"
+        raise ValueError(message)
+    return next(iter(sources)) if sources else str(probe.resolve())
+
+
+def combined_path_context(items: JsonObject, source: str) -> JsonObject:
+    """Collect current ownership separately from historical identity eligibility."""
+    owners, moves = set(), {}
+    for key, item in items.items():
+        for asset_key, asset in item.get("assets", {}).items():
+            if not native_source_matches_path(asset, source):
+                continue
+            if asset.get("superseded_by") or asset.get("superseded_asset_id"):
+                continue
+            owners.add(key)
+            if asset.get("legacy") or asset_key.startswith("retired:"):
+                continue
+            moves.setdefault(asset_key, []).append(key)
+    return {"source": source, "owners": owners, "moves": moves, "previous_paths": {}}
+
+
+def _untyped_native_file(item: JsonObject) -> bool:
+    return (
+        item.get("identity_basis") == "native_file"
+        and not content_ids(item)
+        and not show_ids(item)
+    )
+
+
+def _combined_show_compatible(metadata: JsonObject, item: JsonObject) -> bool:
+    if _untyped_native_file(item):
+        return True
+    if item.get("media_type") != "series":
+        return False
+    left, right = show_ids(metadata), show_ids(item)
+    if left and right:
+        return _compatible_ids(left, right)
+    if right and not left:
+        return True
+    return bool(metadata.get("_filename_title")) or _show_matches(metadata, item)
+
+
+def _same_instance_paths(item: JsonObject, source: str) -> set[str]:
+    paths = {source}
+    for asset in item.get("assets", {}).values():
+        if not native_source_matches_path(asset, source):
+            continue
+        instance = asset.get("torrent_instance")
+        if not instance or asset.get("superseded_by"):
+            continue
+        paths.update(
+            row["source_path"]
+            for row in asset.get("retired_instances", [])
+            if all(row.get(field) == value for field, value in instance.items())
+            and isinstance(row.get("source_path"), str)
+        )
+    return paths
+
+
+def _combined_metadata(metadata: JsonObject, source: str) -> JsonObject:
+    return {
+        **metadata,
+        "title": Path(source).stem,
+        "provider_key": "",
+        "provider_ids": {},
+        "season": None,
+        "episode": None,
+        "native_episode_identified": False,
+        "ambiguous": True,
+        "identity_basis": "show_provider" if show_ids(metadata) else "normalized_title",
+    }
+
+
+def resolve_combined_path_metadata(
+    metadata: JsonObject, items: JsonObject, context: JsonObject
+) -> JsonObject:
+    """Keep combined files out of generic single-episode matching at both ingress."""
+    metadata = _combined_metadata(metadata, context["source"])
+    key = _native_combined_key(metadata, items, context)
+    previous = items.get(key, {})
+    metadata["content_key"] = key
+    if previous.get("media_type") == "series":
+        metadata["show_provider_ids"] = {**show_ids(previous), **show_ids(metadata)}
+        metadata["show_key"] = previous.get("show_key", metadata["show_key"])
+        if metadata.get("_filename_title"):
+            metadata["show_title"] = previous["show_title"]
+        if metadata["show_provider_ids"]:
+            metadata["identity_basis"] = "show_provider"
+    metadata["content_aliases"] = [
+        alias
+        for alias in previous.get("content_aliases", [])
+        if alias.startswith("file:") and not content_ids({"content_key": alias})
+    ]
+    return metadata
+
+
+def file_history_metadata(file: str, known: JsonObject | None) -> JsonObject:
+    """Preserve the existing exact field projection for native file history."""
+    if known and known.get("identity_basis") != "native_file":
+        fields = {
+            "media_type",
+            "title",
+            "content_key",
+            "identity_basis",
+            "year",
+            "show_key",
+            "show_title",
+            "season",
+            "episode",
+            "aired",
+            "provider_key",
+            "provider_ids",
+            "show_provider_ids",
+            "ambiguous",
+            "automatic_select",
+        }
+        return {field: value for field, value in known.items() if field in fields}
+    return {
+        "media_type": "movies",
+        "title": Path(file).stem,
+        "content_key": "file:" + hashlib.sha256(file.encode("utf-8")).hexdigest()[:24],
+        "identity_basis": "native_file",
+    }
+
+
+def _current_path_witness(assets: JsonObject, asset: JsonObject) -> bool:
+    if asset.get("superseded_by"):
+        return False
+    current = (
+        assets.get(asset["superseded_asset_id"], {})
+        if asset.get("superseded_asset_id")
+        else asset
+    )
+    return (
+        bool(current)
+        and not (current.get("superseded_by") or current.get("superseded_asset_id"))
+        and native_source_matches_path(current, asset["source_path"])
+    )
+
+
+def current_path_owners(
+    items: JsonObject, path: str | Path, *, bound_only: bool = False
+) -> set[str]:
+    """Resolve current recorded aliases without granting availability authority."""
+    return {
+        key
+        for key, item in items.items()
+        if any(
+            (
+                not bound_only
+                or str(path) in (asset.get("source_path"), asset.get("library_path"))
+            )
+            and native_source_matches_path(asset, path)
+            and _current_path_witness(item["assets"], asset)
+            for asset in item.get("assets", {}).values()
+        )
+    }
+
+
+def _unanchored_native_alias(asset: JsonObject) -> bool:
+    return bool(
+        asset.get("legacy")
+        and asset.get("source_path") == asset.get("library_path")
+        and Path(asset.get("source_path") or "").is_symlink()
+    )
+
+
+def _has_unanchored_alias(items: JsonObject, probe: Path) -> bool:
+    return any(
+        _unanchored_native_alias(asset) and asset["source_path"] == str(probe)
+        for item in items.values()
+        for asset in item.get("assets", {}).values()
+    )
+
+
+def _has_contradictory_alias(items: JsonObject, probe: Path) -> bool:
+    if not (probe.exists() or probe.is_symlink()):
+        return False
+    return any(
+        asset.get("library_path") == str(probe)
+        and asset.get("source_path") != str(probe)
+        and Path(asset["source_path"]).resolve() != probe.resolve()
+        for item in items.values()
+        for asset in item.get("assets", {}).values()
+    )
+
+
+def native_alias_unverified(items: JsonObject, file: str | Path) -> bool:
+    """Quarantine uncertain aliases unless one current bound owner proves them."""
+    probe = Path(file)
+    uncertain = _has_unanchored_alias(items, probe) or _has_contradictory_alias(
+        items, probe
+    )
+    return uncertain and len(current_path_owners(items, probe, bound_only=True)) != 1

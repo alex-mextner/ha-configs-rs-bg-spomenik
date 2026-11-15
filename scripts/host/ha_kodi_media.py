@@ -444,6 +444,7 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
             return {
                 **base,
                 "ambiguous": True,
+                "_filename_title": not _text(show, "title"),
                 "title": path.stem,
                 "content_key": "file:"
                 + _digest(str(torrent["hashString"]) + ":" + relative),
@@ -540,6 +541,29 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         return _identity.resolve_identity(
             metadata, self.state["items"], torrents=self.state["torrents"]
         )
+
+    def resolve_path_metadata(
+        self,
+        metadata: JsonObject,
+        path: str | Path,
+        *,
+        snapshot: tuple[JsonObject, int] | None = None,
+        retired: bool = False,
+    ) -> tuple[JsonObject, str]:
+        """Resolve both ingress paths before retiring or moving any current asset."""
+        items = self.state["items"]
+        source = str(path) if retired else _identity.native_path_source(items, path)
+        if (
+            retired
+            or metadata["media_type"] != "series"
+            or not (_parsing.multiple_filename_episodes(Path(source).name, EPISODE))
+        ):
+            return self.resolve_identity(metadata), source
+        context = _identity.combined_path_context(items, source)
+        _torrent_module.prepare_path_identity(self.state, context, snapshot=snapshot)
+        metadata = _identity.resolve_combined_path_metadata(metadata, items, context)
+        _torrent_module.transfer_path_identity(self.state, metadata, context)
+        return metadata, source
 
     def _library_path(
         self, item: JsonObject, source: Path, digest: str, index: int
@@ -831,7 +855,9 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
                 legacy_title=_title(torrent["name"], strip_container=False),
                 fallback_title=_title(torrent["name"]),
             )
-        metadata = self.resolve_identity(metadata)
+        metadata, _ = self.resolve_path_metadata(
+            metadata, path, snapshot=(torrent, index)
+        )
         key = metadata["content_key"]
         item = self.state["items"].setdefault(
             key, {**metadata, "assets": {}, "progress": {}}
@@ -1165,15 +1191,10 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
                     self._nfo(item, asset)
 
     def find_path(self, path: str | Path) -> str | None:
-        """Find the current content identity owning a source or library path."""
+        """Find the unique current owner through proven source or alias evidence."""
         with self.lock:
-            for key, item in self.state["items"].items():
-                if any(
-                    _identity.asset_claims_path(asset, path)
-                    for asset in item["assets"].values()
-                ):
-                    return key
-        return None
+            owners = _identity.current_path_owners(self.state["items"], path)
+            return next(iter(owners)) if len(owners) == 1 else None
 
     @staticmethod
     def _file_remaining(torrent: JsonObject, index: int) -> int:
@@ -1505,15 +1526,9 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
 
     def native_path_owner(self, path: str | Path) -> tuple[str | None, bool]:
         """Keep a historical alias distinct from its current symlink target."""
-        probe = Path(path)
-        direct = {
-            key
-            for key, item in self.state["items"].items()
-            for asset in item["assets"].values()
-            if Path(asset["source_path"]) == probe
-            and asset["library_path"] == asset["source_path"]
-            and _identity.asset_claims_path(asset, path)
-        }
+        direct = _identity.current_path_owners(
+            self.state["items"], path, bound_only=True
+        )
         if direct:
             return (next(iter(direct)) if len(direct) == 1 else None), False
         retired = self.retired_alias_owners(path)
@@ -1715,31 +1730,7 @@ class MediaController(_torrent_module.TorrentOperations):
     def _file_history_metadata(self, file: str) -> JsonObject:
         key, _retired = self.catalog.native_path_owner(file)
         known = self.catalog.state["items"].get(key)
-        if known and known.get("identity_basis") != "native_file":
-            fields = {
-                "media_type",
-                "title",
-                "content_key",
-                "identity_basis",
-                "year",
-                "show_key",
-                "show_title",
-                "season",
-                "episode",
-                "aired",
-                "provider_key",
-                "provider_ids",
-                "show_provider_ids",
-                "ambiguous",
-                "automatic_select",
-            }
-            return {field: value for field, value in known.items() if field in fields}
-        return {
-            "media_type": "movies",
-            "title": Path(file).stem,
-            "content_key": "file:" + _digest(file),
-            "identity_basis": "native_file",
-        }
+        return _identity.file_history_metadata(file, known)
 
     def import_file_history(self, rows: list[JsonObject]) -> dict[str, int]:
         """Preserve uncatalogued native files by exact path without needing media."""
@@ -1830,6 +1821,8 @@ class MediaController(_torrent_module.TorrentOperations):
         file = row.get("file")
         if not isinstance(file, str) or not file:
             return None
+        if _identity.native_alias_unverified(self.catalog.state["items"], file):
+            return None
         kind = metadata["media_type"]
         existing_key, retired_alias = self.catalog.native_path_owner(file)
         if existing_key:
@@ -1838,15 +1831,8 @@ class MediaController(_torrent_module.TorrentOperations):
                 _identity.normalize_migrated_native_title(
                     metadata, self.catalog.state["items"][existing_key]
                 )
-        metadata, native_file = _identity.resolve_native_path_metadata(
-            metadata,
-            self.catalog.state["items"],
-            file,
-            resolve=self.catalog.resolve_identity,
-            combined=lambda path: (
-                not retired_alias
-                and _parsing.multiple_filename_episodes(Path(path).name, EPISODE)
-            ),
+        metadata, native_file = self.catalog.resolve_path_metadata(
+            metadata, file, retired=retired_alias
         )
         key = metadata["content_key"]
         if not retired_alias:
@@ -1856,7 +1842,7 @@ class MediaController(_torrent_module.TorrentOperations):
         )
         item.update(metadata)
         if key != existing_key and not retired_alias:
-            asset = _identity.native_file_asset(native_file)
+            asset = _identity.native_file_asset(native_file, library_path=file)
             item["assets"].setdefault("legacy:" + _digest(native_file), asset)
         native = self._native_progress(row)
         restored = self._import_progress(row, kind, item, native, restore=restore)

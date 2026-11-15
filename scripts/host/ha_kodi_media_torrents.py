@@ -2138,3 +2138,128 @@ def verified_asset_relocation(
     except OSError:
         return False
     return _relocation_file_complete(asset, torrent, path)
+
+
+def prepare_path_identity(
+    state: JsonObject, context: JsonObject, *, snapshot: tuple[JsonObject, int] | None
+) -> None:
+    """Admit a relocation only through the existing verified-instance authority."""
+    context["snapshot"] = snapshot
+    if snapshot is None:
+        return
+    torrent, index = snapshot
+    asset_key = str(torrent["hashString"]).lower() + ":" + str(index)
+    copies = {
+        key: item["assets"][asset_key]
+        for key, item in state["items"].items()
+        if asset_key in item["assets"]
+    }
+    current = {
+        key: asset
+        for key, asset in copies.items()
+        if not (asset.get("superseded_by") or asset.get("superseded_asset_id"))
+        or verified_asset_relocation(asset, torrent, Path(context["source"]))
+    }
+    if len(current) > 1:
+        message = "combined_asset_owner_conflict"
+        raise MediaError(message)
+    if not current:
+        return
+    key, asset = next(iter(current.items()))
+    context["moves"][asset_key] = [key]
+    if verified_asset_relocation(asset, torrent, Path(context["source"])):
+        context["previous_paths"][key] = asset["source_path"]
+        context["owners"].add(key)
+
+
+def _path_move_instance(
+    state: JsonObject, asset: JsonObject, context: JsonObject
+) -> bool:
+    snapshot = context["snapshot"]
+    if snapshot is not None:
+        torrent, index = snapshot
+        if (str(torrent["hashString"]).lower(), index) != (
+            asset["torrent_hash"],
+            asset["file_index"],
+        ):
+            return False
+        if asset_instance(torrent) is not None:
+            return True
+        return not (
+            asset.get("torrent_instance") or asset.get("retired_instances")
+        ) and (asset.get("source_path") == context["source"])
+    record = state["torrents"].get(asset["torrent_hash"], {})
+    observed = asset_instance(
+        {
+            "id": record.get("native_id"),
+            "_daemon_epoch": record.get("daemon_epoch"),
+            "addedDate": record.get("added_at"),
+        }
+    )
+    return observed is not None and asset.get("torrent_instance") == observed
+
+
+def _path_move_plan(
+    state: JsonObject, key: str, context: JsonObject
+) -> list[tuple[str, str]]:
+    plan = []
+    for asset_key, owners in context["moves"].items():
+        if len(owners) != 1:
+            message = "combined_asset_owner_conflict"
+            raise MediaError(message)
+        owner = owners[0]
+        if owner == key:
+            continue
+        asset = state["items"][owner]["assets"][asset_key]
+        if not _path_move_instance(state, asset, context):
+            message = "combined_asset_instance_unverified"
+            raise MediaError(message)
+        _validate_path_target(state, key, owner, asset_key)
+        plan.append((asset_key, owner))
+    return plan
+
+
+def _retain_retired_instances(current: JsonObject, historical: JsonObject) -> None:
+    rows = list(historical.get("retired_instances", []))
+    previous = historical.get("torrent_instance")
+    if previous and previous != current.get("torrent_instance"):
+        rows.append({**previous, "source_path": historical["source_path"]})
+    if rows:
+        retained = current.setdefault("retired_instances", [])
+        retained.extend(row for row in rows if row not in retained)
+
+
+def transfer_path_identity(
+    state: JsonObject, metadata: JsonObject, context: JsonObject
+) -> None:
+    """Move only proven active assets and their exact torrent file-key mappings."""
+    key = metadata["content_key"]
+    plan = _path_move_plan(state, key, context)
+    target = state["items"].setdefault(key, {**metadata, "assets": {}, "progress": {}})
+    for asset_key, owner in plan:
+        source = state["items"][owner]["assets"][asset_key]
+        historical = target["assets"].pop(asset_key, None)
+        if historical is not None:
+            _retain_retired_instances(source, historical)
+        transfer_asset_identity(
+            {owner: state["items"][owner], key: target}, key, asset_key
+        )
+        moved = target["assets"][asset_key]
+        record = state["torrents"].get(moved["torrent_hash"], {})
+        mappings = record.get("file_keys", {})
+        index = str(moved["file_index"])
+        if mappings.get(index) == owner:
+            mappings[index] = key
+
+
+def _validate_path_target(
+    state: JsonObject, key: str, owner: str, asset_key: str
+) -> None:
+    copies = {
+        old_key: item["assets"][asset_key]
+        for old_key, item in state["items"].items()
+        if old_key != owner and asset_key in item["assets"]
+    }
+    if copies and (set(copies) != {key} or copies[key].get("superseded_by") != owner):
+        message = "combined_asset_duplicate_conflict"
+        raise MediaError(message)

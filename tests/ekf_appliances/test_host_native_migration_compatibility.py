@@ -299,11 +299,19 @@ class NativeMigrationCompatibilityTests(fixture.MovieTitleMigrationTests):
         ]
         controller, native_writes = self._controller({"episodes": rows})
         self.addCleanup(controller.close)
-        with patch.object(
-            self.media._identity,
-            "resolve_native_path_metadata",
-            self._predecessor_native_resolution,
-            create=True,
+        with (
+            patch.object(
+                self.media._identity,
+                "resolve_native_path_metadata",
+                self._predecessor_native_resolution,
+                create=True,
+            ),
+            patch.object(
+                self.catalog,
+                "resolve_path_metadata",
+                side_effect=self._predecessor_path_metadata,
+                create=True,
+            ),
         ):
             self.assertEqual(controller.import_library(restore=False)["episodes"], 2)
         self.assertEqual(self.catalog.find_path(combined_path), original_key)
@@ -463,6 +471,748 @@ class NativeMigrationCompatibilityTests(fixture.MovieTitleMigrationTests):
         self.assertNotEqual(self.catalog.find_path(self.download / name), key)
         self.assertEqual(self.catalog.state["items"][key]["progress"], progress)
         self.assertEqual(writes, [])
+
+    @staticmethod
+    def _migration_instance(torrent: dict[str, Any], native_id: int) -> None:
+        torrent.update(
+            id=native_id,
+            _daemon_epoch="00000000-0000-4000-8000-000000000001:123:456",
+            addedDate=10,
+        )
+
+    def _import_migration_rows(
+        self, rows: dict[str, Any], *, restore: bool = True
+    ) -> list[Any]:
+        controller, writes = self._controller(rows)
+        try:
+            result = controller.import_library(restore=restore)
+            self.assertEqual(result["episodes"], len(rows.get("episodes", [])))
+            self.assertEqual(result["movies"], len(rows.get("movies", [])))
+        finally:
+            controller.close()
+        return writes
+
+    def _save_exact_file_history(self, path: Path) -> str:
+        controller, writes = self._controller({})
+        try:
+            controller.import_file_history([self._movie_row(path, path.stem)])
+        finally:
+            controller.close()
+        self.assertEqual(writes, [])
+        key = self.catalog.find_path(path)
+        self.assertIsNotNone(key)
+        self._assert_migration_progress(key, 731, 2)
+        return key
+
+    def _assert_migration_progress(self, key: str, position: int, count: int) -> None:
+        progress = self.catalog.state["items"][key]["progress"]
+        self.assertEqual(
+            (progress.get("position", 0), progress.get("playcount", 0)),
+            (position, count),
+        )
+
+    @staticmethod
+    def _migration_episode(
+        path: Path, title: str, *, native_id: int = 2, position: int = 0, count: int = 0
+    ) -> dict[str, Any]:
+        return {
+            "episodeid": native_id,
+            "file": str(path),
+            "title": path.stem,
+            "showtitle": title,
+            "season": -1,
+            "episode": -1,
+            "uniqueid": {},
+            "playcount": count,
+            "lastplayed": "2026-01-01 12:00:00" if position or count else "",
+            "resume": {"position": position, "total": 2400},
+        }
+
+    @staticmethod
+    def _migration_show_rows(
+        row: dict[str, Any], provider: str, title: str
+    ) -> dict[str, Any]:
+        return {
+            "episodes": [{**row, "tvshowid": 7}],
+            "tvshows": [
+                {"tvshowid": 7, "title": title, "uniqueid": {"tvdb": provider}}
+            ],
+        }
+
+    def _alias_first_seed(self) -> tuple[dict[str, Any], Path, Path, str]:
+        name = "Show.S01E01-E02.mkv"
+        torrent = self.torrent("a" * 40, "Show", [name])
+        self._migration_instance(torrent, 7)
+        source = self.download / name
+        alias = self.root / "native-library" / name
+        alias.parent.mkdir()
+        alias.symlink_to(source)
+        key = self._save_exact_file_history(alias)
+        self._reload()
+        return torrent, source, alias, key
+
+    def test_alias_first_history_freezes_source_and_original_library_path(
+        self,
+    ) -> None:
+        torrent, source, alias, key = self._alias_first_seed()
+        legacy = [
+            asset
+            for asset in self.catalog.state["items"][key]["assets"].values()
+            if asset.get("legacy")
+        ]
+        self.assertEqual(len(legacy), 1)
+        self.assertEqual(legacy[0]["source_path"], str(source))
+        self.assertEqual(legacy[0]["library_path"], str(alias))
+        for now in (102, 103):
+            self.assertEqual(self.catalog.ingest([torrent], now=now)["errors"], [])
+            self.assertEqual(self.rows(torrent)[0]["content_key"], key)
+            self._assert_migration_progress(key, 731, 2)
+            selected = self.catalog.select_manual_file(source)
+            self.assertEqual(selected["content_key"], key)
+            self.assertEqual(
+                (selected["resume"]["position"], selected["resume"]["playcount"]),
+                (731, 2),
+            )
+            self._reload()
+
+    def test_alias_first_dangling_source_keeps_history_without_availability(
+        self,
+    ) -> None:
+        torrent, source, alias, key = self._alias_first_seed()
+        source.unlink()
+        self.assertTrue(alias.is_symlink())
+        self.assertFalse(alias.exists())
+        self.assertEqual(self.catalog.ingest([torrent], now=102)["errors"], [])
+        self.assertEqual(self.rows(torrent)[0]["content_key"], key)
+        self._assert_migration_progress(key, 731, 2)
+        self._assert_migration_manual_unavailable(source)
+        self._reload()
+        row = self._migration_episode(alias, "Show", position=731, count=2)
+        writes = self._import_migration_rows({"episodes": [row]})
+        self.assertEqual(writes, [])
+        self.assertEqual(self.catalog.find_path(alias), key)
+        self._assert_migration_progress(key, 731, 2)
+
+    def test_retargeted_first_native_alias_cannot_transfer_saved_history(
+        self,
+    ) -> None:
+        _original, source, alias, key = self._alias_first_seed()
+        replacement = self.torrent(
+            "b" * 40, "Replacement", ["replacement/Show.S01E01-E02.mkv"]
+        )
+        self._migration_instance(replacement, 8)
+        new_path = self.download / replacement["files"][0]["name"]
+        alias.unlink()
+        alias.symlink_to(new_path)
+        self.assertEqual(self.catalog.ingest([replacement], now=102)["errors"], [])
+        new_key = self.rows(replacement)[0]["content_key"]
+        self.assertNotEqual(new_key, key)
+        self._assert_migration_progress(key, 731, 2)
+        self.assertEqual(self.catalog.state["items"][new_key]["progress"], {})
+        legacy = next(iter(self.catalog.state["items"][key]["assets"].values()))
+        self.assertEqual(legacy["source_path"], str(source))
+        self.assertFalse(
+            self.media._identity.native_source_matches_path(legacy, new_path)
+        )
+        self._reload()
+        self._assert_migration_progress(key, 731, 2)
+        self.assertEqual(self.rows(replacement)[0]["content_key"], new_key)
+
+        native = self._migration_episode(alias, "Show", position=731, count=2)
+        controller, writes = self._controller({"episodes": [native]})
+        try:
+            counts = controller.import_library(restore=True)
+        finally:
+            controller.close()
+        self.assertEqual(counts["episodes"], 0)
+        self.assertEqual(writes, [])
+        self.assertEqual(self.catalog.find_path(new_path), new_key)
+        self.assertEqual(self.catalog.state["items"][new_key]["progress"], {})
+        self._assert_migration_progress(key, 731, 2)
+        self._reload()
+        self.assertEqual(self.catalog.find_path(new_path), new_key)
+        self.assertEqual(self.catalog.state["items"][new_key]["progress"], {})
+        self._assert_migration_progress(key, 731, 2)
+
+    def _seed_owned_mixed_native_assets(self) -> dict[str, Any]:
+        combined = self.torrent("a" * 40, "Show", ["Show.S01E01-E02.mkv"])
+        single = self.torrent("b" * 40, "Show", ["Show.S01E01.mkv"])
+        self._migration_instance(combined, 7)
+        self._migration_instance(single, 8)
+        nfo = (
+            "<episodedetails><title>Pilot</title><season>1</season><episode>1</episode>"
+            '<uniqueid type="tvdb">10</uniqueid></episodedetails>'
+        )
+        for torrent in (combined, single):
+            (self.download / torrent["files"][0]["name"]).with_suffix(
+                ".nfo"
+            ).write_text(nfo)
+
+        def legacy_metadata(path, _relative, torrent, _source) -> dict[str, Any]:
+            return {
+                "ambiguous": False,
+                **self.catalog._episode_metadata(
+                    path,
+                    torrent,
+                    "Show",
+                    self.media._read_nfo(path.with_suffix(".nfo")),
+                    number=(1, 1),
+                ),
+            }
+
+        with (
+            patch.object(self.catalog, "_metadata", side_effect=legacy_metadata),
+            patch.object(
+                self.catalog,
+                "resolve_path_metadata",
+                side_effect=self._predecessor_path_metadata,
+                create=True,
+            ),
+        ):
+            self.assertEqual(
+                self.catalog.ingest([single, combined], now=100)["errors"], []
+            )
+        mixed_key = self.rows(single)[0]["content_key"]
+        self.assertEqual(self.rows(combined)[0]["content_key"], mixed_key)
+        rows = [
+            self._provider_episode_row(
+                self.download / "Show.S01E01.mkv", numbered=True, position=900, count=3
+            ),
+            self._provider_episode_row(
+                self.download / "Show.S01E01-E02.mkv",
+                numbered=False,
+                position=731,
+                count=2,
+            ),
+        ]
+        with (
+            patch.object(
+                self.media._identity,
+                "resolve_native_path_metadata",
+                self._predecessor_native_resolution,
+                create=True,
+            ),
+            patch.object(
+                self.catalog,
+                "resolve_path_metadata",
+                side_effect=self._predecessor_path_metadata,
+                create=True,
+            ),
+        ):
+            writes = self._import_migration_rows({"episodes": rows}, restore=False)
+        self.assertEqual(writes, [])
+        self._assert_migration_progress(mixed_key, 900, 3)
+        asset_key = "a" * 40 + ":0"
+        asset = copy.deepcopy(
+            self.catalog.state["items"][mixed_key]["assets"][asset_key]
+        )
+        self.assertIn("owned_link", asset)
+        self.assertEqual(
+            asset["torrent_instance"],
+            self.media._torrent_module.asset_instance(combined),
+        )
+        record = self.catalog.state["torrents"][combined["hashString"]]
+        instance = {
+            field: record[field] for field in ("native_id", "daemon_epoch", "added_at")
+        }
+        self.assertEqual(
+            instance,
+            {"native_id": 7, "daemon_epoch": combined["_daemon_epoch"], "added_at": 10},
+        )
+        self.catalog.save()
+        self._reload()
+        return {
+            "record_instance": instance,
+            "combined": combined,
+            "single": single,
+            "mixed_key": mixed_key,
+            "asset_key": asset_key,
+            "asset": asset,
+            "rows": rows,
+        }
+
+    def _assert_native_split_asset(self, case: dict[str, Any]) -> str:
+        combined, single = case["combined"], case["single"]
+        key = self.catalog.find_path(self.download / "Show.S01E01-E02.mkv")
+        self.assertIsNotNone(key)
+        self.assertNotEqual(key, case["mixed_key"])
+        self.assertEqual(
+            self.catalog.state["torrents"][combined["hashString"]]["file_keys"],
+            {"0": key},
+        )
+        self.assertEqual(
+            self.catalog.state["torrents"][single["hashString"]]["file_keys"],
+            {"0": case["mixed_key"]},
+        )
+        record = self.catalog.state["torrents"][combined["hashString"]]
+        self.assertEqual(
+            {field: record[field] for field in case["record_instance"]},
+            case["record_instance"],
+        )
+        assets = self.catalog.state["items"][key]["assets"]
+        self.assertIn(case["asset_key"], assets)
+        current = assets[case["asset_key"]]
+        for field in (
+            "owned_link",
+            "torrent_instance",
+            "source_path",
+            "library_path",
+            "completed_at",
+        ):
+            self.assertEqual(current[field], case["asset"][field], field)
+        self.assertTrue(current["available"])
+        self.assertFalse(current.get("superseded_by"))
+        retired = self.catalog.state["items"][case["mixed_key"]]["assets"][
+            "retired:" + case["asset_key"]
+        ]
+        self.assertFalse(retired["available"])
+        self.assertEqual(retired["superseded_by"], key)
+        self._assert_provider_pair(combined, single, imported=True)
+        return key
+
+    def _assert_native_first_split(self, *, reverse: bool) -> None:
+        case = self._seed_owned_mixed_native_assets()
+        rows = list(reversed(case["rows"])) if reverse else case["rows"]
+        writes = self._import_migration_rows({"episodes": rows})
+        self.assertEqual(writes, [])
+        key = self._assert_native_split_asset(case)
+        alias = Path(case["asset"]["library_path"])
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(alias.resolve(), self.download / "Show.S01E01-E02.mkv")
+        alias_row = self._provider_episode_row(
+            alias, numbered=True, position=731, count=2
+        )
+        alias_row["episodeid"] = 2
+        alias_rows = [case["rows"][0], alias_row]
+        for now in (103, 104):
+            self._reload()
+            writes = self._import_migration_rows({"episodes": alias_rows})
+            self.assertEqual(
+                writes, [], "A current alias must never restore mixed 900/count3"
+            )
+            self.assertEqual(self.catalog.native_path_owner(alias), (key, False))
+            self._assert_migration_progress(key, 731, 2)
+            self._assert_native_split_asset(case)
+            self.assertEqual(
+                self.catalog.ingest([case["combined"], case["single"]], now=now)[
+                    "errors"
+                ],
+                [],
+            )
+            self.assertEqual(self.rows(case["combined"])[0]["content_key"], key)
+            self._assert_provider_pair(case["combined"], case["single"], imported=True)
+
+    def test_native_first_split_moves_owned_asset_before_single_import(self) -> None:
+        self._assert_native_first_split(reverse=True)
+
+    def test_native_first_split_moves_owned_asset_after_single_import(self) -> None:
+        self._assert_native_first_split(reverse=False)
+
+    def test_saved_full_length_file_key_does_not_remerge_episode_provider(
+        self,
+    ) -> None:
+        combined = self.torrent("a" * 40, "Show", ["Show.S01E01-E02.mkv"])
+        single = self.torrent("b" * 40, "Show", ["Show.S01E01.mkv"])
+        path = self.download / "Show.S01E01-E02.mkv"
+        row = self._migration_episode(path, "Show", position=731, count=2)
+        self.assertEqual(self._import_migration_rows({"episodes": [row]}), [])
+        key = self.catalog.find_path(path)
+        self.assertTrue(key.startswith("file:"))
+        self.assertEqual(len(key), len("file:") + 64)
+        enriched = self._provider_episode_row(
+            path, numbered=False, position=731, count=2
+        )
+        with (
+            patch.object(
+                self.media._identity,
+                "resolve_native_path_metadata",
+                self._predecessor_native_resolution,
+                create=True,
+            ),
+            patch.object(
+                self.catalog,
+                "resolve_path_metadata",
+                side_effect=self._predecessor_path_metadata,
+                create=True,
+            ),
+        ):
+            self.assertEqual(
+                self._import_migration_rows({"episodes": [enriched]}, restore=False),
+                [],
+            )
+        self.assertEqual(
+            self.media._identity.content_ids(self.catalog.state["items"][key]),
+            {"tvdb": "10"},
+        )
+        (self.download / "Show.S01E01.mkv").with_suffix(".nfo").write_text(
+            "<episodedetails><title>Pilot</title><season>1</season><episode>1</episode>"
+            '<uniqueid type="tvdb">10</uniqueid></episodedetails>'
+        )
+        self._reload()
+        for now in (103, 104):
+            self.assertEqual(
+                self.catalog.ingest([combined, single], now=now)["errors"], []
+            )
+            current = self.rows(combined)[0]
+            self.assertEqual(current["content_key"], key)
+            self.assertTrue(current["ambiguous"])
+            self.assertEqual(self.media._identity.content_ids(current), {})
+            self.assertNotEqual(self.rows(single)[0]["content_key"], key)
+            self._assert_migration_progress(key, 731, 2)
+            self._reload()
+        rows = [
+            self._provider_episode_row(
+                self.download / "Show.S01E01.mkv", numbered=True, position=900, count=3
+            ),
+            enriched,
+        ]
+        self.assertEqual(self._import_migration_rows({"episodes": rows}), [])
+        self._assert_provider_pair(combined, single, imported=True)
+
+    def test_identified_movie_file_key_cannot_lend_history_to_combined_series(
+        self,
+    ) -> None:
+        name = "Capture.S01E01-E02.mkv"
+        self.torrent("a" * 40, "Capture", [name])
+        path = self.download / name
+        key = self._save_exact_file_history(path)
+        movie = self._movie_row(path, path.stem)
+        movie["uniqueid"] = {"tmdb": "7"}
+        self.assertEqual(self._import_migration_rows({"movies": [movie]}), [])
+        self.assertEqual(self.catalog.find_path(path), key)
+        identified = self.catalog.state["items"][key]
+        self.assertEqual(identified["media_type"], "movies")
+        self.assertEqual(self.media._identity.content_ids(identified), {"tmdb": "7"})
+        self._reload()
+        row = self._migration_episode(path, "Different Show", native_id=3)
+        writes = self._import_migration_rows({"episodes": [row]})
+        current = self.catalog.find_path(path)
+        self.assertNotEqual(current, key)
+        self.assertEqual(self.catalog.state["items"][current]["media_type"], "series")
+        self._assert_migration_progress(current, 0, 0)
+        self._assert_migration_progress(key, 731, 2)
+        self.assertEqual(writes, [])
+
+    def test_providerless_native_show_replacement_does_not_borrow_history(
+        self,
+    ) -> None:
+        name = "Capture.S01E01-E02.mkv"
+        torrent = self.torrent("a" * 40, "Capture", [name])
+        self._migration_instance(torrent, 7)
+        path = self.download / name
+        original = self._migration_episode(path, "Show A", position=731, count=2)
+        self.assertEqual(self._import_migration_rows({"episodes": [original]}), [])
+        first_key = self.catalog.find_path(path)
+        self._reload()
+        replacement = self._migration_episode(path, "Show B", native_id=3)
+        self.assertEqual(self._import_migration_rows({"episodes": [replacement]}), [])
+        new_key = self.catalog.find_path(path)
+        self.assertNotEqual(new_key, first_key)
+        self._assert_migration_progress(first_key, 731, 2)
+        self._assert_migration_progress(new_key, 0, 0)
+        for now in (103, 104):
+            self._reload()
+            self.assertEqual(
+                self._import_migration_rows({"episodes": [replacement]}), []
+            )
+            self.assertEqual(self.catalog.find_path(path), new_key)
+            self.assertEqual(self.catalog.ingest([torrent], now=now)["errors"], [])
+            self.assertEqual(self.rows(torrent)[0]["content_key"], new_key)
+            self.assertEqual(self.rows(torrent)[0]["show_title"], "Show B")
+            self._assert_migration_progress(first_key, 731, 2)
+            self._assert_migration_progress(new_key, 0, 0)
+
+    def test_strong_show_identity_survives_localization_and_later_missing_ids(
+        self,
+    ) -> None:
+        name = "Capture.S01E01-E02.mkv"
+        torrent = self.torrent("a" * 40, "Capture", [name])
+        self._migration_instance(torrent, 7)
+        path = self.download / name
+        original = self._migration_episode(path, "Original Show", position=731, count=2)
+        self.assertEqual(
+            self._import_migration_rows(
+                self._migration_show_rows(original, "42", "Original Show")
+            ),
+            [],
+        )
+        key = self.catalog.find_path(path)
+        localized = self._migration_episode(
+            path, "Локализованное шоу", position=731, count=2
+        )
+        self._reload()
+        self.assertEqual(
+            self._import_migration_rows(
+                self._migration_show_rows(localized, "42", "Локализованное шоу")
+            ),
+            [],
+        )
+        self.assertEqual(self.catalog.find_path(path), key)
+        self._reload()
+        self.assertEqual(self._import_migration_rows({"episodes": [localized]}), [])
+        self.assertEqual(self.catalog.find_path(path), key)
+        self.assertEqual(
+            self.media._identity.show_ids(self.catalog.state["items"][key]),
+            {"tvdb": "42"},
+        )
+        for now in (103, 104):
+            self.assertEqual(self.catalog.ingest([torrent], now=now)["errors"], [])
+            item = self.rows(torrent)[0]
+            self.assertEqual(item["content_key"], key)
+            self.assertEqual(item["show_title"], "Локализованное шоу")
+            self.assertEqual(self.media._identity.show_ids(item), {"tvdb": "42"})
+            self._assert_migration_progress(key, 731, 2)
+            self._reload()
+
+    def test_combined_show_identity_returns_to_a_after_b_and_third_show(
+        self,
+    ) -> None:
+        name = "Capture.S01E01-E02.mkv"
+        torrent = self.torrent("a" * 40, "Capture", [name])
+        self._migration_instance(torrent, 7)
+        path = self.download / name
+        keys = {}
+        for step, (title, provider, position, count) in enumerate(
+            (
+                ("Show A", "101", 731, 2),
+                ("Show B", "202", 19, 0),
+                ("Show A", "101", 731, 2),
+                ("Show C", "303", 37, 1),
+                ("Show A", "101", 731, 2),
+            ),
+            start=1,
+        ):
+            row = self._migration_episode(
+                path, title, native_id=step + 10, position=position, count=count
+            )
+            writes = self._import_migration_rows(
+                self._migration_show_rows(row, provider, title)
+            )
+            self.assertEqual(writes, [])
+            key = self.catalog.find_path(path)
+            if title in keys:
+                self.assertEqual(key, keys[title])
+            else:
+                self.assertNotIn(key, keys.values())
+                keys[title] = key
+            self._assert_migration_progress(key, position, count)
+            self._reload()
+        self.assertEqual(len(keys), 3)
+        self._assert_migration_progress(keys["Show A"], 731, 2)
+        self._assert_migration_progress(keys["Show B"], 19, 0)
+        self._assert_migration_progress(keys["Show C"], 37, 1)
+        self.assertEqual(self.catalog.ingest([torrent], now=106)["errors"], [])
+        self.assertEqual(self.rows(torrent)[0]["content_key"], keys["Show A"])
+        self._assert_migration_progress(keys["Show A"], 731, 2)
+
+    def _saved_combined_relocation(self) -> tuple[dict[str, Any], Path, str]:
+        name = "Show.S01E01-E02.mkv"
+        torrent = self.torrent("a" * 40, "Show", [name])
+        self._migration_instance(torrent, 7)
+        path = self.download / name
+        key = self._save_exact_file_history(path)
+        self.assertEqual(self.catalog.ingest([torrent], now=102)["errors"], [])
+        self.assertEqual(self.rows(torrent)[0]["content_key"], key)
+        self._reload()
+        return torrent, path, key
+
+    def _assert_migration_manual_unavailable(self, path: Path) -> None:
+        try:
+            self.catalog.select_manual_file(path)
+        except self.media.MediaError as error:
+            self.assertEqual(str(error), "manual_file_unavailable")
+        else:
+            self.fail("Unverified or missing file became manually selectable")
+
+    def _move_combined_fixture(
+        self, torrent: dict[str, Any], old_path: Path
+    ) -> tuple[dict[str, Any], Path]:
+        folder = self.root / "relocated"
+        folder.mkdir()
+        new_path = folder / old_path.name
+        old_path.rename(new_path)
+        moved = copy.deepcopy(torrent)
+        moved["downloadDir"] = str(folder)
+        return moved, new_path
+
+    def test_verified_combined_relocation_retains_history_across_reload(self) -> None:
+        torrent, old_path, key = self._saved_combined_relocation()
+        moved, new_path = self._move_combined_fixture(torrent, old_path)
+        asset = self.catalog.state["items"][key]["assets"]["a" * 40 + ":0"]
+        self.assertTrue(
+            self.media._torrent_module.verified_asset_relocation(asset, moved, new_path)
+        )
+        for now in (103, 104):
+            self.assertEqual(self.catalog.ingest([moved], now=now)["errors"], [])
+            self.assertEqual(self.rows(moved)[0]["content_key"], key)
+            self._assert_migration_progress(key, 731, 2)
+            selection = self.catalog.select_manual_file(new_path)
+            self.assertEqual(selection["content_key"], key)
+            self.assertEqual(
+                (selection["resume"]["position"], selection["resume"]["playcount"]),
+                (731, 2),
+            )
+            self._reload()
+        row = self._migration_episode(new_path, "Show", position=731, count=2)
+        self.assertEqual(self._import_migration_rows({"episodes": [row]}), [])
+        self.assertEqual(self.catalog.find_path(new_path), key)
+        self._assert_migration_progress(key, 731, 2)
+
+    def _assert_unverified_move_has_no_history(self, *, incomplete: bool) -> None:
+        torrent, old_path, key = self._saved_combined_relocation()
+        moved, new_path = self._move_combined_fixture(torrent, old_path)
+        if incomplete:
+            moved["files"][0]["bytesCompleted"] = 0
+            moved["fileStats"][0]["bytesCompleted"] = 0
+        else:
+            moved["id"] = 8
+            moved["addedDate"] = 20
+        asset = self.catalog.state["items"][key]["assets"]["a" * 40 + ":0"]
+        self.assertFalse(
+            self.media._torrent_module.verified_asset_relocation(asset, moved, new_path)
+        )
+        self.assertEqual(self.catalog.ingest([moved], now=103)["errors"], [])
+        new_key = self.rows(moved)[0]["content_key"]
+        self.assertNotEqual(new_key, key)
+        self.assertEqual(self.catalog.state["items"][new_key]["progress"], {})
+        self._assert_migration_progress(key, 731, 2)
+        if incomplete:
+            self._assert_migration_manual_unavailable(new_path)
+        else:
+            self.assertEqual(self.catalog.select_manual_file(new_path)["resume"], {})
+        self._reload()
+        self.assertEqual(self.rows(moved)[0]["content_key"], new_key)
+        self._assert_migration_progress(key, 731, 2)
+
+    def test_incomplete_combined_move_does_not_borrow_old_history(self) -> None:
+        self._assert_unverified_move_has_no_history(incomplete=True)
+
+    def test_new_torrent_incarnation_move_does_not_borrow_old_history(self) -> None:
+        self._assert_unverified_move_has_no_history(incomplete=False)
+
+    def test_saved_unanchored_native_alias_refuses_retargeted_history(self) -> None:
+        old = self.torrent("a" * 40, "Show", ["old/Show.S01E01-E02.mkv"])
+        replacement = self.torrent("b" * 40, "Show", ["new/Show.S01E01-E02.mkv"])
+        old_path = self.download / old["files"][0]["name"]
+        new_path = self.download / replacement["files"][0]["name"]
+        alias = self.root / "native-library" / "Show.S01E01-E02.mkv"
+        alias.parent.mkdir()
+        alias.symlink_to(old_path)
+        row = self._migration_episode(alias, "Show", position=731, count=2)
+        with (
+            patch.object(
+                self.media._identity,
+                "resolve_native_path_metadata",
+                self._predecessor_native_resolution,
+                create=True,
+            ),
+            patch.object(
+                self.catalog,
+                "resolve_path_metadata",
+                side_effect=self._predecessor_path_metadata,
+                create=True,
+            ),
+        ):
+            self.assertEqual(
+                self._import_migration_rows({"episodes": [row]}, restore=False), []
+            )
+        self.assertEqual(len(self.catalog.state["items"]), 1)
+        key = next(iter(self.catalog.state["items"]))
+        expected_legacy = {
+            "source_path": str(alias),
+            "library_path": str(alias),
+            "torrent_hash": "",
+            "torrent_name": "Kodi",
+            "file_index": 0,
+            "completed_at": 0,
+            "available": False,
+            "legacy": True,
+        }
+        self.catalog.save()
+        self._reload()
+        self.assertEqual(
+            list(self.catalog.state["items"][key]["assets"].values()),
+            [expected_legacy],
+        )
+        self._assert_migration_progress(key, 731, 2)
+        alias.unlink()
+        alias.symlink_to(new_path)
+        self.assertTrue(old_path.is_file())
+        self.assertTrue(new_path.is_file())
+        self.assertEqual(alias.resolve(), new_path)
+        saved = copy.deepcopy(self.catalog.state["items"][key])
+        incoming = self._migration_episode(alias, "Show")
+        unrelated = self.torrent("c" * 40, "Other Show", ["Other.S01E03.mkv"])
+        other_path = self.download / unrelated["files"][0]["name"]
+        valid = self._migration_episode(
+            other_path, "Other Show", native_id=9, position=19
+        )
+        controller, writes = self._controller({"episodes": [incoming, valid]})
+        try:
+            result = controller.import_library(restore=True)
+        finally:
+            controller.close()
+        self.assertEqual(writes, [])
+        self.assertEqual(self.catalog.state["items"][key], saved)
+        self.assertEqual(result["episodes"], 1)
+        other_key = self.catalog.find_path(other_path)
+        self.assertIsNotNone(other_key)
+        self.assertNotEqual(other_key, key)
+        self._assert_migration_progress(other_key, 19, 0)
+        self._reload()
+        self._assert_migration_progress(key, 731, 2)
+        self._assert_migration_progress(other_key, 19, 0)
+
+    def test_instanceless_old_snapshot_cannot_move_current_known_asset(self) -> None:
+        original, old_path, old_key = self._saved_combined_relocation()
+        current = self.torrent("a" * 40, "Show B", ["new/Show.B.S01E01-E02.mkv"])
+        self._migration_instance(current, 8)
+        current["addedDate"] = 20
+        new_path = self.download / current["files"][0]["name"]
+        row = self._migration_episode(
+            new_path, "Show B", native_id=3, position=900, count=3
+        )
+        self.assertEqual(self._import_migration_rows({"episodes": [row]}), [])
+        current_key = self.catalog.find_path(new_path)
+        self.assertNotEqual(current_key, old_key)
+        self.assertEqual(self.catalog.ingest([current], now=103)["errors"], [])
+        asset_key = "a" * 40 + ":0"
+        instance = self.media._torrent_module.asset_instance(current)
+        self.assertIsNotNone(instance)
+        self.assertEqual(
+            self.catalog.state["items"][current_key]["assets"][asset_key][
+                "torrent_instance"
+            ],
+            instance,
+        )
+        self.assertIn(
+            "retired:" + asset_key, self.catalog.state["items"][old_key]["assets"]
+        )
+        self.assertEqual(
+            self.media._torrent_module.retired_snapshot_owner(
+                self.catalog.state["items"], asset_key, original, old_path
+            ),
+            current_key,
+        )
+        self._reload()
+        self._assert_migration_progress(old_key, 731, 2)
+        self._assert_migration_progress(current_key, 900, 3)
+        stale = copy.deepcopy(original)
+        stale.pop("_daemon_epoch")
+        self.assertIsNone(self.media._torrent_module.asset_instance(stale))
+        self.assertTrue(old_path.is_file())
+        result = self.catalog.ingest([stale], now=104)
+        self.assertEqual(result["errors"], ["MediaError"])
+        for _ in range(2):
+            active = self.catalog.state["items"][current_key]["assets"][asset_key]
+            self.assertEqual(active["source_path"], str(new_path))
+            self.assertEqual(active["torrent_instance"], instance)
+            self.assertTrue(active["available"])
+            self.assertNotIn(asset_key, self.catalog.state["items"][old_key]["assets"])
+            self.assertEqual(self.catalog.find_path(new_path), current_key)
+            self._assert_migration_progress(old_key, 731, 2)
+            self._assert_migration_progress(current_key, 900, 3)
+            self._reload()
 
 
 if __name__ == "__main__":
