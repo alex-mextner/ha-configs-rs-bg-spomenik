@@ -571,8 +571,10 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         _torrent_module.prepare_path_identity(self.state, context, snapshot=snapshot)
         if not labels & _identity.native_path_labels(items, path, source, context):
             return self.resolve_identity(metadata), source
-        metadata = _identity.recorded_series_metadata(metadata, items, context)
-        metadata = _identity.resolve_combined_path_metadata(metadata, items, context)
+        recovered = _identity.recorded_series_metadata(metadata, items, context)
+        if recovered is None:
+            return self.resolve_identity(metadata), source
+        metadata = _identity.resolve_combined_path_metadata(recovered, items, context)
         _torrent_module.transfer_path_identity(self.state, metadata, context)
         metadata = _identity.reconcile_combined_path(metadata, self.state, context)
         return metadata, source

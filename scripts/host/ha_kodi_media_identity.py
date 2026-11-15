@@ -1327,7 +1327,7 @@ def native_path_labels(
             label = asset.get("library_path")
             if (
                 label
-                and _current_path_witness(assets, asset)
+                and _recorded_label_witness(assets, asset)
                 and native_source_matches_path(asset, source)
                 and native_source_matches_path(asset, label)
             ):
@@ -1439,7 +1439,7 @@ def native_metadata(
 
 def recorded_series_metadata(
     metadata: JsonObject, items: JsonObject, context: JsonObject
-) -> JsonObject:
+) -> JsonObject | None:
     """Recover a series type from admitted filename-fallback continuity."""
     if metadata["media_type"] == "series":
         return metadata
@@ -1452,6 +1452,8 @@ def recorded_series_metadata(
         and _combined_path_continuity(item, context)
         and _isolated_native_path(item, context, item)
     ]
+    if not candidates and _untyped_path_fallback(items, context):
+        return None
     if len(candidates) != 1:
         message = "combined_native_identity_conflict"
         raise ValueError(message)
@@ -1478,4 +1480,46 @@ def _split_assets_isolated(
     return all(
         any(native_source_matches_path(row, value) for value in paths)
         for row in current["assets"].values()
+    )
+
+
+def _untyped_path_fallback(items: JsonObject, context: JsonObject) -> bool:
+    """Keep ordinary movies on one proven file-history identity."""
+    if len(context["owners"]) != 1:
+        return False
+    key = next(iter(context["owners"]))
+    item = items[key]
+    assets = item.get("assets", {})
+    previous = context["previous_paths"].get(key, context["source"])
+    paths = _same_instance_paths(item, previous) | {context["source"]}
+    return (
+        item.get("media_type") == "movies"
+        and key.startswith("file:")
+        and not content_ids(item)
+        and not show_ids(item)
+        and any(asset.get("legacy") for asset in assets.values())
+        and _combined_path_continuity(item, context)
+        and all(
+            any(native_source_matches_path(asset, path) for path in paths)
+            for asset in assets.values()
+        )
+    )
+
+
+def _recorded_label_witness(assets: JsonObject, asset: JsonObject) -> bool:
+    """Separate a recorded label's original asset from present path ownership."""
+    if not _current_path_witness(assets, asset):
+        return False
+    replacement = asset.get("superseded_asset_id")
+    if not replacement:
+        return True
+    current = assets[replacement]
+    witnesses = assets.values() if asset.get("legacy") else (asset,)
+    return all(
+        row.get("torrent_hash") == current.get("torrent_hash")
+        and row.get("file_index") == current.get("file_index")
+        and _retained_split_observation(current, row)
+        for row in witnesses
+        if not row.get("legacy")
+        and native_source_matches_path(row, asset["source_path"])
     )
