@@ -990,12 +990,7 @@ def _same_instance_paths(item: JsonObject, source: str) -> set[str]:
         instance = asset.get("torrent_instance")
         if not instance or asset.get("superseded_by"):
             continue
-        paths.update(
-            row["source_path"]
-            for row in asset.get("retired_instances", [])
-            if all(row.get(field) == value for field, value in instance.items())
-            and isinstance(row.get("source_path"), str)
-        )
+        paths.update(_retained_movie_paths(asset))
     return paths
 
 
@@ -1084,15 +1079,32 @@ def current_path_owners(
         key
         for key, item in items.items()
         if any(
-            (
-                not bound_only
-                or str(path) in (asset.get("source_path"), asset.get("library_path"))
+            _renewed_alias_matches_path(item["assets"], asset, path)
+            or (
+                (
+                    not bound_only
+                    or str(path)
+                    in (asset.get("source_path"), asset.get("library_path"))
+                )
+                and native_source_matches_path(asset, path)
+                and _current_path_witness(item["assets"], asset)
             )
-            and native_source_matches_path(asset, path)
-            and _current_path_witness(item["assets"], asset)
             for asset in item.get("assets", {}).values()
         )
     }
+
+
+def _renewed_alias_matches_path(
+    assets: JsonObject, asset: JsonObject, path: str | Path
+) -> bool:
+    """Admit a live alias only through its exact retained current-instance receipt."""
+    probe = Path(path)
+    if asset.get("library_path") != str(path) or not (
+        probe.exists() or probe.is_symlink()
+    ):
+        return False
+    current = _bound_label_current(assets, asset)
+    return current is not None and native_source_matches_path(current, probe)
 
 
 def _unanchored_native_alias(asset: JsonObject) -> bool:
@@ -1621,6 +1633,7 @@ def record_native_label(
         "file_index": current["file_index"],
         "torrent_instance": dict(current["torrent_instance"]),
     }
+    item.update(_combined_metadata(item, source))
 
 
 def _renewed_label_witness(
@@ -1675,6 +1688,7 @@ def retired_alias_owners(items: JsonObject, path: str | Path) -> set[str]:
         and not (
             "native_label_binding" in asset
             and _recorded_label_witness(item["assets"], asset)
+            and _current_path_witness(item["assets"], asset)
         )
     }
 
@@ -1707,6 +1721,27 @@ def publish_native_labels(
         item = state["items"].get(canonical_key(state["items"], key))
         if item is not None and item.get("media_type") == "series":
             record_native_label(state, item, observation, instance)
+    for item in state["items"].values():
+        _reconcile_bound_native_label(state, item, instance)
+
+
+def _reconcile_bound_native_label(
+    state: JsonObject,
+    item: JsonObject,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> None:
+    """Retain published label metadata only on its proven current mapped asset."""
+    if item.get("media_type") != "series":
+        return
+    assets = item.get("assets", {})
+    for asset in assets.values():
+        current = _bound_label_current(assets, asset)
+        if current is None:
+            continue
+        owner = _native_label_asset(state, item, current["source_path"], instance)
+        if owner is not None and owner[1] is current:
+            item.update(_combined_metadata(item, current["source_path"]))
+            return
 
 
 def _bound_label_current(assets: JsonObject, asset: JsonObject) -> JsonObject | None:
@@ -1756,12 +1791,15 @@ def _legacy_movie_source(assets: JsonObject, asset: JsonObject, source: str) -> 
 
 
 def native_label_batch(items: JsonObject) -> JsonObject:
-    """Retain exact-file evidence before the native snapshot prunes old IDs."""
+    """Freeze canonical and exact-file history before native rows change progress."""
     return {
         "history": [
-            (key, row["file"], _positive_number(row["progress"].get("lastplayed")))
+            (key, row.get("file"), _positive_number(row["progress"].get("lastplayed")))
             for key, item in items.items()
-            for row in item.get("native_observations", {}).values()
+            for row in (
+                {"progress": item.get("progress")},
+                *item.get("native_observations", {}).values(),
+            )
             if row.get("progress")
         ],
         "pending": [],
@@ -1774,21 +1812,18 @@ def _native_label_previous(
     observation: JsonObject,
     batch: JsonObject | None,
 ) -> JsonObject:
-    """Combine retained and current history without using native ID freshness."""
-    previous = observation["previous"]
+    """Use frozen batch history while preserving direct observation semantics."""
     if batch is None:
-        return previous
+        return observation["previous"]
     retained = [
         lastplayed
         for key, file, lastplayed in batch["history"]
-        if file == observation["file"]
+        if (file is None or file == observation["file"])
         and canonical_key(state["items"], key) == item["content_key"]
     ]
-    if not retained:
-        return previous
     return {
-        "had_history": True,
-        "lastplayed": max(previous["lastplayed"], *retained),
+        "had_history": bool(retained),
+        "lastplayed": max(retained, default=0),
     }
 
 
