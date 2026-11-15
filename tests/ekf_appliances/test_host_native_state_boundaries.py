@@ -4,6 +4,7 @@
 # ruff: noqa: INP001, PT009, PT027
 from __future__ import annotations
 
+import copy
 import importlib.util
 import io
 import json
@@ -89,6 +90,43 @@ class FirstClockRpc(PlaybackRpc):
             return {"filedetails": self.rows[1]}
         if method == "VideoLibrary.GetMovies" and not self.indexed:
             return {"movies": []}
+        return super().__call__(method, params)
+
+
+class EditWatermarkRpc(FirstClockRpc):
+    """Keep final file details separate from a later indexed native edit."""
+
+    def __init__(self, rows: list[dict[str, Any]], *, indexed: bool) -> None:
+        super().__init__(rows, indexed=indexed)
+        rows[0]["movieid"] = 1
+        if indexed:
+            rows[1]["movieid"] = 2
+        self.final_details = copy.deepcopy(rows[1])
+
+    def _file_details(self, params: dict[str, Any]) -> dict[str, Any]:
+        if params["file"] != self.current:
+            message = "wrong_final_file"
+            raise AssertionError(message)
+        self.final_reads += 1
+        return {"filedetails": copy.deepcopy(self.final_details)}
+
+    def _set_movie_details(self, params: dict[str, Any]) -> str:
+        self.writes.append(("VideoLibrary.SetMovieDetails", copy.deepcopy(params)))
+        row = next(row for row in self.rows if row.get("movieid") == params["movieid"])
+        for field in ("playcount", "lastplayed", "resume"):
+            if field in params:
+                row[field] = copy.deepcopy(params[field])
+        return "OK"
+
+    def __call__(self, method: str, params: dict[str, Any]) -> Any:
+        if method == "VideoLibrary.GetMovies":
+            return {
+                "movies": copy.deepcopy([row for row in self.rows if "movieid" in row])
+            }
+        if method == "Files.GetFileDetails":
+            return self._file_details(params)
+        if method == "VideoLibrary.SetMovieDetails":
+            return self._set_movie_details(params)
         return super().__call__(method, params)
 
 
@@ -547,6 +585,102 @@ class NativeStateBoundaryTests(unittest.TestCase):
 
     def test_final_timestamp_cannot_replace_newer_catalogue_progress(self) -> None:
         self._fresh_final_timestamp(indexed=False, newer_catalogue=True)
+
+    def _edit_watermark_catalogue(self, *, indexed: bool) -> tuple[Any, Any, str]:
+        files = [self.root / name for name in ("Encode.A.mkv", "Encode.B.mkv")]
+        rows = []
+        for index, file in enumerate(files):
+            file.write_bytes(b"complete synthetic video")
+            file.with_suffix(".nfo").write_text(
+                "<movie><title>Shared Movie</title><year>2020</year>"
+                '<uniqueid type="tmdb" default="true">42</uniqueid></movie>'
+            )
+            rows.append(
+                {
+                    "file": str(file),
+                    "title": "Shared Movie",
+                    "year": 2020,
+                    "uniqueid": {"tmdb": "42"},
+                    "playcount": 2,
+                    "lastplayed": "2020-01-02 10:00:00",
+                    "resume": {"position": 731 if index == 0 else 0, "total": 2400},
+                }
+            )
+        rpc = EditWatermarkRpc(rows, indexed=indexed)
+        catalog = self.media.MediaCatalog(
+            self.root / "state",
+            self.root / "library",
+            self.root / "archive",
+            minimum_size=1,
+        )
+        controller = self.media.MediaController(
+            catalog, self.media.MediaServices(rpc, None, list, lambda: True, Mock())
+        )
+        if not indexed:
+            catalog.add_local(files, "movies")
+            controller.import_file_history([rows[1]])
+        controller.import_library(restore=False)
+        key = catalog.find_path(files[1])
+        self.assertEqual(key, catalog.find_path(files[0]))
+        self.assertEqual(catalog.state["items"][key]["progress"]["position"], 731)
+        return controller, rpc, key
+
+    def _final_timestamp_after_explicit_edit(self, *, indexed: bool) -> None:
+        controller, rpc, key = self._edit_watermark_catalogue(indexed=indexed)
+        catalog = controller.catalog
+        item = catalog.state["items"][key]
+        controller.capture()
+        self.assertFalse(controller.active["clock_confirmed"])
+        self.assertEqual(controller.active["playcount"], 2)
+        self.assertEqual(rpc.final_reads, 0)
+        edit_time = self.media._played_at("2020-01-03 10:00:02")
+        rpc.rows[0]["playcount"] = 0
+        with patch.object(self.media.time, "time", return_value=edit_time):
+            controller.import_library(restore=False)
+        self.assertEqual(item["native_edit_at"], edit_time)
+        self.assertEqual(item["progress"]["position"], 731)
+        self.assertEqual(item["progress"]["playcount"], 0)
+        self.assertLess(item["progress"]["lastplayed"], edit_time)
+        rpc.final_details["lastplayed"] = "2020-01-03 10:00:00"
+        self.assertGreater(
+            self.media._played_at(rpc.final_details["lastplayed"]),
+            item["progress"]["lastplayed"],
+        )
+        before = copy.deepcopy(item)
+        durable_before = catalog.path.read_bytes()
+        rpc.playing = False
+        controller.capture()
+        self.assertEqual(rpc.final_reads, 1)
+        self.assertIsNone(controller.active)
+        self.assertEqual(item, before)
+        self.assertEqual(catalog.path.read_bytes(), durable_before)
+        catalog = self.media.MediaCatalog(
+            self.root / "state",
+            self.root / "library",
+            self.root / "archive",
+            minimum_size=1,
+        )
+        self.assertEqual(catalog.state["items"][key], before)
+        rpc.index_rows()
+        restored = self.media.MediaController(
+            catalog, self.media.MediaServices(rpc, None, list, lambda: True, Mock())
+        )
+        restored.import_library(restore=True)
+        self.assertEqual(catalog.state["items"][key]["progress"], before["progress"])
+        self.assertEqual(catalog.state["items"][key]["native_edit_at"], edit_time)
+        self.assertTrue(rpc.writes)
+        self.assertTrue(
+            all(
+                values["resume"]["position"] == 731 and values["playcount"] == 0
+                for _method, values in rpc.writes
+            )
+        )
+
+    def test_indexed_final_timestamp_cannot_undo_newer_explicit_edit(self) -> None:
+        self._final_timestamp_after_explicit_edit(indexed=True)
+
+    def test_unindexed_final_timestamp_cannot_undo_newer_explicit_edit(self) -> None:
+        self._final_timestamp_after_explicit_edit(indexed=False)
 
 
 if __name__ == "__main__":

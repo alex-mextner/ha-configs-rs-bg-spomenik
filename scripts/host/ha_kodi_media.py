@@ -1838,7 +1838,16 @@ class MediaController(_torrent_module.TorrentOperations):
                 _identity.normalize_migrated_native_title(
                     metadata, self.catalog.state["items"][existing_key]
                 )
-        metadata = self.catalog.resolve_identity(metadata)
+        metadata, native_file = _identity.resolve_native_path_metadata(
+            metadata,
+            self.catalog.state["items"],
+            file,
+            resolve=self.catalog.resolve_identity,
+            combined=lambda path: (
+                not retired_alias
+                and _parsing.multiple_filename_episodes(Path(path).name, EPISODE)
+            ),
+        )
         key = metadata["content_key"]
         if not retired_alias:
             _identity.reconcile_native_path(self.catalog.state["items"], file, key)
@@ -1847,17 +1856,8 @@ class MediaController(_torrent_module.TorrentOperations):
         )
         item.update(metadata)
         if key != existing_key and not retired_alias:
-            asset = {
-                "source_path": file,
-                "library_path": file,
-                "torrent_hash": "",
-                "torrent_name": "Kodi",
-                "file_index": 0,
-                "completed_at": 0,
-                "available": False,
-                "legacy": True,
-            }
-            item["assets"].setdefault("legacy:" + _digest(file), asset)
+            asset = _identity.native_file_asset(native_file)
+            item["assets"].setdefault("legacy:" + _digest(native_file), asset)
         native = self._native_progress(row)
         restored = self._import_progress(row, kind, item, native, restore=restore)
         counts["restored"] += restored
@@ -1996,7 +1996,10 @@ class MediaController(_torrent_module.TorrentOperations):
                 native,
                 observations,
                 has_position="position" in (details.get("resume") or {}),
-                current_lastplayed=item.get("progress", {}).get("lastplayed", 0),
+                current_lastplayed=max(
+                    item.get("progress", {}).get("lastplayed", 0),
+                    item.get("native_edit_at", 0),
+                ),
             )
             if progress is None:
                 return
