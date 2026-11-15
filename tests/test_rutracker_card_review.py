@@ -124,14 +124,20 @@ const original="magnet:?xt=urn:btih:"+"a".repeat(40);
 const newer="magnet:?xt=urn:btih:"+"b".repeat(40);
 const fields={torrent:original,labels:"",downloadPath:"/downloads"},shared={};
 const waiting=deferred(),started=deferred(),writes=[];
+add._hass={states:{}};
 add._field=name=>fields[name];add._setField=(name,value)=>{fields[name]=value;};
 add._setStatus=()=>{};
-add._setHelper=async(entity,value)=>{shared[entity]=value;writes.push({entity,value});};
+add._setHelper=async(entity,value)=>{
+ shared[entity]=value;add._hass.states[entity]={state:value};
+ writes.push({entity,value});return true;
+};
 add._sendTorrent=async value=>{assert.equal(value,original);started.resolve();await waiting.promise;};
 const button={disabled:false},running=add._addTorrent(button);await started.promise;
 shared[add.config.torrent_entity]=newer;
+add._hass.states[add.config.torrent_entity]={state:newer};
 waiting.resolve();await running;
 assert.equal(shared[add.config.torrent_entity],newer);
+assert.equal(add._hass.states[add.config.torrent_entity].state,newer);
 assert.equal(fields.torrent,"");assert.equal(button.disabled,false);
 assert.equal(writes.filter(row=>row.entity===add.config.torrent_entity&&row.value==="").length,0);
 """)
@@ -147,7 +153,7 @@ class NativePlaybackBindingTests(unittest.IsolatedAsyncioTestCase):
             return_value=[
                 types.SimpleNamespace(
                     formatted={"id": 7, "name": "Same hash"},
-                    hash_string="a" * 40,
+                    hashString="a" * 40,
                     error_string="",
                 )
             ]

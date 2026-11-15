@@ -142,6 +142,21 @@ class PowerPair:
             raise HomeAssistantError(f"{self.name}: power synchronization is not ready")
         await asyncio.shield(self._request(target))
 
+    def read_power_readiness(
+        self, expected_revision: str | None = None
+    ) -> dict[str, str | bool]:
+        """Read live display readiness without observing or requesting power."""
+        revision = self.intent_revision
+        ready = (
+            self._started
+            and (expected_revision is None or expected_revision == revision)
+            and self.endpoints["display"].read() is True
+            and self.last_intent is True
+            and self.target is None
+            and self.last_error is None
+        )
+        return {"revision": revision, "ready": ready}
+
     async def wake_if_current(self, expected_revision: str) -> str:
         """Accept queued ON only if no newer power intent has been received."""
         if not self._started:

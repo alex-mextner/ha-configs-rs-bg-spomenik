@@ -7,6 +7,7 @@
 import ast
 import copy
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,11 @@ def load_package(path: Path) -> dict[str, Any]:
 
 
 class ScriptStoppedError(RuntimeError):
-    """Represent an explicit HA script stop in the offline interpreter."""
+    """Represent a stop; the runner consumes only non-error stops."""
+
+    def __init__(self, message: str, *, is_error: bool = True) -> None:
+        super().__init__(message)
+        self.is_error = is_error
 
 
 class ScriptHarness:
@@ -58,6 +63,7 @@ class ScriptHarness:
         self.states = {
             "media_player.projector": "off",
             "binary_sensor.projector_hdmi_connected": "off",
+            "script.remote_mode_select_pair": "off",
         }
         self.attributes = {
             "power_intent_revision": REVISION_EPOCH + ":7",
@@ -133,6 +139,9 @@ class ScriptHarness:
         self.running.add(script)
         try:
             self.sequence(self.scripts[script]["sequence"], context)
+        except ScriptStoppedError as stop:
+            if stop.is_error:
+                raise
         finally:
             self.running.remove(script)
             pending = self.queued.get(script, [])
@@ -161,7 +170,7 @@ class ScriptHarness:
             self.sequence(step["then"], context)
 
     def stop_step(self, step, context) -> None:
-        raise ScriptStoppedError(step["stop"])
+        raise ScriptStoppedError(step["stop"], is_error=step.get("error", False))
 
     def wait_step(self, step, context) -> None:
         if self.wait_hook:
@@ -272,6 +281,31 @@ class ScriptHarness:
 class ProjectorScriptTests(unittest.TestCase):
     """Verify exact-file selection and cancellation before physical services."""
 
+    def test_stop_error_flag_distinguishes_failure_from_normal_completion(self) -> None:
+        for error in (None, False, True):
+            with self.subTest(error=error):
+                harness = ScriptHarness()
+                step = {"stop": "Finished"}
+                if error is not None:
+                    step["error"] = error
+                harness.scripts["stop_contract"] = {
+                    "sequence": [
+                        {"if": True, "then": [step]},
+                        {
+                            "action": "script.remote_mode_select_pair",
+                            "data": {"pair": "projector"},
+                        },
+                    ]
+                }
+                failed = False
+                try:
+                    harness.run("stop_contract")
+                except ScriptStoppedError:
+                    failed = True
+                self.assertEqual(failed, error is True)
+                self.assertEqual(harness.calls, [])
+                self.assertEqual(harness.running, set())
+
     def test_generic_series_resumes_without_a_torrent_scope(self) -> None:
         harness = ScriptHarness()
         harness.run("kodi_series_on_projector")
@@ -323,8 +357,8 @@ class ProjectorScriptTests(unittest.TestCase):
             [name for name, _data in harness.calls],
             [
                 "rest_command.host_kodi_media_select",
-                "script.remote_mode_select_pair",
                 "ekf_appliances.wake_if_current",
+                "script.remote_mode_select_pair",
                 "rest_command.host_kodi_media_play",
             ],
         )
@@ -359,7 +393,9 @@ class ProjectorScriptTests(unittest.TestCase):
                 harness = ScriptHarness()
                 harness.select_response = response
                 with self.assertRaises(ScriptStoppedError):
-                    harness.run("transmission_play_torrent", {"id": 11})
+                    harness.run(
+                        "transmission_play_torrent", {"id": 11, "torrent_hash": HASH}
+                    )
                 self.assertEqual(
                     harness.calls_for("script.remote_mode_select_pair"), []
                 )
@@ -439,14 +475,19 @@ class ProjectorScriptTests(unittest.TestCase):
     def test_off_after_precheck_is_refused_by_atomic_wake(self) -> None:
         harness = ScriptHarness()
 
-        def off_during_routing(state: ScriptHarness) -> None:
-            state.attributes.update(
+        require_service = harness.require_service
+
+        def off_before_wake(action: str) -> None:
+            require_service(action)
+            if action != "ekf_appliances.wake_if_current":
+                return
+            harness.attributes.update(
                 power_intent_revision=REVISION_EPOCH + ":8",
                 last_power_intent=False,
             )
-            state.states["media_player.projector"] = "off"
+            harness.states["media_player.projector"] = "off"
 
-        harness.route_hook = off_during_routing
+        harness.require_service = off_before_wake
         with self.assertRaises(ScriptStoppedError):
             harness.run("kodi_series_on_projector")
         self.assertEqual(
@@ -491,7 +532,7 @@ class ProjectorScriptTests(unittest.TestCase):
 
         harness.select_hook = duplicate_then_off
         with self.assertRaises(ScriptStoppedError):
-            harness.run("transmission_play_torrent", {"id": 11})
+            harness.run("transmission_play_torrent", {"id": 11, "torrent_hash": HASH})
         self.assertEqual(harness.physical_wakes, 0)
         self.assertEqual(harness.calls_for("ekf_appliances.wake_if_current"), [])
         self.assertEqual(harness.calls_for("rest_command.host_kodi_media_play"), [])
@@ -506,16 +547,56 @@ class ProjectorScriptTests(unittest.TestCase):
             with self.subTest(service=service):
                 harness = ScriptHarness()
                 harness.available_services.remove(service)
+                if service == ("script", "remote_mode_select_pair"):
+                    harness.states.pop("script.remote_mode_select_pair")
                 with self.assertRaises(ScriptStoppedError):
                     harness.run("kodi_movie_on_projector")
                 self.assertEqual(harness.physical_wakes, 0)
-                expected_route = (
-                    [{"pair": "projector"}]
-                    if service == ("ekf_appliances", "wake_if_current")
-                    else []
+                self.assertEqual(
+                    harness.calls_for("script.remote_mode_select_pair"), []
                 )
                 self.assertEqual(
-                    harness.calls_for("script.remote_mode_select_pair"), expected_route
+                    harness.calls_for("rest_command.host_kodi_media_play"), []
+                )
+
+    def test_unsupported_wake_response_never_changes_routing(self) -> None:
+        """Model HA refusing return_response before dispatching an older service."""
+        harness = ScriptHarness()
+
+        def unsupported_response(
+            step: dict[str, Any],
+            _data: dict[str, Any],
+            _context: dict[str, Any],
+        ) -> None:
+            self.assertEqual(step["response_variable"], "wake_response")
+            message = "Service does not support response data"
+            raise ScriptStoppedError(message)
+
+        harness.guarded_wake_step = unsupported_response
+        with self.assertRaisesRegex(ScriptStoppedError, "does not support response"):
+            harness.run("kodi_movie_on_projector")
+        self.assertEqual(harness.physical_wakes, 0)
+        self.assertEqual(harness.calls_for("script.remote_mode_select_pair"), [])
+        self.assertEqual(harness.calls_for("rest_command.host_kodi_media_play"), [])
+        self.assertEqual(
+            [action for action, _ in harness.calls],
+            ["rest_command.host_kodi_media_select"],
+        )
+
+    def test_unavailable_route_entity_refuses_power(self) -> None:
+        """A missing or unavailable dependency cannot precede physical wake."""
+        for state in (None, "unknown", "unavailable"):
+            with self.subTest(state=state):
+                harness = ScriptHarness()
+                if state is None:
+                    harness.states.pop("script.remote_mode_select_pair")
+                else:
+                    harness.states["script.remote_mode_select_pair"] = state
+                with self.assertRaises(ScriptStoppedError):
+                    harness.run("kodi_movie_on_projector")
+                self.assertEqual(harness.physical_wakes, 0)
+                self.assertEqual(
+                    harness.calls_for("script.remote_mode_select_pair"), []
                 )
                 self.assertEqual(
                     harness.calls_for("rest_command.host_kodi_media_play"), []
@@ -579,6 +660,29 @@ class ProjectorScriptTests(unittest.TestCase):
                 harness.play_response["content"]["selection"]["content_key"] = canonical
                 with self.assertRaises(ScriptStoppedError):
                     harness.run("kodi_movie_on_projector")
+
+    def test_reused_numeric_id_without_captured_hash_never_selects_replacement(
+        self,
+    ) -> None:
+        """Reject a stale legacy card before lookup, routing, wake or playback."""
+        with tempfile.TemporaryDirectory(prefix="ha-playback-id-") as directory:
+            original = Path(directory) / "MovieA.mkv"
+            self.assertFalse(original.exists())
+            harness = ScriptHarness()
+            replacement = {
+                "content_key": "movie:replacement:2026",
+                "torrent_hash": "b" * 40,
+                "asset_id": "b" * 40 + ":0",
+            }
+            harness.select_response["content"]["selection"] = replacement
+            harness.play_response["content"]["selection"] = replacement
+            with self.assertRaisesRegex(ScriptStoppedError, "Обновите карточку"):
+                harness.run(
+                    "transmission_play_torrent",
+                    {"id": 7, "name": original.name, "download_dir": directory},
+                )
+            self.assertEqual(harness.calls, [])
+            self.assertEqual(harness.physical_wakes, 0)
 
 
 if __name__ == "__main__":

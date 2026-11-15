@@ -69,7 +69,7 @@ async def async_get_torrents(call: ServiceCall) -> ServiceResponse:
         "torrents": [
             {
                 **format_torrent(torrent),
-                "hash_string": torrent_hash(torrent.hash_string),
+                "hash_string": torrent_hash(torrent.hashString),
                 "error_string": torrent.error_string,
             }
             for torrent in torrents

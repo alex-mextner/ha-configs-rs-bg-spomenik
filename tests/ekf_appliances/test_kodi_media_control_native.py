@@ -233,6 +233,94 @@ class NativeMediaControlTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(self.hass.writes, [])
 
+    async def test_exposure_checks_active_entry_and_current_native_filter(self) -> None:
+        schema = importlib.import_module(
+            "homeassistant.helpers.entityfilter"
+        ).FILTER_SCHEMA
+        entry = self.hass.entries["smart"]
+        control = self.hass.data["kodi_media_control"]
+        alias = control.binding("smart")["exports"][0]["entity_id"]
+        cases = (
+            (
+                "config_entry",
+                {"include_domains": ["button"]},
+                {"include_domains": ["button"]},
+                False,
+                True,
+            ),
+            (
+                "config_entry",
+                {"include_domains": ["light"]},
+                {"include_domains": ["button"]},
+                False,
+                False,
+            ),
+            (
+                "config_entry",
+                {"include_domains": ["button"]},
+                {"include_domains": ["light"]},
+                False,
+                False,
+            ),
+            (
+                "config_entry",
+                {"include_domains": ["button"]},
+                {"include_domains": ["button"]},
+                True,
+                False,
+            ),
+            (
+                "config_entry",
+                {"include_domains": ["button"], "exclude_entities": [alias]},
+                {"include_domains": ["button"]},
+                False,
+                False,
+            ),
+            ("config_entry", {}, {"include_domains": ["button"]}, False, False),
+            (
+                "yaml",
+                {"include_domains": ["button"]},
+                {"include_domains": ["button"]},
+                False,
+                True,
+            ),
+            (
+                "yaml",
+                {"include_domains": ["light"]},
+                {"include_domains": ["button"]},
+                False,
+                False,
+            ),
+        )
+        for source, current, loaded, previous_entry, expected in cases:
+            with self.subTest(
+                source=source,
+                current=current,
+                loaded=loaded,
+                previous_entry=previous_entry,
+            ):
+                entry.options.update(
+                    filter_source=source, filter=copy.deepcopy(current)
+                )
+                active_filter = schema(loaded)
+                native = SimpleNamespace(
+                    entry=copy.copy(entry) if previous_entry else entry,
+                    should_expose=active_filter,
+                )
+                self.hass.data["yandex_smart_home"] = SimpleNamespace(
+                    get_entry_data=lambda _entry, native=native: native,
+                    get_entity_filter_from_yaml=lambda current=current: schema(current),
+                )
+                self.assertEqual(
+                    self.module.native_alias_exposed(self.hass, entry, alias), expected
+                )
+                self.assertEqual(
+                    control.context("smart", "station")["aliases_exposed"], expected
+                )
+        del self.hass.data["yandex_smart_home"]
+        self.assertFalse(self.module.native_alias_exposed(self.hass, entry, alias))
+        self.assertEqual(self.hass.services.device_calls, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

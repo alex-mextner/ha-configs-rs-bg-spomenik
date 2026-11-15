@@ -121,7 +121,10 @@ media_type_probe = _torrent_module.media_type_probe
 
 
 def _title(value: Any) -> str:
-    text = re.sub(r"[._]+", " ", str(value))
+    name = str(value)
+    if Path(name).suffix.lower() in VIDEO_SUFFIXES:
+        name = Path(name).stem
+    text = re.sub(r"[._]+", " ", name)
     match = CUT.search(text)
     if match and match.start() > 1:
         text = text[: match.start()]
@@ -259,6 +262,8 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
 
     video_suffixes = VIDEO_SUFFIXES
 
+    new_local_paths = _torrent_module.new_local_paths
+
     def __init__(
         self,
         state_dir: str | Path,
@@ -361,7 +366,10 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         record.pop("initial_start", None)
         record.pop("selection_status", None)
 
-    def _archive(self, torrent: JsonObject, digest: str) -> str:
+    def _archive(
+        self, torrent: JsonObject, digest: str, *, deadline: float | None = None
+    ) -> str:
+        _torrent_module.ingestion_checkpoint(deadline)
         target = self.directory / "torrents" / (digest + ".torrent")
         if _valid_metainfo_file(target, digest):
             return str(target)
@@ -369,6 +377,7 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         candidates = [Path(provided)] if isinstance(provided, str) and provided else []
         candidates.append(self.torrent_directory / (digest + ".torrent"))
         for candidate in candidates:
+            _torrent_module.ingestion_checkpoint(deadline)
             if not _within(
                 candidate, self.torrent_directory
             ) or not _valid_metainfo_file(candidate, digest):
@@ -385,14 +394,14 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
     ) -> JsonObject:
         number = _episode(relative, str(torrent["name"]))
         title = _title(str(torrent["name"]))
+        combined = _parsing.multiple_filename_episodes(Path(relative).name, EPISODE)
         local = _read_nfo(path.with_suffix(".nfo"))
-        if local is not None and local.tag == "episodedetails":
+        if not combined and local is not None and local.tag == "episodedetails":
             season, episode = _text(local, "season"), _text(local, "episode")
             if re.fullmatch(r"[0-9]{1,2}", season) and re.fullmatch(
                 r"[0-9]{1,3}", episode
             ):
                 number = int(season), int(episode)
-        combined = _parsing.multiple_filename_episodes(Path(relative).name, EPISODE)
         kind = "series" if number or combined else "movies"
         if source.get("media_type") in {"series", "movies"}:
             kind = source["media_type"]
@@ -401,7 +410,11 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
                 "ambiguous": False,
                 **self._episode_metadata(path, torrent, title, local, number=number),
             }
-            return self._retain_native_numbering(metadata, path, torrent)
+            return (
+                metadata
+                if combined
+                else self._retain_native_numbering(metadata, path, torrent)
+            )
         return {
             "ambiguous": False,
             **self._movie_metadata(torrent, title, local, path, relative),
@@ -648,26 +661,24 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         with playback_lock(self.lock, deadline):
             linked, errors = 0, []
             changed = set(self.state.get("pending_scan", []))
-            restored = self._refresh_availability()
-            changed.update(restored)
-            metadata_changed, completed = bool(restored), False
+            updates, completed = set(), False
             try:
+                self._refresh_availability(updates, _asset_available, deadline=deadline)
                 if source_updates:
                     self.state["sources"].update(source_updates)
                 for torrent in torrents:
-                    if deadline is not None:
-                        playback_remaining(deadline)
-                    count, roots, failures = self._ingest_torrent(torrent, now)
+                    _torrent_module.ingestion_checkpoint(deadline)
+                    count, _, failures = self._ingest_torrent(
+                        torrent, now, updates, deadline=deadline
+                    )
                     linked += count
-                    changed.update(roots)
-                    metadata_changed = metadata_changed or bool(roots)
                     errors.extend(failures)
-                if deadline is not None:
-                    playback_remaining(deadline)
+                _torrent_module.ingestion_checkpoint(deadline)
                 completed = True
             finally:
+                changed.update(updates)
                 self.state["pending_scan"] = sorted(changed)
-                if metadata_changed:
+                if updates:
                     self.state["scan_revision"] = self.state.get("scan_revision", 0) + 1
                 if completed or deadline is not None:
                     self.save()
@@ -678,30 +689,22 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
                 "errors": errors[:20],
             }
 
-    def _refresh_availability(self) -> set[str]:
-        restored = set()
-        for item in self.state["items"].values():
-            for asset in item["assets"].values():
-                before = bool(asset.get("available"))
-                asset["available"] = _asset_available(
-                    {**asset, "available": bool(asset.get("completed_at"))}
-                )
-                if asset["available"] and not before and not item.get("ambiguous"):
-                    restored.add(
-                        "Series" if item["media_type"] == "series" else "Movies"
-                    )
-        return restored
-
     def _ingest_torrent(
-        self, torrent: JsonObject, now: float | None
+        self,
+        torrent: JsonObject,
+        now: float | None,
+        changed: set[str],
+        *,
+        deadline: float | None = None,
     ) -> tuple[int, set[str], list[str]]:
         digest = str(torrent.get("hashString") or "").lower()
         if not HASH.fullmatch(digest):
             return 0, set(), []
         torrent = dict(torrent)
         torrent.pop("_primary_movie_file", None)
+        torrent["_ingest_deadline"] = deadline
         previous = self.state["torrents"].get(digest, {})
-        archive = self._archive(torrent, digest)
+        archive = self._archive(torrent, digest, deadline=deadline)
         record = {
             **previous,
             "name": str(torrent.get("name") or ""),
@@ -714,14 +717,16 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
             "file_keys": {},
         }
         self.state["torrents"][digest] = record
-        linked, changed, errors = 0, set(), []
+        linked, errors = 0, []
         for index in range(len(torrent.get("files") or [])):
+            _torrent_module.ingestion_checkpoint(deadline)
             try:
                 count, root = self._ingest_file(torrent, record, digest, index, now=now)
                 linked += count
                 if root:
                     changed.add(root)
             except (OSError, RuntimeError, ValueError, TypeError, LookupError) as exc:
+                _torrent_module.ingestion_checkpoint(deadline)
                 errors.append(type(exc).__name__)
         return linked, changed, errors
 
@@ -1573,6 +1578,7 @@ class MediaController(_torrent_module.TorrentOperations):
             playback_lock(self.catalog.lock, deadline),
         ):
             self._ensure_open()
+            paths = self.catalog.new_local_paths(paths, deadline)
             return self.catalog.add_local(paths, kind, deadline=deadline)
 
     def _all(self, method: str, key: str, properties: list[str]) -> list[JsonObject]:
@@ -1856,8 +1862,7 @@ class MediaController(_torrent_module.TorrentOperations):
         )
         if (
             observed
-            or previous.get("lastplayed")
-            or native["lastplayed"]
+            or previous.get("lastplayed", 0) != native["lastplayed"]
             or item.get("native_edit_at")
             or active
         ):
@@ -1895,11 +1900,14 @@ class MediaController(_torrent_module.TorrentOperations):
             item.get("native_edit_at", 0) > 0
             and observed.get("edit_at") == item["native_edit_at"]
         )
-        if reset or (edited and owns_edit):
+        if reset or (
+            edited
+            and (owns_edit or native["lastplayed"] >= item.get("native_edit_at", 0))
+        ):
             item["native_edit_at"] = time.time()
             observed["edit_at"] = item["native_edit_at"]
             return True
-        return edited and native["lastplayed"] >= item.get("native_edit_at", 0)
+        return False
 
     def _import_progress(
         self,
@@ -1935,6 +1943,7 @@ class MediaController(_torrent_module.TorrentOperations):
             )
         elif restore and different and not active:
             self._restore_native(row, kind, previous)
+            observed["edit_at"] = item.get("native_edit_at", 0)
             restored = True
         if key:
             observations[key] = {
@@ -2059,6 +2068,8 @@ class MediaController(_torrent_module.TorrentOperations):
                 _seconds(values.get("time")),
                 _seconds(values.get("totaltime")),
             )
+            if position == total == 0:
+                return
             previous = self.catalog.state["items"][key].get("progress", {})
             # Kodi itself decides watched state. Crossing a percentage or downloading
             # a file never marks it watched; native playcount is authoritative.
@@ -2082,7 +2093,7 @@ class MediaController(_torrent_module.TorrentOperations):
             self._ensure_open()
             snapshots = (self.playback_torrents or self.torrents)()
             with playback_lock(self.catalog.lock, deadline):
-                return self._catalogue_refresh(snapshots)
+                return self._catalogue_refresh(snapshots, deadline=deadline)
 
     def _refresh_queue_plans(
         self, snapshots: list[JsonObject], plans: dict[str, JsonObject]
@@ -2176,6 +2187,7 @@ class MediaController(_torrent_module.TorrentOperations):
             raise MediaError(message)
         try:
             self._ensure_open()
+            self._validate_source_registration(payload)
             result = self.catalog.register_source(payload)
             self.wake.set()
             source = self.catalog.state["sources"][result["torrent_hash"]]

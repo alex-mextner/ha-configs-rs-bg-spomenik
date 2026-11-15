@@ -9,6 +9,7 @@ SERVICE_LOGIN = "login"
 
 SOURCE_NO_WRITE_ERRORS = (
     "source_registration_busy",
+    "source_registration_unverified",
     "media_catalog_disabled",
     "catalog_in_use",
     "history_unreadable",

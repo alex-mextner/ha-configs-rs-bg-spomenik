@@ -224,8 +224,8 @@ class CreationIntentTests(unittest.TestCase):
     def test_delayed_creation_replacement_rejected_before_any_emergency_action(
         self,
     ) -> None:
-        self.current.update(id=8, status=4)
         self.controller.register_source(self.payload)
+        self.current.update(id=8, status=4)
         with patch.object(
             self.host._media_module._torrent_module.shutil,
             "disk_usage",
@@ -242,8 +242,8 @@ class CreationIntentTests(unittest.TestCase):
         self.assertNotIn(SESSION, self.catalog.path.read_text())
 
     def test_initial_same_id_different_daemon_cannot_inherit_authority(self) -> None:
-        self.current["_daemon_epoch"] = NEXT_EPOCH
         self.controller.register_source(self.payload)
+        self.current["_daemon_epoch"] = NEXT_EPOCH
         result = self.refresh()
         self.assertEqual(result["queue"][0]["status"], "creation_instance_changed")
         self.assertEqual(self.actions, [])
@@ -268,12 +268,14 @@ class CreationIntentTests(unittest.TestCase):
         self,
     ) -> None:
 
+        self.controller.register_source(self.payload)
+        after_registration = self.reads
+
         def replace_on_fresh_read(count) -> None:
-            if count >= 2:
+            if count >= after_registration + 2:
                 self.current["id"] = 8
 
         self.before_snapshot = replace_on_fresh_read
-        self.controller.register_source(self.payload)
         self.refresh()
         self.assertEqual(self.actions, [])
         self.refresh()
@@ -691,8 +693,10 @@ class CreationIntentTests(unittest.TestCase):
         self.current["status"] = 4
         self.controller.register_source(self.payload)
 
+        after_registration = self.reads
+
         def owner_pause(count) -> None:
-            if count >= 2:
+            if count >= after_registration + 2:
                 self.current["status"] = 0
 
         self.before_snapshot = owner_pause

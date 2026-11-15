@@ -171,8 +171,8 @@ def read_nfo(path: Path) -> ET.Element | None:
 
 FILENAME_EPISODE_RANGE = re.compile(
     r"(?i)(?:^|[ ._\-\[(])(?:s\d{1,2}[ ._\-]*e\d{1,3}|\d{1,2}x\d{1,3})"
-    r"(?:[ ._]*[-+&\u2013\u2014][ ._]*(?:(?:s\d{1,2})?e|\d{1,2}x)?|[ ._]*e)"
-    r"\d{1,3}(?=$|[ ._\-\])])"
+    r"(?:(?:[ ._]*[-+&\u2013\u2014][ ._]*(?:(?:s\d{1,2})?e|\d{1,2}x)?|[ ._]*e)"
+    r"\d{1,3})+(?=$|[ ._\-\])])"
 )
 
 
@@ -233,7 +233,7 @@ def episode_number(
     ranged = context and re.match(
         r"[ ._]*[-\u2013\u2014][ ._]*"
         r"(?:(?:s(?P<season>\d{1,2}))?e|(?P<alternate>\d{1,2})x)?"
-        r"\d{1,3}(?!\d)",
+        r"\d{1,3}(?=$|[ ._\-\])])",
         context.string[context.end() :],
         re.IGNORECASE,
     )

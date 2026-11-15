@@ -120,6 +120,7 @@ class ExposureControl:
             key: native_transport.get(key) for key in ("domain", "proxy", "ssl")
         }
         self.smart_home_entry_id = smart_home_entry_id
+        self.is_exposed: Callable[[Any, str], bool] | None = None
 
     def entry(self, entry_id: str, domain: str) -> Any:
         """Reject disabled entries and mismatched integration domains."""
@@ -186,6 +187,11 @@ class ExposureControl:
             "station_entry_id": station_entry_id,
             "native_transport": copy.deepcopy(self.transport),
             "exposure": exposure_plan(smart.options, binding["exports"]),
+            "aliases_exposed": self.is_exposed is not None
+            and all(
+                self.is_exposed(smart, row["entity_id"]) is True
+                for row in binding["exports"]
+            ),
             **binding,
         }
 

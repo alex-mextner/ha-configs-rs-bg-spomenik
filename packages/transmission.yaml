@@ -229,7 +229,7 @@ script:
         description: Transmission torrent id.
         example: 11
       torrent_hash:
-        description: Exact Transmission torrent hash when available.
+        description: Required immutable Transmission hash captured from the displayed row.
       name:
         description: Torrent name retained for existing card callers.
       download_dir:
@@ -241,10 +241,9 @@ script:
           selected_torrent_id: "{{ id | default(none) }}"
           selected_torrent_hash: "{{ torrent_hash | default('', true) | string | trim }}"
       - if: >-
-          {{ not selected_torrent_hash
-             and (selected_torrent_id is none or selected_torrent_id | string | trim == '') }}
+          {{ not selected_torrent_hash }}
         then:
-          - stop: Для воспроизведения нужна выбранная раздача.
+          - stop: Обновите карточку Transmission и выберите раздачу заново.
             error: true
       - action: script.kodi_media_on_projector
         data:

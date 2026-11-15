@@ -109,6 +109,20 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
         else:
             await self.runtime.async_projector_power(target)
 
+    async def async_read_power_readiness(
+        self, expected_revision: str | None = None
+    ) -> dict[str, object]:
+        """Return a versioned native snapshot without sending a power command."""
+        pair = self.runtime.projector_power_pair
+        if pair is None:
+            message = "Power synchronization is not ready"
+            raise HomeAssistantError(message)
+        return {
+            "source": "ekf_appliances.projector",
+            "version": 1,
+            **pair.read_power_readiness(expected_revision),
+        }
+
     async def async_wake_if_current(self, expected_revision: str) -> dict[str, str]:
         revision = await async_guarded_wake(
             self.runtime, self.runtime.projector_power_pair, expected_revision

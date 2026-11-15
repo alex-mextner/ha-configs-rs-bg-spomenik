@@ -236,6 +236,9 @@ def control_fixture(options: dict[str, Any]) -> tuple[Any, Any, list[dict[str, A
         {"domain": "yandex.com", "proxy": None, "ssl": False},
         "entry",
     )
+    control.is_exposed = lambda entry, entity: (
+        entity in entry.options.get("filter", {}).get("include_entities", [])
+    )
     for row in control.binding("entry")["exports"]:
         states[row["entity_id"]] = SimpleNamespace(
             attributes={
@@ -592,9 +595,10 @@ class AliceProvisionTests(unittest.IsolatedAsyncioTestCase):
             self.module,
             {
                 "filter_source": "yaml",
-                "filter": {"include_domains": ["script"]},
+                "filter": {"include_domains": ["button"]},
             },
         )
+        exposure.control.is_exposed = lambda _entry, _entity: True
         result = await self.module.ensure_exposure(
             self.api, exposure, lambda *_args, **_kwargs: None, apply=True
         )
@@ -1095,6 +1099,196 @@ class AliceProvisionTests(unittest.IsolatedAsyncioTestCase):
                     await self.module.workflow(args, lambda *_args, **_kwargs: None)
                 expected = journal or config / "backups/kodi-media-alice/receipt.json"
                 lock.assert_called_once_with(expected.with_suffix(".workflow.lock"))
+
+    async def test_stale_complex_discovery_cannot_create_or_complete(self) -> None:
+        for domain in ("script", "light"):
+            for complete in (False, True):
+                with self.subTest(domain=domain, complete=complete):
+                    self.api = FakeCloud()
+                    self.journal = (
+                        Path(self.temp.name) / f"complex-{domain}-{complete}.json"
+                    )
+                    exposure = fake_exposure(
+                        self.module, {"filter": {"include_domains": [domain]}}
+                    )
+                    self.current_binding = exposure.control.context("entry", "station")
+                    if complete:
+                        devices = self.module.resolve_devices(
+                            self.api.device_rows, self.current_binding
+                        )
+                        for entity, phrase in self.module.TARGETS:
+                            payload = self.module.scenario_payload(
+                                phrase, devices[entity]
+                            )
+                            self.api.rows[entity] = dict(
+                                payload, id=entity, is_active=True
+                            )
+                    before = copy.deepcopy(self.api.rows)
+                    with self.assertRaisesRegex(
+                        self.module.ProvisionError, "^alias_exposure_incomplete$"
+                    ):
+                        await self.runner().run(apply=True)
+                    self.assertEqual(self.api.rows, before)
+                    self.assertEqual(self.api.attempts, 0)
+                    self.assertEqual(exposure.writes, 0)
+                    self.assertFalse(self.journal.exists())
+
+    async def test_unloaded_native_filter_blocks_cached_discovery(self) -> None:
+        exposure = fake_exposure(
+            self.module, {"filter": {"include_domains": ["button"]}}
+        )
+        exposure.control.is_exposed = lambda _entry, _entity: False
+        self.current_binding = exposure.control.context("entry", "station")
+        with self.assertRaisesRegex(
+            self.module.ProvisionError, "^alias_exposure_incomplete$"
+        ):
+            await self.runner().run(apply=True)
+        self.assertEqual(self.api.attempts, 0)
+        self.assertEqual(exposure.writes, 0)
+
+    async def test_native_exposure_loss_blocks_dispatch_and_completion(self) -> None:
+        for after_writes in (0, 2):
+            with self.subTest(after_writes=after_writes):
+                self.api = FakeCloud()
+                self.current_binding = device_binding()
+                self.journal = Path(self.temp.name) / f"native-loss-{after_writes}.json"
+
+                def unload(after_writes=after_writes) -> None:
+                    if self.api.attempts >= after_writes:
+                        self.current_binding["aliases_exposed"] = False
+
+                self.api.on_scenarios = unload
+                with self.assertRaisesRegex(
+                    self.module.ProvisionError, "^alias_exposure_incomplete$"
+                ):
+                    await self.runner().run(apply=True)
+                self.assertEqual(self.api.attempts, after_writes)
+
+    async def test_simple_exposure_waits_for_native_filter_reload(self) -> None:
+        exposure = fake_exposure(
+            self.module, {"filter": {"include_entities": ["light.owner"]}}
+        )
+        configured = exposure.control.is_exposed
+        exposure.control.is_exposed = lambda _entry, _entity: False
+        with self.assertRaisesRegex(
+            self.module.ProvisionError, "^device_discovery_pending$"
+        ):
+            await self.module.ensure_exposure(
+                self.api,
+                exposure,
+                lambda *_args, **_kwargs: None,
+                apply=True,
+                polling=(1, 0),
+            )
+        self.assertEqual(exposure.writes, 1)
+        exposure.control.is_exposed = configured
+        result = await self.module.ensure_exposure(
+            self.api,
+            exposure,
+            lambda *_args, **_kwargs: None,
+            apply=True,
+            polling=(1, 0),
+        )
+        self.assertEqual(result["status"], "already_discovered")
+        self.assertEqual(exposure.writes, 1)
+        self.assertEqual(self.api.attempts, 0)
+
+    async def test_literal_complete_payloads_have_only_two_exact_voice_actions(
+        self,
+    ) -> None:
+        await self.runner().run(apply=True)
+        self.assertEqual(set(self.api.rows), {"keep", "new-1", "new-2"})
+        for sid, phrase, device in (
+            ("new-1", "Запусти фильм на проекторе", "movie-device"),
+            ("new-2", "Запусти сериал на проекторе", "series-device"),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    self.api.rows[sid],
+                    {
+                        "id": sid,
+                        "is_active": True,
+                        "name": phrase,
+                        "icon": "home",
+                        "triggers": [
+                            {
+                                "trigger": {
+                                    "type": "scenario.trigger.voice",
+                                    "value": phrase,
+                                }
+                            }
+                        ],
+                        "steps": [
+                            {
+                                "type": "scenarios.steps.actions.v2",
+                                "parameters": {
+                                    "items": [
+                                        {
+                                            "id": device,
+                                            "type": "step.action.item.device",
+                                            "value": {
+                                                "id": device,
+                                                "item_type": "device",
+                                                "capabilities": [
+                                                    {
+                                                        "type": "devices.capabilities.on_off",
+                                                        "state": {
+                                                            "instance": "on",
+                                                            "value": True,
+                                                        },
+                                                    }
+                                                ],
+                                            },
+                                        }
+                                    ]
+                                },
+                            }
+                        ],
+                    },
+                )
+
+    async def test_observed_other_target_remains_protected_across_ha_await(
+        self,
+    ) -> None:
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                self.api = FakeCloud()
+                self.journal = Path(self.temp.name) / f"observed-{replace}.json"
+                self.current_binding = device_binding()
+                runner, transport = self.native_runner()
+                other = dict(self._series_payload(), id="owner-series", is_active=True)
+
+                def appear(other=other) -> None:
+                    self.api.rows["owner-series"] = copy.deepcopy(other)
+
+                transport.csrf_hook = appear
+                protected = []
+
+                async def context(
+                    protected=protected, replace=replace, other=other
+                ) -> dict[str, Any]:
+                    if "owner-series" in self.api.rows and self.api.attempts == 0:
+                        journal = json.loads(self.journal.read_text())
+                        protected.append(journal["preexisting"].get("owner-series"))
+                        del self.api.rows["owner-series"]
+                        if replace:
+                            self.api.rows["replacement"] = dict(other, id="replacement")
+                    return copy.deepcopy(self.current_binding)
+
+                runner.context_check = context
+                with self.assertRaisesRegex(
+                    self.module.ProvisionError, "^preexisting_scenario_changed$"
+                ):
+                    await runner.run(apply=True)
+                self.assertEqual(
+                    protected, [self.module.digest(self.module.semantic(other))]
+                )
+                self.assertEqual(self.api.attempts, 1)
+                self.assertEqual("replacement" in self.api.rows, replace)
+                self.assertNotIn("owner-series", self.api.rows)
+                journal = json.loads(self.journal.read_text())
+                self.assertEqual(set(journal["operations"]), {PHRASE})
+                self.assertIn("owner-series", journal["preexisting"])
 
 
 if __name__ == "__main__":

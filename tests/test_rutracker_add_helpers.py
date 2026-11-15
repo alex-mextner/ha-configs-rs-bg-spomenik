@@ -1,4 +1,4 @@
-"""Exercise late Add helper hydration and successful clearing through real DOM."""
+"""Exercise late Add hydration and local-only completion through real DOM."""
 
 # Match the adjacent standalone, nonpackage unittest browser fixtures.
 # ruff: noqa: INP001
@@ -87,7 +87,7 @@ function clearCalls(calls) {
 
 
 class AddHelperLifecycleTests(unittest.TestCase):
-    """Keep pending helper state and confirmed Add cleanup tied to the form."""
+    """Keep pending helper state and local completion tied to the submitting form."""
 
     node: str
     jsdom: Path
@@ -155,17 +155,19 @@ assert.equal(input(card, "torrent").value, "");
 assert.equal(input(card, "status").textContent, "Поле очищено.");
 """)
 
-    def test_confirmed_add_clears_matching_helper_and_fresh_card(self) -> None:
+    def test_confirmed_add_clears_only_local_field_and_retains_shared_history(
+        self,
+    ) -> None:
         self.run_dom_case(r"""
 for (const torrent of [MAGNET, TOPIC]) {
   const {card, hass, calls} = addCard({[entities.torrent]: {state: torrent}});
   add(card); await settle();
   assert.equal(input(card, "add").disabled, false);
-  assert.equal(clearCalls(calls).length, 1);
-  assert.equal(hass.states[entities.torrent].state, "");
+  assert.equal(clearCalls(calls).length, 0);
+  assert.equal(hass.states[entities.torrent].state, torrent);
   assert.equal(input(card, "torrent").value, "");
   const fresh = attach(hass);
-  assert.equal(input(fresh, "torrent").value, "");
+  assert.equal(input(fresh, "torrent").value, torrent);
   fresh.remove(); card.remove();
 }
 """)
@@ -199,22 +201,19 @@ for (const change of ["input", "binding", "other-client"]) {
 }
 """)
 
-    def test_input_or_binding_changed_during_helper_clear_is_retained(self) -> None:
+    def test_unavailable_cleanup_service_does_not_delay_add_completion(self) -> None:
         self.run_dom_case(r"""
-for (const change of ["input", "binding"]) {
-  const {card, hass, calls, control} = addCard();
-  control.clear = deferred();
-  add(card); await settle();
-  assert.equal(clearCalls(calls).length, 1, "Successful Add must persist its clear");
-  if (change === "input") edit(card, "torrent", "typed during clear");
-  else card.setConfig({torrent_entity: "input_text.next_torrent"});
-  control.clear.resolve(); await settle();
-  assert.equal(input(card, "torrent").value,
-    change === "input" ? "typed during clear" : "new bound value");
-  assert.equal(hass.states["input_text.next_torrent"].state, "new bound value");
-  assert.equal(input(card, "add").disabled, false);
-  card.remove();
-}
+const {card, hass, calls, control} = addCard();
+control.clear = deferred();
+add(card); await settle();
+assert.equal(clearCalls(calls).length, 0, "Completion must not start an asynchronous shared clear");
+assert.equal(input(card, "add").disabled, false);
+assert.equal(input(card, "torrent").value, "");
+assert.equal(hass.states[entities.torrent].state, MAGNET);
+assert.equal(card._addPending, false);
+edit(card, "torrent", "new local input");
+card.hass = hass;
+assert.equal(input(card, "torrent").value, "new local input");
 """)
 
     def test_failed_add_keeps_input_and_partial_success_keeps_recovery(self) -> None:
@@ -239,16 +238,16 @@ const partial = addCard({[entities.torrent]: {state: TOPIC}});
 partial.control.response = {ok: true, warning: "Queue busy", source_recovery: receipt,
   source_recovery_retryable: true};
 add(partial.card); await settle();
-assert.equal(clearCalls(partial.calls).length, 1);
+assert.equal(clearCalls(partial.calls).length, 0);
 assert.equal(input(partial.card, "torrent").value, "");
-assert.equal(partial.hass.states[entities.torrent].state, "");
+assert.equal(partial.hass.states[entities.torrent].state, TOPIC);
 assert.equal(input(partial.card, "sourceRetry").hidden, false);
 assert.match(input(partial.card, "status").textContent, /Queue busy/);
 assert.deepEqual(JSON.parse(JSON.stringify(partial.card._manualRecovery.receipt)), receipt);
 assert.equal(partial.calls.filter(call => call.domain === "rutracker_transmission").length, 1);
 """)
 
-    def test_acknowledged_helper_write_clears_before_hass_state_publication(
+    def test_acknowledged_write_does_not_authorize_shared_clear(
         self,
     ) -> None:
         self.run_dom_case(r"""
@@ -257,16 +256,18 @@ control.deferPublication = true;
 edit(card, "torrent", MAGNET);
 add(card); await settle();
 assert.equal(hass.states[entities.torrent].state, "", "The frontend snapshot is still old");
-assert.equal(persisted[entities.torrent].state, "", "Confirmed own helper write must be cleared");
-assert.equal(clearCalls(calls).length, 1);
+assert.equal(persisted[entities.torrent].state, MAGNET, "Acknowledgement cannot authorize a later shared clear");
+assert.equal(clearCalls(calls).length, 0);
 assert.equal(input(card, "torrent").value, "");
 hass.states = {...persisted};
 card.hass = hass;
 const fresh = attach(hass);
-assert.equal(input(fresh, "torrent").value, "");
+assert.equal(input(fresh, "torrent").value, MAGNET);
 """)
 
-    def test_failed_clear_preserves_confirmed_add_and_original_recovery(self) -> None:
+    def test_add_never_calls_shared_cleanup_and_preserves_original_recovery(
+        self,
+    ) -> None:
         self.run_dom_case(r"""
 for (const torrent of [MAGNET, TOPIC]) {
   const {card, hass, calls, control} = addCard({[entities.torrent]: {state: torrent}});
@@ -283,12 +284,11 @@ for (const torrent of [MAGNET, TOPIC]) {
   if (torrent === TOPIC) control.response = {ok: true, warning: "Queue busy",
     source_recovery: receipt, source_recovery_retryable: true};
   add(card); await settle();
-  assert.equal(input(card, "status").className, "status info");
+  assert.equal(input(card, "status").className, torrent === MAGNET ? "status ok" : "status info");
+  assert.doesNotMatch(input(card, "status").textContent, /Сохранённую ссылку/);
   assert.doesNotMatch(input(card, "status").textContent, /Добавление подтверждено/);
-  assert.match(input(card, "status").textContent, /Сохранённую ссылку не удалось очистить/);
   if (torrent === MAGNET) assert.match(input(card, "status").textContent, /Запрос отправлен/);
-  assert.match(input(card, "status").textContent, /\u041d\u0435 повторяйте запрос только из-за этого сообщения/);
-  assert.equal(clearCalls(calls).length, 1);
+  assert.equal(clearCalls(calls).length, 0);
   assert.equal(hass.states[entities.torrent].state, torrent);
   assert.equal(input(card, "torrent").value, "");
   assert.equal(calls.filter(call => call.domain !== "input_text").length, 1);
@@ -298,6 +298,33 @@ for (const torrent of [MAGNET, TOPIC]) {
     assert.deepEqual(JSON.parse(JSON.stringify(card._manualRecovery.receipt)), receipt);
   }
   card.remove();
+}
+""")
+
+    def test_delayed_publication_cannot_authorize_clearing_another_client(self) -> None:
+        self.run_dom_case(r"""
+for (const torrent of [MAGNET, TOPIC]) {
+  for (const initial of ["", torrent]) {
+    const {card, hass, calls, control, persisted} = addCard({[entities.torrent]: {state: initial}});
+    control.deferPublication = true;
+    control.add = deferred();
+    edit(card, "torrent", torrent);
+    add(card); await settle();
+    assert.equal(calls.filter(call => call.domain !== "input_text").length, 1);
+    await hass.callService("input_text", "set_value", {entity_id: entities.torrent, value: "other client newer value"});
+    assert.equal(persisted[entities.torrent].state, "other client newer value");
+    assert.equal(hass.states[entities.torrent].state, initial, "The frontend snapshot is stale");
+    control.add.resolve(); await settle();
+    assert.equal(persisted[entities.torrent].state, "other client newer value", "Add completion must not erase another client's value");
+    assert.equal(clearCalls(calls).length, 0);
+    assert.equal(input(card, "torrent").value, "");
+    assert.equal(input(card, "add").disabled, false);
+    hass.states = {...persisted}; card.hass = hass;
+    assert.equal(input(card, "torrent").value, "");
+    const fresh = attach(hass);
+    assert.equal(input(fresh, "torrent").value, "other client newer value");
+    fresh.remove(); card.remove();
+  }
 }
 """)
 

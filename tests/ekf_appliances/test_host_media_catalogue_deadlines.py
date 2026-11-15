@@ -24,6 +24,7 @@ LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 REAL_MONOTONIC = time.monotonic
 SHORT_BUDGET = 0.03
+SCHEDULING_TOLERANCE = 0.2
 HOLDER_WATCHDOG = 10.0
 HASH = "a" * 40
 
@@ -264,7 +265,7 @@ class CatalogueDeadlineTests(unittest.TestCase):
             ),
         )
         self.assertTrue(before_release, "request waited for controlled lock release")
-        self.assertLess(elapsed, HOLDER_WATCHDOG)
+        self.assertLess(elapsed, SHORT_BUDGET + SCHEDULING_TOLERANCE)
         if success:
             self.assertIsNone(error)
             self.assertTrue(result["ready"])

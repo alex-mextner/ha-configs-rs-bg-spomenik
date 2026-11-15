@@ -25,6 +25,16 @@ async def async_setup(hass: HomeAssistant, _config) -> bool:
         func="async_wake_if_current",
         supports_response=SupportsResponse.OPTIONAL,
     )
+    service.async_register_platform_entity_service(
+        hass, DOMAIN, "read_power_readiness", entity_domain=Platform.MEDIA_PLAYER,
+        schema={
+            vol.Optional("expected_revision"): vol.All(
+                cv.string, vol.Length(min=1, max=80)
+            )
+        },
+        func="async_read_power_readiness",
+        supports_response=SupportsResponse.ONLY,
+    )
     async_register_commands(hass)
     hass.data.setdefault(DOMAIN, {})["keyboard_host"] = resolved_host_config(_config)
     return True
