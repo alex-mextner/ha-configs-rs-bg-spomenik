@@ -786,6 +786,305 @@ class NativeReconciliationBoundaryTests(unittest.TestCase):
                 ):
                     self.catalog.select("movies", torrent_hash=FIRST, root=renamed)
 
+    def _assert_current_combined(
+        self, torrent: dict[str, Any], canonical: str, position: int, count: int = 0
+    ) -> None:
+        current = self.rows(torrent)[0]
+        self.assertEqual(current["content_key"], canonical)
+        self.assertTrue(current["ambiguous"])
+        self.assertEqual((current["season"], current["episode"]), (None, None))
+        self._assert_migration_progress(canonical, position, count)
+        digest = torrent["hashString"]
+        self.assertEqual(
+            self.catalog.state["torrents"][digest]["file_keys"], {"0": canonical}
+        )
+        path = Path(torrent["downloadDir"]) / torrent["files"][0]["name"]
+        with self.assertRaisesRegex(self.media.MediaError, "no_completed_media"):
+            self.catalog.select("series", torrent_hash=digest, root=path)
+
+    def test_equal_fresh_native_rows_preserve_alias_in_both_orders(self) -> None:
+        cases = ((False, True), (False, False), (True, True), (True, False))
+        for index, (restore, raw_first) in enumerate(cases):
+            with self.subTest(restore=restore, raw_first=raw_first):
+                if index:
+                    self.setUp()
+                source, torrent, observed = self._replacement_with_observed_alias()
+                alias = Path(observed["file"])
+                raw = self._migration_episode(
+                    source, "Show", native_id=4, position=123, count=0
+                )
+                raw.update(season=1, episode=1, lastplayed="2026-01-02 12:00:00")
+                fresh = self._migration_episode(
+                    alias, "Show", native_id=3, position=123, count=0
+                )
+                fresh["lastplayed"] = raw["lastplayed"]
+                self.assertEqual(raw["resume"], fresh["resume"])
+                rows = [raw, fresh] if raw_first else [fresh, raw]
+                self.assertEqual(
+                    self._import_migration_rows({"episodes": rows}, restore=restore),
+                    [],
+                )
+                canonical = self.rows(torrent)[0]["content_key"]
+                bindings = [
+                    asset["native_label_binding"]
+                    for asset in self.catalog.state["items"][canonical][
+                        "assets"
+                    ].values()
+                    if asset.get("native_label_binding", {}).get("library_path")
+                    == str(alias)
+                ]
+                self.assertEqual(len(bindings), 1)
+                self.assertEqual(bindings[0]["torrent_hash"], SECOND)
+                for now in (105, 106):
+                    self._reload()
+                    self.assertEqual(
+                        self.catalog.ingest([torrent], now=now)["errors"], []
+                    )
+                    self._assert_current_combined(torrent, canonical, 123)
+
+    def _move_accepted_label(self, *, distinct_alias: bool = False) -> dict[str, Any]:
+        source, torrent, observed = self._replacement_with_observed_alias()
+        original_alias = Path(observed["file"])
+        alias = original_alias
+        if distinct_alias:
+            alias = original_alias.with_name("Show.S01E01-E03.mkv")
+            alias.symlink_to(source)
+            self.assertNotEqual(alias, original_alias)
+        fresh = self._migration_episode(
+            alias, "Show", native_id=3, position=123, count=0
+        )
+        fresh["lastplayed"] = "2026-01-02 12:00:00"
+        self.assertEqual(self._import_migration_rows({"episodes": [fresh]}), [])
+        self.assertEqual(self.catalog.ingest([torrent], now=104)["errors"], [])
+        canonical = self.rows(torrent)[0]["content_key"]
+        self._assert_current_combined(torrent, canonical, 123)
+        asset = self.catalog.state["items"][canonical]["assets"][SECOND + ":0"]
+        instance = copy.deepcopy(asset["torrent_instance"])
+        destination = self.root / "accepted-label-move"
+        destination.mkdir()
+        moved_source = destination / source.name
+        source.rename(moved_source)
+        alias.unlink()
+        alias.symlink_to(moved_source)
+        moved = copy.deepcopy(torrent)
+        moved["downloadDir"] = str(destination)
+        self.assertTrue(
+            self.media._torrent_module.verified_asset_relocation(
+                asset, moved, moved_source
+            )
+        )
+        self.assertEqual(self.catalog.ingest([moved], now=105)["errors"], [])
+        self._assert_current_combined(moved, canonical, 123)
+        return {
+            "source": source,
+            "alias": alias,
+            "fresh": fresh,
+            "torrent": moved,
+            "moved_source": moved_source,
+            "canonical": canonical,
+            "instance": instance,
+        }
+
+    def test_renewed_alias_survives_relocation_and_daemon_restart(self) -> None:
+        moved = self._move_accepted_label()
+        torrent = copy.deepcopy(moved["torrent"])
+        torrent.update(
+            id=17, _daemon_epoch="00000000-0000-4000-8000-000000000002:789:123"
+        )
+        self.assertEqual(torrent["addedDate"], moved["torrent"]["addedDate"])
+        incoming = self.media._torrent_module.asset_instance(torrent)
+        self.assertFalse(
+            self.media._torrent_module.new_asset_instance(moved["instance"], incoming)
+        )
+        canonical = moved["canonical"]
+        for now in (106, 107):
+            self._reload()
+            self.assertEqual(self.catalog.ingest([torrent], now=now)["errors"], [])
+            self._assert_current_combined(torrent, canonical, 123)
+            asset = self.catalog.state["items"][canonical]["assets"][SECOND + ":0"]
+            self.assertEqual(asset["torrent_instance"], incoming)
+            self.assertEqual(Path(asset["source_path"]), moved["moved_source"])
+            self.assertIn(
+                {**moved["instance"], "source_path": str(moved["source"])},
+                asset["retired_instances"],
+            )
+
+    def test_winning_alias_reconciles_metadata_after_older_raw_row(self) -> None:
+        cases = ((False, True), (False, False), (True, True), (True, False))
+        for index, (restore, raw_first) in enumerate(cases):
+            with self.subTest(restore=restore, raw_first=raw_first):
+                if index:
+                    self.setUp()
+                source, torrent, observed = self._replacement_with_observed_alias()
+                raw = self._migration_episode(
+                    source, "Show", native_id=4, position=731, count=2
+                )
+                raw.update(season=1, episode=1)
+                fresh = self._migration_episode(
+                    Path(observed["file"]), "Show", native_id=3, position=123, count=0
+                )
+                fresh["lastplayed"] = "2026-01-02 12:00:00"
+                rows = [raw, fresh] if raw_first else [fresh, raw]
+                writes = self._import_migration_rows(
+                    {"episodes": rows}, restore=restore
+                )
+                canonical = self.rows(torrent)[0]["content_key"]
+                self._assert_current_combined(torrent, canonical, 123)
+                anchor = self.media._identity.last_watched_episode(
+                    self.catalog.state["items"]
+                )
+                self.assertNotEqual(anchor and anchor["content_key"], canonical)
+                self.assertEqual(len(writes), int(restore))
+                if restore:
+                    method, params = writes[0]
+                    self.assertEqual(method, "VideoLibrary.SetEpisodeDetails")
+                    self.assertEqual(
+                        params,
+                        {
+                            "episodeid": 4,
+                            "playcount": 0,
+                            "resume": {"position": 123, "total": 2400},
+                            "lastplayed": "2026-01-02 12:00:00",
+                        },
+                    )
+
+    def _save_latest_moved_history(self, moved: dict[str, Any]) -> dict[str, Any]:
+        latest = {
+            "file": str(moved["moved_source"]),
+            "playcount": 2,
+            "lastplayed": "2026-01-03 12:00:00",
+            "resume": {"position": 999, "total": 2400},
+        }
+        controller, writes = self._controller({})
+        try:
+            result = controller.import_file_history([latest])
+        finally:
+            controller.close()
+        self.assertEqual(result["files"], 1)
+        self.assertEqual(writes, [])
+        self._assert_migration_progress(moved["canonical"], 999, 2)
+        self._reload()
+        return latest
+
+    def _import_relocated_alias(
+        self, row: dict[str, Any], *, file_history: bool
+    ) -> tuple[dict[str, Any], list[Any]]:
+        controller, writes = self._controller({"episodes": [row]})
+        try:
+            if file_history:
+                history = {
+                    name: row[name]
+                    for name in ("file", "playcount", "lastplayed", "resume")
+                }
+                result = controller.import_file_history([history])
+            else:
+                result = controller.import_library(restore=True)
+        finally:
+            controller.close()
+        return result, writes
+
+    def _assert_relocated_alias_owner(
+        self,
+        moved: dict[str, Any],
+        keys_before: set[str],
+        position: int,
+        count: int,
+    ) -> None:
+        canonical, alias = moved["canonical"], moved["alias"]
+        self.assertEqual(set(self.catalog.state["items"]), keys_before)
+        self.assertEqual(self.catalog.native_path_owner(alias)[0], canonical)
+        self._assert_current_combined(moved["torrent"], canonical, position, count)
+        anchor = self.media._identity.last_watched_episode(self.catalog.state["items"])
+        self.assertNotEqual(anchor and anchor["content_key"], canonical)
+        item = self.catalog.state["items"][canonical]
+        asset = item["assets"][SECOND + ":0"]
+        self.assertEqual(Path(asset["source_path"]), moved["moved_source"])
+        self.assertEqual(asset["torrent_instance"], moved["instance"])
+        owners = [
+            key
+            for key, row in self.catalog.state["items"].items()
+            if SECOND + ":0" in row["assets"]
+            and not row["assets"][SECOND + ":0"].get("superseded_by")
+            and not row["assets"][SECOND + ":0"].get("superseded_asset_id")
+        ]
+        self.assertEqual(owners, [canonical])
+        labels = [
+            row
+            for row in item["assets"].values()
+            if row.get("native_label_binding", {}).get("library_path") == str(alias)
+        ]
+        self.assertTrue(labels)
+        self.assertTrue(all(not row.get("superseded_by") for row in labels))
+
+    def test_relocated_alias_keeps_owner_for_native_history_ingress(self) -> None:
+        cases = (
+            ("dangling", True),
+            ("deleted", False),
+            ("retargeted", False),
+            ("retargeted", True),
+        )
+        for index, (alias_state, file_history) in enumerate(cases):
+            with self.subTest(alias_state=alias_state, file_history=file_history):
+                if index:
+                    self.setUp()
+                moved = self._move_accepted_label(distinct_alias=True)
+                latest = self._save_latest_moved_history(moved)
+                canonical = moved["canonical"]
+                keys_before = set(self.catalog.state["items"])
+                progress = copy.deepcopy(
+                    self.catalog.state["items"][canonical]["progress"]
+                )
+                row = self._relocated_alias_observation(moved, alias_state)
+                self._reload()
+                result, writes = self._import_relocated_alias(
+                    row, file_history=file_history
+                )
+                self.assertEqual(result["files" if file_history else "episodes"], 1)
+                if alias_state == "deleted":
+                    self.assertEqual(result["restored"], 1)
+                    self.assertEqual(len(writes), 1)
+                    method, params = writes[0]
+                    self.assertEqual(method, "VideoLibrary.SetEpisodeDetails")
+                    self.assertEqual(
+                        params,
+                        {
+                            "episodeid": 17,
+                            "playcount": latest["playcount"],
+                            "resume": latest["resume"],
+                            "lastplayed": latest["lastplayed"],
+                        },
+                    )
+                else:
+                    self.assertEqual(writes, [])
+                position, count = (1200, 3) if alias_state == "retargeted" else (999, 2)
+                self._assert_relocated_alias_owner(moved, keys_before, position, count)
+                actual = self.catalog.state["items"][canonical]["progress"]
+                if alias_state == "retargeted":
+                    self.assertGreater(actual["lastplayed"], progress["lastplayed"])
+                else:
+                    self.assertEqual(actual, progress)
+                self._reload()
+                self._assert_relocated_alias_owner(moved, keys_before, position, count)
+
+    def _relocated_alias_observation(
+        self, moved: dict[str, Any], alias_state: str
+    ) -> dict[str, Any]:
+        alias = moved["alias"]
+        row = copy.deepcopy(moved["fresh"])
+        row.update(episodeid=17, season=1, episode=1)
+        if alias_state == "retargeted":
+            self.assertEqual(alias.resolve(), moved["moved_source"])
+            row.update(playcount=3, lastplayed="2026-01-04 12:00:00")
+            row["resume"] = {"position": 1200, "total": 2400}
+        else:
+            alias.unlink()
+            if alias_state == "dangling":
+                # Keep the external alias's original target after the move.
+                alias.symlink_to(moved["source"])
+                self.assertTrue(alias.is_symlink())
+            self.assertFalse(alias.exists())
+        return row
+
 
 if __name__ == "__main__":
     unittest.main()
