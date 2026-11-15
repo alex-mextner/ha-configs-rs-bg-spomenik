@@ -60,6 +60,38 @@ class PlaybackRpc:
         raise AssertionError(method)
 
 
+class FirstClockRpc(PlaybackRpc):
+    """Return final exact-file history without an initialized player clock."""
+
+    def __init__(self, rows: list[dict[str, Any]], *, indexed: bool) -> None:
+        super().__init__(rows)
+        self.current = rows[1]["file"]
+        self.indexed = indexed
+        self.playing = True
+        self.final_reads = 0
+
+    def index_rows(self) -> None:
+        """Expose the same native file rows in the indexed library."""
+        self.indexed = True
+        for index, row in enumerate(self.rows):
+            row["movieid"] = index + 1
+
+    def __call__(self, method: str, params: dict[str, Any]) -> Any:
+        if method == "Player.GetActivePlayers" and not self.playing:
+            return []
+        if method == "Player.GetProperties":
+            return {"time": {}, "totaltime": {}, "speed": 1}
+        if method == "Files.GetFileDetails":
+            if params["file"] != self.current:
+                message = "wrong_final_file"
+                raise AssertionError(message)
+            self.final_reads += 1
+            return {"filedetails": self.rows[1]}
+        if method == "VideoLibrary.GetMovies" and not self.indexed:
+            return {"movies": []}
+        return super().__call__(method, params)
+
+
 class NativeStateBoundaryTests(unittest.TestCase):
     """Run production routing and reconciliation against isolated I/O boundaries."""
 
@@ -412,6 +444,109 @@ class NativeStateBoundaryTests(unittest.TestCase):
 
     def test_confirmed_clock_survives_later_zero_before_finalization(self) -> None:
         self._stale_zero_after_capture(confirmed_clock=True)
+
+    def _fresh_final_timestamp(
+        self, *, indexed: bool, newer_catalogue: bool = False
+    ) -> None:
+        files = [self.root / name for name in ("Encode.A.mkv", "Encode.B.mkv")]
+        for file in files:
+            file.write_bytes(b"complete synthetic video")
+            file.with_suffix(".nfo").write_text(
+                "<movie><title>Shared Movie</title><year>2020</year>"
+                '<uniqueid type="tmdb" default="true">42</uniqueid></movie>'
+            )
+        rows = [
+            {
+                "file": str(file),
+                "title": "Shared Movie",
+                "year": 2020,
+                "uniqueid": {"tmdb": "42"},
+                "playcount": 0,
+                "lastplayed": "2020-01-02 10:00:00" if index == 0 else "",
+                "resume": {"position": 731 if index == 0 else 0, "total": 2400},
+            }
+            for index, file in enumerate(files)
+        ]
+        rpc = FirstClockRpc(rows, indexed=indexed)
+        catalog = self.media.MediaCatalog(
+            self.root / "state",
+            self.root / "library",
+            self.root / "archive",
+            minimum_size=1,
+        )
+        controller = self.media.MediaController(
+            catalog, self.media.MediaServices(rpc, None, list, lambda: True, Mock())
+        )
+        if indexed:
+            rpc.index_rows()
+            controller.import_library(restore=False)
+        else:
+            catalog.add_local(files, "movies")
+            controller.import_file_history(rows)
+        key = catalog.find_path(files[1])
+        self.assertEqual(key, catalog.find_path(files[0]))
+        item = catalog.state["items"][key]
+        self.assertEqual(item["progress"]["position"], 731)
+        observed_key = controller._native_key(rows[1], "movies")
+        observed = item["native_observations"][observed_key]["progress"].copy()
+        self.assertEqual(observed["position"], 0)
+        controller.capture()
+        self.assertEqual(item["progress"]["position"], 731)
+        self.assertFalse(controller.active["clock_confirmed"])
+        self.assertEqual(rpc.final_reads, 0)
+        rows[1]["lastplayed"] = "2020-01-03 10:00:00"
+        if newer_catalogue:
+            catalog.progress(
+                key,
+                position=900,
+                total=2400,
+                playcount=0,
+                now=self.media._played_at("2020-01-04 10:00:00"),
+            )
+        rpc.playing = False
+        controller.capture()
+        self.assertEqual(rpc.final_reads, 1)
+        self.assertIsNone(controller.active)
+        expected = 900 if newer_catalogue else 0
+        self.assertEqual(item["progress"]["position"], expected)
+        self.assertEqual(item["progress"]["playcount"], 0)
+        saved = json.loads(catalog.path.read_text())
+        self.assertEqual(saved["items"][key]["progress"], item["progress"])
+        if newer_catalogue:
+            self.assertEqual(
+                item["native_observations"][observed_key]["progress"], observed
+            )
+            return
+        catalog = self.media.MediaCatalog(
+            self.root / "state",
+            self.root / "library",
+            self.root / "archive",
+            minimum_size=1,
+        )
+        self.assertEqual(catalog.state, saved)
+        rpc.index_rows()
+        controller = self.media.MediaController(
+            catalog, self.media.MediaServices(rpc, None, list, lambda: True, Mock())
+        )
+        controller.import_library(restore=True)
+        self.assertEqual(catalog.state["items"][key]["progress"]["position"], 0)
+        self.assertTrue(rpc.writes)
+        self.assertTrue(
+            all(params["resume"]["position"] == 0 for _method, params in rpc.writes)
+        )
+        self.assertEqual(
+            json.loads(catalog.path.read_text())["items"][key]["progress"]["position"],
+            0,
+        )
+
+    def test_first_zero_accepts_fresh_indexed_file_timestamp(self) -> None:
+        self._fresh_final_timestamp(indexed=True)
+
+    def test_first_zero_accepts_fresh_unindexed_file_timestamp(self) -> None:
+        self._fresh_final_timestamp(indexed=False)
+
+    def test_final_timestamp_cannot_replace_newer_catalogue_progress(self) -> None:
+        self._fresh_final_timestamp(indexed=False, newer_catalogue=True)
 
 
 if __name__ == "__main__":

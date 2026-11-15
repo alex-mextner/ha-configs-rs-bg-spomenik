@@ -821,12 +821,8 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         combined = metadata.get("ambiguous") and _parsing.multiple_filename_episodes(
             path.name, EPISODE
         )
-        if previous.get("identity_basis") == "native_file" or (
-            not combined
-            and (
-                previous.get("ambiguous") is True
-                or asset_key in previous.get("assets", {})
-            )
+        if _identity.retain_ingest_identity(
+            previous, asset_key, path, combined=bool(combined)
         ):
             metadata["content_key"] = legacy_key
             _identity.migrate_movie_title(
@@ -1909,6 +1905,7 @@ class MediaController(_torrent_module.TorrentOperations):
             getattr(self, "_native_import_edits", None),
             item["content_key"],
             native["lastplayed"],
+            reset=reset,
         ):
             item["native_edit_at"] = time.time()
             observed["edit_at"] = item["native_edit_at"]
@@ -1999,6 +1996,7 @@ class MediaController(_torrent_module.TorrentOperations):
                 native,
                 observations,
                 has_position="position" in (details.get("resume") or {}),
+                current_lastplayed=item.get("progress", {}).get("lastplayed", 0),
             )
             if progress is None:
                 return

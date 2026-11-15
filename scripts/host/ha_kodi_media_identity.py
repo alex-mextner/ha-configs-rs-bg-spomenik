@@ -20,12 +20,24 @@ PROVIDERS = ("tmdb", "tvdb", "imdb")
 
 
 def native_edit_wins_batch(
-    batch: dict[str, float] | None, content_key: str, lastplayed: float
+    batch: dict[str, float | None] | None,
+    content_key: str,
+    lastplayed: float,
+    *,
+    reset: bool = False,
 ) -> bool:
-    """Order competing timestamped edits only within the current native import."""
-    if batch is None or lastplayed <= 0:
+    """Preserve explicit resets before ranking timestamped playback edits."""
+    if batch is None:
         return True
-    if lastplayed < batch.get(content_key, 0):
+    if reset:
+        batch[content_key] = None
+        return True
+    previous = batch.get(content_key, 0)
+    if previous is None:
+        return False
+    if lastplayed <= 0:
+        return True
+    if lastplayed < previous:
         return False
     batch[content_key] = lastplayed
     return True
@@ -50,6 +62,7 @@ def native_final_progress(
     observations: list[JsonObject],
     *,
     has_position: bool,
+    current_lastplayed: float,
 ) -> JsonObject | None:
     """Require exact-file evidence before accepting an unconfirmed final zero."""
     position, count = native["position"], native["playcount"]
@@ -64,9 +77,14 @@ def native_final_progress(
         )
         for observed in observations
     )
+    newer = native["lastplayed"] > current_lastplayed and all(
+        native["lastplayed"] > observed.get("progress", {}).get("lastplayed", 0)
+        for observed in observations
+    )
     if position == 0 and not (
         increased
         or changed
+        or newer
         or saved.get("clock_confirmed")
         or saved.get("position", 0) > 0
     ):
@@ -258,6 +276,33 @@ def _fallback_compatible(metadata: JsonObject, item: JsonObject) -> bool:
     return bool(normal(metadata.get("title", ""))) and movie_key(
         metadata.get("title", ""), year
     ) == movie_key(item.get("title", ""), year)
+
+
+def retain_ingest_identity(
+    previous: JsonObject, asset_key: str, path: Path, *, combined: bool
+) -> bool:
+    """Retain exact native-file provenance through later identity enrichment."""
+    if previous.get("identity_basis") == "native_file":
+        return True
+    if not combined:
+        return previous.get("ambiguous") is True or asset_key in previous.get(
+            "assets", {}
+        )
+    native_id = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:24]
+    if previous.get("content_key") != "file:" + native_id:
+        return False
+    assets = previous.get("assets", {})
+    native = assets.get("legacy:" + native_id, {})
+    current = assets.get(asset_key, native)
+    return (
+        native.get("legacy") is True
+        and native.get("source_path") == str(path)
+        and native.get("library_path") == str(path)
+        and not native.get("superseded_by")
+        and native.get("superseded_asset_id") in (None, asset_key)
+        and current.get("source_path") == str(path)
+        and asset_claims_path(current, path)
+    )
 
 
 def migrate_movie_title(
