@@ -556,13 +556,17 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         if (
             retired
             or metadata["media_type"] != "series"
-            or not (_parsing.multiple_filename_episodes(Path(source).name, EPISODE))
+            or not any(
+                _parsing.multiple_filename_episodes(Path(value).name, EPISODE)
+                for value in (path, source)
+            )
         ):
             return self.resolve_identity(metadata), source
         context = _identity.combined_path_context(items, source)
         _torrent_module.prepare_path_identity(self.state, context, snapshot=snapshot)
         metadata = _identity.resolve_combined_path_metadata(metadata, items, context)
         _torrent_module.transfer_path_identity(self.state, metadata, context)
+        metadata = _identity.reconcile_combined_path(metadata, self.state, context)
         return metadata, source
 
     def _library_path(
@@ -1529,9 +1533,11 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         direct = _identity.current_path_owners(
             self.state["items"], path, bound_only=True
         )
-        if direct:
-            return (next(iter(direct)) if len(direct) == 1 else None), False
         retired = self.retired_alias_owners(path)
+        if direct and _identity.current_alias_precedes_history(
+            self.state["items"], path, direct, retired
+        ):
+            return (next(iter(direct)) if len(direct) == 1 else None), False
         if retired:
             return (next(iter(retired)) if len(retired) == 1 else None), True
         return self.find_path(path), False
@@ -1831,9 +1837,14 @@ class MediaController(_torrent_module.TorrentOperations):
                 _identity.normalize_migrated_native_title(
                     metadata, self.catalog.state["items"][existing_key]
                 )
-        metadata, native_file = self.catalog.resolve_path_metadata(
-            metadata, file, retired=retired_alias
-        )
+        try:
+            metadata, native_file = self.catalog.resolve_path_metadata(
+                metadata, file, retired=retired_alias
+            )
+        except (MediaError, ValueError) as error:
+            if _identity.native_path_refusal(error):
+                return None
+            raise
         key = metadata["content_key"]
         if not retired_alias:
             _identity.reconcile_native_path(self.catalog.state["items"], file, key)

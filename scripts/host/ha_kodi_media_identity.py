@@ -700,14 +700,12 @@ def _isolated_native_path(
     key, assets = item.get("content_key", ""), item.get("assets", {})
     if not key.startswith("file:") or content_ids({"content_key": key}) or not assets:
         return False
-    paths = _same_instance_paths(item, context["source"])
-    previous = context["previous_paths"].get(key)
-    if previous:
-        paths.add(previous)
+    previous = context["previous_paths"].get(key, context["source"])
+    paths = _same_instance_paths(item, previous) | {context["source"]}
     return all(
         any(native_source_matches_path(asset, path) for path in paths)
         for asset in assets.values()
-    ) and _combined_show_compatible(metadata, item)
+    ) and _combined_show_compatible(metadata, item, context)
 
 
 def _native_combined_key(
@@ -723,6 +721,9 @@ def _native_combined_key(
     if len(choices) == 1:
         return next(iter(choices))
     if choices:
+        relocated = _relocation_native_identity(choices, items, context)
+        if relocated:
+            return relocated
         message = "combined_native_identity_conflict"
         raise ValueError(message)
     base = "file:" + hashlib.sha256(context["source"].encode()).hexdigest()
@@ -926,7 +927,7 @@ def native_path_source(items: JsonObject, file: str | Path) -> str:
         str(Path(asset["source_path"]).resolve())
         for item in items.values()
         for asset in item.get("assets", {}).values()
-        if not (asset.get("superseded_by") or asset.get("superseded_asset_id"))
+        if _current_path_witness(item["assets"], asset)
         and native_source_matches_path(asset, probe)
     }
     if len(sources) > 1:
@@ -959,7 +960,9 @@ def _untyped_native_file(item: JsonObject) -> bool:
     )
 
 
-def _combined_show_compatible(metadata: JsonObject, item: JsonObject) -> bool:
+def _combined_show_compatible(
+    metadata: JsonObject, item: JsonObject, context: JsonObject
+) -> bool:
     if _untyped_native_file(item):
         return True
     if item.get("media_type") != "series":
@@ -967,9 +970,17 @@ def _combined_show_compatible(metadata: JsonObject, item: JsonObject) -> bool:
     left, right = show_ids(metadata), show_ids(item)
     if left and right:
         return _compatible_ids(left, right)
-    if right and not left:
+    if _show_matches(metadata, item):
         return True
-    return bool(metadata.get("_filename_title")) or _show_matches(metadata, item)
+    continuity = _combined_path_continuity(item, context)
+    if (
+        _missing_show_evidence(metadata)
+        and _missing_show_evidence(item)
+        and context["owners"] == {item["content_key"]}
+        and (context["snapshot"] is None or continuity)
+    ):
+        return True
+    return continuity and bool((right and not left) or metadata.get("_filename_title"))
 
 
 def _same_instance_paths(item: JsonObject, source: str) -> set[str]:
@@ -1124,3 +1135,169 @@ def native_alias_unverified(items: JsonObject, file: str | Path) -> bool:
         items, probe
     )
     return uncertain and len(current_path_owners(items, probe, bound_only=True)) != 1
+
+
+def _combined_path_continuity(item: JsonObject, context: JsonObject) -> bool:
+    key = item["content_key"]
+    if key in context.get("continuity", set()):
+        return True
+    assets = item.get("assets", {})
+    return (
+        context["snapshot"] is not None
+        and key in context["owners"]
+        and bool(assets)
+        and all(asset.get("legacy") for asset in assets.values())
+        and any(_current_path_witness(assets, asset) for asset in assets.values())
+    )
+
+
+def reconcile_combined_path(
+    metadata: JsonObject, state: JsonObject, context: JsonObject
+) -> JsonObject:
+    """Reconcile proven relocation history and show groups after move validation."""
+    items = state["items"]
+    members = context.get("relocation_members", [])
+    if members:
+        metadata = _reconcile_members(
+            metadata, [items[key] for key in members], items, state["torrents"]
+        )
+    _canonical_show(metadata, items)
+    return metadata
+
+
+def native_path_refusal(error: Exception) -> bool:
+    """Identify validation refusals that precede all native row mutations."""
+    return str(error) in {
+        "native_source_unverified",
+        "combined_native_source_conflict",
+        "combined_native_identity_conflict",
+        "combined_asset_owner_conflict",
+        "combined_asset_instance_unverified",
+        "combined_asset_duplicate_conflict",
+    }
+
+
+def _missing_show_evidence(item: JsonObject) -> bool:
+    return not show_ids(item) and normal(item.get("show_title", "")) in {
+        "",
+        "unknown show",
+    }
+
+
+def current_alias_precedes_history(
+    items: JsonObject, path: str | Path, direct: set[str], retired: set[str]
+) -> bool:
+    """Prefer raw ownership, proved retargets, and exact structural split receipts."""
+    retired = retired - direct
+    if len(direct) != 1 or not retired:
+        return True
+    current = items[next(iter(direct))]
+    if any(
+        asset.get("source_path") == str(path)
+        and _current_path_witness(current["assets"], asset)
+        for asset in current["assets"].values()
+    ):
+        return True
+    historical = [
+        items[key]
+        for key in retired
+        if any(
+            asset.get("library_path") == str(path)
+            and native_source_matches_path(asset, path)
+            for asset in items[key]["assets"].values()
+        )
+    ]
+    if not historical:
+        return Path(path).exists() or Path(path).is_symlink()
+    return all(_structural_alias_split(current, item, path) for item in historical)
+
+
+def _structural_alias_split(
+    current: JsonObject, previous: JsonObject, path: str | Path
+) -> bool:
+    key = current["content_key"]
+    if (
+        current.get("media_type") != "series"
+        or not current.get("ambiguous")
+        or not key.startswith("file:")
+        or content_ids({"content_key": key})
+        or previous.get("media_type") != "series"
+    ):
+        return False
+    for asset_key, asset in current["assets"].items():
+        historical = previous["assets"].get("retired:" + asset_key, {})
+        if not _split_alias_asset(key, asset, historical, path):
+            continue
+        source = asset["source_path"]
+        isolated = all(
+            native_source_matches_path(row, source)
+            for row in current["assets"].values()
+        )
+        mixed = bool(content_ids(previous)) or _numbered_series_episode(previous)
+        mixed = mixed or any(
+            not native_source_matches_path(row, source)
+            for row in previous["assets"].values()
+        )
+        if isolated and mixed:
+            return True
+    return False
+
+
+def _split_alias_asset(
+    key: str, asset: JsonObject, historical: JsonObject, path: str | Path
+) -> bool:
+    return bool(
+        asset.get("owned_link")
+        and asset.get("library_path") == str(path)
+        and not (asset.get("superseded_by") or asset.get("superseded_asset_id"))
+        and historical.get("superseded_by") == key
+        and historical.get("source_path") == asset.get("source_path")
+        and historical.get("torrent_instance") == asset.get("torrent_instance")
+        and native_source_matches_path(asset, path)
+    )
+
+
+def _relocation_native_identity(
+    choices: set[str], items: JsonObject, context: JsonObject
+) -> str | None:
+    original = choices & context["previous_paths"].keys()
+    if len(original) != 1:
+        return None
+    key = next(iter(original))
+    destinations = choices - {key}
+    if not all(
+        _native_relocation_destination(items[other], items[key], context)
+        for other in destinations
+    ):
+        return None
+    context["relocation_members"] = [key, *sorted(destinations)]
+    return key
+
+
+def _native_relocation_destination(
+    item: JsonObject, original: JsonObject, context: JsonObject
+) -> bool:
+    assets = item.get("assets", {})
+    if (
+        item["content_key"] in context["mapped_keys"]
+        or content_ids(item)
+        or item.get("merged_histories")
+        or not assets
+    ):
+        return False
+    if not all(
+        asset.get("legacy")
+        and not (asset.get("superseded_by") or asset.get("superseded_asset_id"))
+        and native_source_matches_path(asset, context["source"])
+        for asset in assets.values()
+    ):
+        return False
+    if not all(
+        key.startswith("file:") and not content_ids({"content_key": key})
+        for key in item.get("content_aliases", [])
+    ):
+        return False
+    return _untyped_native_file(item) or (
+        _evidence_compatible(original, item)
+        and (_show_matches(original, item) or _missing_show_evidence(item))
+    )

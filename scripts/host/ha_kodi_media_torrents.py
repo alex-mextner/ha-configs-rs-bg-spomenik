@@ -2145,10 +2145,15 @@ def prepare_path_identity(
 ) -> None:
     """Admit a relocation only through the existing verified-instance authority."""
     context["snapshot"] = snapshot
+    context["mapped_keys"] = _mapped_identity_keys(state)
     if snapshot is None:
+        context["continuity"] = _path_identity_continuity(state, context)
         return
     torrent, index = snapshot
     asset_key = str(torrent["hashString"]).lower() + ":" + str(index)
+    context["moves"] = {
+        key: owners for key, owners in context["moves"].items() if key == asset_key
+    }
     copies = {
         key: item["assets"][asset_key]
         for key, item in state["items"].items()
@@ -2170,6 +2175,7 @@ def prepare_path_identity(
     if verified_asset_relocation(asset, torrent, Path(context["source"])):
         context["previous_paths"][key] = asset["source_path"]
         context["owners"].add(key)
+    context["continuity"] = _path_identity_continuity(state, context)
 
 
 def _path_move_instance(
@@ -2263,3 +2269,30 @@ def _validate_path_target(
     if copies and (set(copies) != {key} or copies[key].get("superseded_by") != owner):
         message = "combined_asset_duplicate_conflict"
         raise MediaError(message)
+
+
+def _path_identity_continuity(state: JsonObject, context: JsonObject) -> set[str]:
+    owners = set()
+    for asset_key, candidates in context["moves"].items():
+        if len(candidates) != 1:
+            continue
+        key = candidates[0]
+        asset = state["items"][key]["assets"][asset_key]
+        if not _path_move_instance(state, asset, context):
+            continue
+        snapshot = context["snapshot"]
+        if snapshot is not None and asset.get("torrent_instance") not in (
+            None,
+            asset_instance(snapshot[0]),
+        ):
+            continue
+        owners.add(key)
+    return owners
+
+
+def _mapped_identity_keys(state: JsonObject) -> set[str]:
+    return {
+        key
+        for row in state["torrents"].values()
+        for key in row.get("file_keys", {}).values()
+    }
