@@ -127,12 +127,15 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
         self, expected_revision: str, *, route_focus: bool = False
     ) -> dict[str, str]:
         """Focus this accepted projector wake before waiting for its player."""
+        context = self._context
+
         async def focus() -> None:
             await self.hass.services.async_call(
                 "script",
                 "remote_mode_select_pair",
-                {"pair": "projector"},
+                {"pair": "projector", "lease_seconds": 300},
                 blocking=True,
+                context=context,
             )
 
         revision = await async_guarded_wake(

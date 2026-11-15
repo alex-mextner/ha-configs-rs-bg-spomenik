@@ -129,6 +129,42 @@ class NativeHistoryEditTests(baseline.NativeResumeClearTests):
     def test_later_edit_on_restored_encode_is_honored_in_reverse_order(self) -> None:
         self._next_encode_edit(reverse=True)
 
+    def _competing_native_edits(self, *, reverse: bool) -> None:
+        item = self._establish()
+        first, second = self.rows
+        first["title"], second["title"] = "First native title", "Second native title"
+        first["resume"]["position"] = 300
+        first["lastplayed"] = "2020-01-03 10:00:00"
+        second["resume"]["position"] = 450
+        second["lastplayed"] = "2020-01-03 10:00:30"
+        if reverse:
+            self.rows.reverse()
+        self.controller.import_library(restore=False)
+        self.assertEqual(item["progress"]["position"], 450)
+        self.assertEqual(item["title"], self.rows[-1]["title"])
+        self.assertEqual(self.setters, [])
+        observations = item["native_observations"]
+        self.assertEqual(observations["movies:1"]["progress"]["position"], 300)
+        self.assertEqual(observations["movies:2"]["progress"]["position"], 450)
+        self.assertGreater(
+            observations["movies:2"]["progress"]["lastplayed"],
+            observations["movies:1"]["progress"]["lastplayed"],
+        )
+        item = self._reload_saved_catalogue()
+        self.now.return_value += 30
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"]["position"], 450)
+        self.assertEqual([row["resume"]["position"] for row in self.rows], [450, 450])
+        self.assertTrue(self.setters)
+        self.assertTrue(all(call["resume"]["position"] == 450 for call in self.setters))
+        self.assertFalse(any(call["movieid"] == 2 for call in self.setters))
+
+    def test_newest_competing_edit_wins_in_native_order(self) -> None:
+        self._competing_native_edits(reverse=False)
+
+    def test_newest_competing_edit_wins_in_reverse_order(self) -> None:
+        self._competing_native_edits(reverse=True)
+
 
 if __name__ == "__main__":
     unittest.main()

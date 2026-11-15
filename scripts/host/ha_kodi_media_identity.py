@@ -19,6 +19,65 @@ JsonObject = dict[str, Any]
 PROVIDERS = ("tmdb", "tvdb", "imdb")
 
 
+def native_edit_wins_batch(
+    batch: dict[str, float] | None, content_key: str, lastplayed: float
+) -> bool:
+    """Order competing timestamped edits only within the current native import."""
+    if batch is None or lastplayed <= 0:
+        return True
+    if lastplayed < batch.get(content_key, 0):
+        return False
+    batch[content_key] = lastplayed
+    return True
+
+
+def native_observation_changed(
+    row: JsonObject, observed: JsonObject, native: JsonObject
+) -> bool:
+    """Recognize a changed observation only for the same native file."""
+    return bool(
+        observed.get("file") == row.get("file")
+        and any(
+            native[field] != observed.get("progress", {}).get(field)
+            for field in ("position", "playcount", "lastplayed")
+        )
+    )
+
+
+def native_final_progress(
+    saved: JsonObject,
+    native: JsonObject,
+    observations: list[JsonObject],
+    *,
+    has_position: bool,
+) -> JsonObject | None:
+    """Require exact-file evidence before accepting an unconfirmed final zero."""
+    position, count = native["position"], native["playcount"]
+    increased = count > saved.get("playcount", 0)
+    valid_resume = has_position and native["total"] > 0
+    if not (valid_resume or position > 0 or increased):
+        return None
+    changed = any(
+        any(
+            native[field] != observed.get("progress", {}).get(field, native[field])
+            for field in ("position", "playcount")
+        )
+        for observed in observations
+    )
+    if position == 0 and not (
+        increased
+        or changed
+        or saved.get("clock_confirmed")
+        or saved.get("position", 0) > 0
+    ):
+        return None
+    return {
+        "position": position,
+        "total": native["total"] or saved["total"],
+        "playcount": count,
+    }
+
+
 def native_progress_reset(
     row: JsonObject,
     observed: JsonObject,
@@ -219,6 +278,11 @@ def migrate_movie_title(
         and metadata.get("title") == fallback_title
         and previous.get("year") == metadata.get("year")
     ):
+        previous["container_title_migration"] = {
+            "legacy_title": legacy_title,
+            "fallback_title": fallback_title,
+            "year": metadata.get("year"),
+        }
         previous["title"] = fallback_title
 
 
@@ -699,3 +763,23 @@ def preferred_series_show(
             return show
     message = "next_episode_not_downloaded"
     raise error_type(message)
+
+
+def normalize_migrated_native_title(metadata: JsonObject, previous: JsonObject) -> None:
+    """Accept a recorded container-title upgrade only for its proven native path."""
+    migration = previous.get("container_title_migration")
+    if (
+        not isinstance(migration, dict)
+        or metadata.get("media_type") != "movies"
+        or previous.get("media_type") != "movies"
+        or previous.get("identity_basis") != "normalized_title"
+        or content_ids(previous)
+        or content_ids(metadata)
+    ):
+        return
+    if (
+        metadata.get("title") == migration.get("legacy_title")
+        and previous.get("title") == migration.get("fallback_title")
+        and previous.get("year") == metadata.get("year") == migration.get("year")
+    ):
+        metadata["title"] = previous["title"]

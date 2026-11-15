@@ -256,7 +256,13 @@ class SamsungTvMediaPlayer(CoordinatorEntity[SamsungPowerCoordinator], MediaPlay
         else:
             await self._async_power(target)
 
-    async def async_wake_if_current(self, expected_revision: str) -> dict[str, str]:
+    async def async_wake_if_current(
+        self, expected_revision: str, *, route_focus: bool = False
+    ) -> dict[str, str]:
+        """Keep projector-only routing separate from TV wake acceptance."""
+        if route_focus:
+            message = "Remote focus routing is supported only for the projector"
+            raise HomeAssistantError(message)
         revision = await async_guarded_wake(
             self.runtime, self.runtime.tv_power_pair, expected_revision
         )

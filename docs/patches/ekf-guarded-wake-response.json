@@ -1,6 +1,6 @@
 {
   "base_commit": "d2dd79e5e9f90ad104dfe77054fd7486ff473360",
-  "patch_sha256": "0d4b3c511df193577e803f6dc38351f747d31954b456692db79e92e2a8765251",
+  "patch_sha256": "54fee64ca0cb64c8e024ed6c3cdc2a53f143c2ea7fdd98826ba9cea0fba0a325",
   "files": [
     {
       "path": "custom_components/ekf_appliances/__init__.py",
@@ -20,12 +20,12 @@
     {
       "path": "custom_components/ekf_appliances/media_player.py",
       "base_sha256": "37287b5e53e4e0e0f4cf4a71ef9753cf2b90962969349b338d42700b10b2995f",
-      "new_sha256": "02b86369c70af79a0629a9c87633f57620766e012a89ef5b2598adbdc4dc8d9c"
+      "new_sha256": "9e82372fd6ae5dcd13a309d885806fe49429838fcb60bb02996480fb9feef365"
     },
     {
       "path": "custom_components/ekf_appliances/samsung_tv.py",
       "base_sha256": "933b882b26d60d541a1386b1b4d10921744ebc6d68cb43c53d969247e904f188",
-      "new_sha256": "01c6fa9a165d48fecf3a90fdb8fce6ab69c8da1dacd2ec78cf89bcf2648c9c43"
+      "new_sha256": "79d5e44b3fedcc1d1b754dbb01cba91ff9f7a4e6ab946a5f5254cbf3e1d2c96f"
     },
     {
       "path": "tests/ekf_appliances/test_power_wake_response.py",
@@ -40,7 +40,7 @@
     {
       "path": "tests/ekf_appliances/test_host_accepted_wake_focus.py",
       "base_sha256": null,
-      "new_sha256": "8d78276d7c7f21532b9784ced3511ec5b1c410e3662a12b585e3ca3c5b0ef9d9"
+      "new_sha256": "f00567e8d73d090e7f9d5feafcc98bae96c2bca6ba1789f3a1ba8b376665e268"
     }
   ]
 }

@@ -292,9 +292,10 @@ class NativeStateBoundaryTests(unittest.TestCase):
             controller.import_library(restore=False)
         else:
             catalog.add_local([file], "movies")
+            controller.import_file_history([row])
         key = catalog.find_path(file)
         self.assertIsNotNone(key)
-        catalog.progress(key, position=900, total=1200, playcount=0, now=100)
+        self.assertEqual(catalog.state["items"][key]["progress"]["position"], 900)
         before = dict(catalog.state["items"][key]["progress"])
         controller.capture()
         self.assertEqual(catalog.state["items"][key]["progress"], before)
@@ -320,6 +321,97 @@ class NativeStateBoundaryTests(unittest.TestCase):
             for watched in (False, True):
                 with self.subTest(indexed=indexed, watched=watched):
                     self._first_zero_clock_then_stop(indexed=indexed, watched=watched)
+
+    def _stale_zero_after_capture(self, *, confirmed_clock: bool) -> None:
+        files = [self.root / name for name in ("Encode.A.mkv", "Encode.B.mkv")]
+        for file in files:
+            file.write_bytes(b"complete synthetic video")
+        rows = [
+            {
+                "movieid": index + 1,
+                "file": str(file),
+                "title": "Shared Movie",
+                "year": 2020,
+                "uniqueid": {"tmdb": "42"},
+                "playcount": 0,
+                "lastplayed": "2020-01-02 10:00:00" if index == 0 else "",
+                "resume": {"position": 731 if index == 0 else 0, "total": 2400},
+            }
+            for index, file in enumerate(files)
+        ]
+        playing = True
+        sampled = confirmed_clock
+        calls: list[str] = []
+
+        def rpc(method: str, params: dict[str, Any]) -> Any:
+            calls.append(method)
+            collections = {
+                "VideoLibrary.GetTVShows": {"tvshows": []},
+                "VideoLibrary.GetEpisodes": {"episodes": []},
+                "VideoLibrary.GetMovies": {"movies": rows},
+            }
+            if method in collections:
+                return collections[method]
+            if method == "Player.GetActivePlayers":
+                return [{"playerid": 1, "type": "video"}] if playing else []
+            if method == "Player.GetItem":
+                return {"item": {"file": str(files[1])}}
+            if method == "Player.GetProperties":
+                return {
+                    "time": {"seconds": 5} if sampled else {},
+                    "totaltime": {"minutes": 40} if sampled else {},
+                    "speed": 1,
+                }
+            if method == "Files.GetFileDetails":
+                self.assertEqual(params["file"], str(files[1]))
+                return {"filedetails": rows[1]}
+            raise AssertionError(method)
+
+        catalog = self.media.MediaCatalog(
+            self.root / "state",
+            self.root / "library",
+            self.root / "archive",
+            minimum_size=1,
+        )
+        controller = self.media.MediaController(
+            catalog, self.media.MediaServices(rpc, None, list, lambda: True, Mock())
+        )
+        controller.import_library(restore=False)
+        key = catalog.find_path(files[1])
+        self.assertEqual(key, catalog.find_path(files[0]))
+        item = catalog.state["items"][key]
+        self.assertEqual(item["progress"]["position"], 731)
+        observed = item["native_observations"]["movies:2"]["progress"].copy()
+        self.assertEqual(observed["position"], 0)
+        controller.capture()
+        if confirmed_clock:
+            self.assertEqual(item["progress"]["position"], 5)
+            sampled = False
+            controller.capture()
+        before = item["progress"].copy()
+        self.assertIsNotNone(controller.active)
+        self.assertEqual(controller.active["file"], str(files[1]))
+        playing = False
+        controller.capture()
+        self.assertIsNone(controller.active)
+        self.assertEqual(calls.count("Files.GetFileDetails"), 1)
+        if confirmed_clock:
+            self.assertEqual(item["progress"]["position"], 0)
+        else:
+            self.assertEqual(item["progress"], before)
+            self.assertEqual(item["progress"]["position"], 731)
+            self.assertEqual(
+                item["native_observations"]["movies:2"]["progress"], observed
+            )
+            self.assertEqual(
+                json.loads(catalog.path.read_text())["items"][key]["progress"], before
+            )
+
+    def test_first_zero_rejects_unchanged_other_encode_bookmark(self) -> None:
+        self._stale_zero_after_capture(confirmed_clock=False)
+
+    def test_confirmed_clock_survives_later_zero_before_finalization(self) -> None:
+        self._stale_zero_after_capture(confirmed_clock=True)
 
 
 if __name__ == "__main__":
