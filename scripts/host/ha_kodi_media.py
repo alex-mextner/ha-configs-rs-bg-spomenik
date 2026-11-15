@@ -415,9 +415,13 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
                 if combined
                 else self._retain_native_numbering(metadata, path, torrent)
             )
+        movie_metadata = self._movie_metadata(torrent, title, local, path, relative)
         return {
             "ambiguous": False,
-            **self._movie_metadata(torrent, title, local, path, relative),
+            **movie_metadata,
+            "_filename_type_fallback": local is None
+            and source.get("media_type") not in {"series", "movies"}
+            and movie_metadata.get("identity_basis") == "normalized_title",
         }
 
     def _episode_metadata(
@@ -552,18 +556,22 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
     ) -> tuple[JsonObject, str]:
         """Resolve both ingress paths before retiring or moving any current asset."""
         items = self.state["items"]
+        filename_fallback = metadata.pop("_filename_type_fallback", False)
         source = str(path) if retired else _identity.native_path_source(items, path)
-        if (
-            retired
-            or metadata["media_type"] != "series"
-            or not any(
-                _parsing.multiple_filename_episodes(Path(value).name, EPISODE)
-                for value in (path, source)
-            )
-        ):
+        if retired or (metadata["media_type"] != "series" and not filename_fallback):
+            return self.resolve_identity(metadata), source
+        labels = {
+            value
+            for value in _identity.native_path_labels(items, path, source)
+            if _parsing.multiple_filename_episodes(Path(value).name, EPISODE)
+        }
+        if not labels:
             return self.resolve_identity(metadata), source
         context = _identity.combined_path_context(items, source)
         _torrent_module.prepare_path_identity(self.state, context, snapshot=snapshot)
+        if not labels & _identity.native_path_labels(items, path, source, context):
+            return self.resolve_identity(metadata), source
+        metadata = _identity.recorded_series_metadata(metadata, items, context)
         metadata = _identity.resolve_combined_path_metadata(metadata, items, context)
         _torrent_module.transfer_path_identity(self.state, metadata, context)
         metadata = _identity.reconcile_combined_path(metadata, self.state, context)
@@ -1762,35 +1770,7 @@ class MediaController(_torrent_module.TorrentOperations):
     def _native_metadata(
         row: JsonObject, kind: str, show_map: dict[int, JsonObject]
     ) -> JsonObject:
-        aliases = _identity.provider_ids(row.get("uniqueid"))
-        provider = _provider_id(aliases)
-        metadata = {
-            "media_type": kind,
-            "title": row.get("title") or Path(row["file"]).stem,
-            "provider_key": provider,
-            "provider_ids": aliases,
-            "identity_basis": "provider" if provider else "normalized_title",
-        }
-        if kind == "movies":
-            metadata["year"] = _number(row.get("year"))
-            metadata["content_key"] = "movie:" + (
-                provider or _movie_key(metadata["title"], metadata["year"])
-            )
-            return metadata
-        show = show_map.get(row.get("tvshowid"), {})
-        show_title = show.get("title") or row.get("showtitle") or "Unknown show"
-        show_key = _provider_id(show.get("uniqueid") or {}) or "title:" + _normal(
-            show_title
-        )
-        if not provider and not show_key.startswith("title:"):
-            metadata["identity_basis"] = "show_provider"
-        metadata.update(
-            show_key=show_key,
-            show_provider_ids=_identity.provider_ids(show.get("uniqueid")),
-            show_title=show_title,
-            aired=row.get("firstaired") or "",
-        )
-        return _identity.native_episode_metadata(metadata, row)
+        return _identity.native_metadata(row, kind, show_map, _number)
 
     @staticmethod
     def _native_progress(row: JsonObject) -> JsonObject:
@@ -1830,7 +1810,9 @@ class MediaController(_torrent_module.TorrentOperations):
         if _identity.native_alias_unverified(self.catalog.state["items"], file):
             return None
         kind = metadata["media_type"]
-        existing_key, retired_alias = self.catalog.native_path_owner(file)
+        existing_key, retired_alias = _identity.native_metadata_owner(
+            self.catalog.state, file, metadata, self.catalog.native_path_owner(file)
+        )
         if existing_key:
             metadata["content_key"] = existing_key
             if not retired_alias:

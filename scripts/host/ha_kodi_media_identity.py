@@ -721,7 +721,7 @@ def _native_combined_key(
     if len(choices) == 1:
         return next(iter(choices))
     if choices:
-        relocated = _relocation_native_identity(choices, items, context)
+        relocated = _relocation_native_identity(choices, items, context, metadata)
         if relocated:
             return relocated
         message = "combined_native_identity_conflict"
@@ -975,7 +975,6 @@ def _combined_show_compatible(
     continuity = _combined_path_continuity(item, context)
     if (
         _missing_show_evidence(metadata)
-        and _missing_show_evidence(item)
         and context["owners"] == {item["content_key"]}
         and (context["snapshot"] is None or continuity)
     ):
@@ -1023,17 +1022,13 @@ def resolve_combined_path_metadata(
     previous = items.get(key, {})
     metadata["content_key"] = key
     if previous.get("media_type") == "series":
+        if metadata.get("_filename_title") or _missing_show_evidence(metadata):
+            metadata["show_title"] = previous["show_title"]
         metadata["show_provider_ids"] = {**show_ids(previous), **show_ids(metadata)}
         metadata["show_key"] = previous.get("show_key", metadata["show_key"])
-        if metadata.get("_filename_title"):
-            metadata["show_title"] = previous["show_title"]
         if metadata["show_provider_ids"]:
             metadata["identity_basis"] = "show_provider"
-    metadata["content_aliases"] = [
-        alias
-        for alias in previous.get("content_aliases", [])
-        if alias.startswith("file:") and not content_ids({"content_key": alias})
-    ]
+    metadata["content_aliases"] = _combined_content_aliases(previous)
     return metadata
 
 
@@ -1158,9 +1153,14 @@ def reconcile_combined_path(
     items = state["items"]
     members = context.get("relocation_members", [])
     if members:
+        metadata["show_provider_ids"] = dict(context["relocation_show_ids"])
         metadata = _reconcile_members(
             metadata, [items[key] for key in members], items, state["torrents"]
         )
+        metadata["content_aliases"] = _combined_content_aliases(
+            items[metadata["content_key"]]
+        )
+        metadata = _combined_metadata(metadata, context["source"])
     _canonical_show(metadata, items)
     return metadata
 
@@ -1229,10 +1229,7 @@ def _structural_alias_split(
         if not _split_alias_asset(key, asset, historical, path):
             continue
         source = asset["source_path"]
-        isolated = all(
-            native_source_matches_path(row, source)
-            for row in current["assets"].values()
-        )
+        isolated = _split_assets_isolated(current, source, historical)
         mixed = bool(content_ids(previous)) or _numbered_series_episode(previous)
         mixed = mixed or any(
             not native_source_matches_path(row, source)
@@ -1251,14 +1248,16 @@ def _split_alias_asset(
         and asset.get("library_path") == str(path)
         and not (asset.get("superseded_by") or asset.get("superseded_asset_id"))
         and historical.get("superseded_by") == key
-        and historical.get("source_path") == asset.get("source_path")
-        and historical.get("torrent_instance") == asset.get("torrent_instance")
+        and _retained_split_observation(asset, historical)
         and native_source_matches_path(asset, path)
     )
 
 
 def _relocation_native_identity(
-    choices: set[str], items: JsonObject, context: JsonObject
+    choices: set[str],
+    items: JsonObject,
+    context: JsonObject,
+    metadata: JsonObject,
 ) -> str | None:
     original = choices & context["previous_paths"].keys()
     if len(original) != 1:
@@ -1270,7 +1269,12 @@ def _relocation_native_identity(
         for other in destinations
     ):
         return None
-    context["relocation_members"] = [key, *sorted(destinations)]
+    members = [key, *sorted(destinations)]
+    aliases = _show_aliases(metadata, [items[member] for member in members])
+    if aliases is None:
+        return None
+    context["relocation_members"] = members
+    context["relocation_show_ids"] = aliases
     return key
 
 
@@ -1300,4 +1304,178 @@ def _native_relocation_destination(
     return _untyped_native_file(item) or (
         _evidence_compatible(original, item)
         and (_show_matches(original, item) or _missing_show_evidence(item))
+    )
+
+
+def native_path_labels(
+    items: JsonObject,
+    path: str | Path,
+    source: str,
+    context: JsonObject | None = None,
+) -> set[str]:
+    """Use recorded file labels only while their frozen source still has a witness."""
+    labels = {str(path), source}
+    for item in items.values():
+        if (
+            context is not None
+            and context["snapshot"] is not None
+            and not _combined_path_continuity(item, context)
+        ):
+            continue
+        assets = item.get("assets", {})
+        for asset in assets.values():
+            label = asset.get("library_path")
+            if (
+                label
+                and _current_path_witness(assets, asset)
+                and native_source_matches_path(asset, source)
+                and native_source_matches_path(asset, label)
+            ):
+                labels.add(label)
+    return labels
+
+
+def _combined_content_aliases(item: JsonObject) -> list[str]:
+    return [
+        alias
+        for alias in item.get("content_aliases", [])
+        if alias.startswith("file:") and not content_ids({"content_key": alias})
+    ]
+
+
+def _retained_split_observation(asset: JsonObject, historical: JsonObject) -> bool:
+    current = asset.get("torrent_instance")
+    previous = historical.get("torrent_instance")
+    source = historical.get("source_path")
+    if source == asset.get("source_path") and previous == current:
+        return True
+    if (
+        not previous
+        or not current
+        or previous.get("added_at") != current.get("added_at")
+    ):
+        return False
+    if previous.get("daemon_epoch") == current.get("daemon_epoch") and previous.get(
+        "id"
+    ) != current.get("id"):
+        return False
+    return {**previous, "source_path": source} in asset.get("retired_instances", [])
+
+
+def native_metadata_owner(
+    state: JsonObject,
+    path: str | Path,
+    metadata: JsonObject,
+    owner: tuple[str | None, bool],
+) -> tuple[str | None, bool]:
+    """Admit explicit current-show acknowledgement without changing stale aliases."""
+    previous, retired = owner
+    if (
+        not retired
+        or previous is None
+        or metadata["media_type"] != "series"
+        or _missing_show_evidence(metadata)
+    ):
+        return owner
+    items = state["items"]
+    direct = current_path_owners(items, path, bound_only=True)
+    if len(direct) != 1:
+        return owner
+    key = next(iter(direct))
+    current = items[key]
+    if not _show_matches(metadata, current) or _show_matches(metadata, items[previous]):
+        return owner
+    assets = current.get("assets", {})
+    sources = {
+        asset["source_path"]
+        for asset in assets.values()
+        if _current_path_witness(assets, asset)
+        and native_source_matches_path(asset, path)
+    }
+    if len(sources) != 1:
+        return owner
+    context = combined_path_context(items, next(iter(sources)))
+    context["snapshot"] = None
+    if current.get("ambiguous") and _isolated_native_path(current, context, metadata):
+        return key, False
+    return owner
+
+
+def native_metadata(
+    row: JsonObject,
+    kind: str,
+    show_map: dict[int, JsonObject],
+    number: Callable[[Any], int],
+) -> JsonObject:
+    """Project native rows with the existing catalogue metadata semantics."""
+    aliases = provider_ids(row.get("uniqueid"))
+    provider = preferred_id(aliases)
+    metadata = {
+        "media_type": kind,
+        "title": row.get("title") or Path(row["file"]).stem,
+        "provider_key": provider,
+        "provider_ids": aliases,
+        "identity_basis": "provider" if provider else "normalized_title",
+    }
+    if kind == "movies":
+        metadata["year"] = number(row.get("year"))
+        metadata["content_key"] = "movie:" + (
+            provider or movie_key(metadata["title"], metadata["year"])
+        )
+        return metadata
+    show = show_map.get(row.get("tvshowid"), {})
+    show_title = show.get("title") or row.get("showtitle") or "Unknown show"
+    show_key = preferred_id(show.get("uniqueid") or {}) or "title:" + normal(show_title)
+    if not provider and not show_key.startswith("title:"):
+        metadata["identity_basis"] = "show_provider"
+    metadata.update(
+        show_key=show_key,
+        show_provider_ids=provider_ids(show.get("uniqueid")),
+        show_title=show_title,
+        aired=row.get("firstaired") or "",
+    )
+    return native_episode_metadata(metadata, row)
+
+
+def recorded_series_metadata(
+    metadata: JsonObject, items: JsonObject, context: JsonObject
+) -> JsonObject:
+    """Recover a series type from admitted filename-fallback continuity."""
+    if metadata["media_type"] == "series":
+        return metadata
+    candidates = [
+        item
+        for key, item in items.items()
+        if key in context["owners"]
+        and item.get("media_type") == "series"
+        and item.get("ambiguous")
+        and _combined_path_continuity(item, context)
+        and _isolated_native_path(item, context, item)
+    ]
+    if len(candidates) != 1:
+        message = "combined_native_identity_conflict"
+        raise ValueError(message)
+    previous = candidates[0]
+    metadata = {
+        key: value
+        for key, value in metadata.items()
+        if key not in {"year", "automatic_select"}
+    }
+    return {
+        **metadata,
+        "media_type": "series",
+        "show_key": previous["show_key"],
+        "show_title": previous["show_title"],
+        "show_provider_ids": dict(show_ids(previous)),
+        "_filename_title": True,
+    }
+
+
+def _split_assets_isolated(
+    current: JsonObject, source: str, historical: JsonObject
+) -> bool:
+    paths = _same_instance_paths(current, source) | {historical["source_path"]}
+    return all(
+        any(native_source_matches_path(row, value) for value in paths)
+        for row in current["assets"].values()
     )
