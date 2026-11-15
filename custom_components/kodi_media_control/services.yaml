@@ -1,0 +1,28 @@
+context:
+  name: Read Kodi voice provisioning context
+  description: Admin-only installation identity and configured native transport. Keep the response private because a configured proxy can contain credentials.
+  fields:
+    smart_home_entry_id:
+      required: true
+      selector:
+        text:
+    station_entry_id:
+      required: true
+      selector:
+        text:
+expose:
+  name: Expose the two Kodi voice buttons
+  description: Admin-only atomic addition to a nonempty explicit include list. Rejects any live configuration drift.
+  fields:
+    smart_home_entry_id:
+      required: true
+      selector:
+        text:
+    station_entry_id:
+      required: true
+      selector:
+        text:
+    expected_revision:
+      required: true
+      selector:
+        text:

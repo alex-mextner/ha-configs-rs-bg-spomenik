@@ -137,8 +137,10 @@ script:
             {% set value = raw_path_value %}
             {{ value if value.startswith('/') else '' }}
           is_rutracker_topic: >-
-            {{ 'rutracker.org/forum/' in torrent_lower
-               and ('viewtopic.php' in torrent_lower or 'dl.php' in torrent_lower)
+            {{ torrent_value | regex_match(
+                 '^(?i:https://(?:www[.])?rutracker[.]org(?::443)?|'
+                 ~ 'http://(?:www[.])?rutracker[.]org(?::80)?)'
+                 ~ '/forum/(?:viewtopic|dl)[.]php[?]')
                and 't=' in torrent_lower }}
       - condition: template
         value_template: "{{ torrent_value | length > 0 }}"
@@ -158,6 +160,9 @@ script:
                   message: >-
                     {% if add_response.ok %}
                     Added {{ add_response.title | default(add_response.topic_id, true) }} to Transmission.
+                    {% if add_response.warning | default('', true) %}
+                    {{ add_response.warning }}
+                    {% endif %}
                     {% else %}
                     Failed: {{ add_response.error }}
                     {% endif %}
@@ -167,11 +172,17 @@ script:
               torrent: "{{ torrent_value }}"
               labels: "{{ labels_value }}"
               download_path: "{{ path_value }}"
-      - action: input_text.set_value
-        target:
-          entity_id: input_text.transmission_torrent
-        data:
-          value: ""
+      - if:
+          - condition: template
+            value_template: >-
+              {{ states('input_text.transmission_torrent') | trim == torrent_value
+                 and (add_response.ok | default(false) if is_rutracker_topic else true) }}
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.transmission_torrent
+            data:
+              value: ""
 
   transmission_pause_all:
     alias: Transmission pause all torrents
@@ -212,84 +223,35 @@ script:
   transmission_play_torrent:
     alias: Transmission play torrent in Kodi
     icon: mdi:kodi
-    mode: queued
+    mode: single
     fields:
       id:
         description: Transmission torrent id.
         example: 11
+      torrent_hash:
+        description: Exact Transmission torrent hash when available.
       name:
-        description: Transmission torrent name.
-        example: The.Big.Bang.Theory.1080p.BluRay.Rus.Eng.TeamHD
+        description: Torrent name retained for existing card callers.
       download_dir:
-        description: Transmission download directory.
-        example: /home/ultra/Downloads
+        description: Download directory retained for existing card callers.
       media_type:
-        description: series, movies, or auto.
-        example: series
+        description: Existing callers may provide a type; torrent selection uses auto.
     sequence:
       - variables:
-          entry_id: "01KVG98KSDY89B6XZBTXCGA56V"
-          torrent_id: "{{ id | default('', true) | string }}"
-          requested_name: "{{ name | default('', true) | string }}"
-          requested_download_dir: "{{ download_dir | default('', true) | string }}"
-          requested_media_type: "{{ media_type | default('auto', true) | string }}"
-          torrent_name: "{{ requested_name }}"
-          resolved_download_dir: "{{ requested_download_dir }}"
-          torrent_path: >-
-            {% set base = requested_download_dir | trim %}
-            {% set title = requested_name | trim %}
-            {{ base.rstrip('/') ~ '/' ~ title if base and title else '' }}
-      - choose:
-          - conditions: "{{ torrent_path | length <= 1 }}"
-            sequence:
-              - action: transmission.get_torrents
-                data:
-                  entry_id: "{{ entry_id }}"
-                  torrent_filter: all
-                response_variable: torrents_response
-              - variables:
-                  torrent_name: >-
-                    {% set ns = namespace(value=requested_name) %}
-                    {% for item_name, item in (torrents_response.torrents | default({})).items() %}
-                      {% if (item.id | int(0)) == (torrent_id | int(0)) %}
-                        {% set ns.value = item.name | default(item_name) %}
-                      {% endif %}
-                    {% endfor %}
-                    {{ ns.value }}
-                  resolved_download_dir: >-
-                    {% set ns = namespace(value='') %}
-                    {% for item_name, item in (torrents_response.torrents | default({})).items() %}
-                      {% if (item.id | int(0)) == (torrent_id | int(0)) %}
-                        {% set ns.value = item.download_dir | default('') %}
-                      {% endif %}
-                    {% endfor %}
-                    {{ ns.value }}
-                  torrent_path: >-
-                    {% set base = resolved_download_dir | trim %}
-                    {% set title = torrent_name | trim %}
-                    {{ base.rstrip('/') ~ '/' ~ title if base and title else '' }}
-      - condition: template
-        value_template: "{{ torrent_path | length > 1 }}"
-      - action: script.source_to_projector
-      - action: rest_command.host_kodi_start
-        continue_on_error: true
-      - action: rest_command.host_kodi_sync_library
+          selected_torrent_id: "{{ id | default(none) }}"
+          selected_torrent_hash: "{{ torrent_hash | default('', true) | string | trim }}"
+      - if: >-
+          {{ not selected_torrent_hash
+             and (selected_torrent_id is none or selected_torrent_id | string | trim == '') }}
+        then:
+          - stop: Для воспроизведения нужна выбранная раздача.
+            error: true
+      - action: script.kodi_media_on_projector
         data:
-          scan: false
-          start_kodi: false
-        continue_on_error: true
-      - action: rest_command.host_kodi_play_path
-        data:
-          path: "{{ torrent_path }}"
-          id: "{{ torrent_id }}"
-          name: "{{ torrent_name }}"
-          media_type: "{{ requested_media_type }}"
-      - action: persistent_notification.create
-        data:
-          title: Kodi
-          message: >-
-            Sent {{ torrent_name }} to Kodi. Media type is detected from RuTracker/Transmission data and file names:
-            {{ torrent_path }}
+          media_type: auto
+          next_episode: false
+          torrent_id: "{{ selected_torrent_id }}"
+          torrent_hash: "{{ selected_torrent_hash }}"
 
   rutracker_login_from_input:
     alias: RuTracker.org login from input
@@ -331,7 +293,7 @@ script:
           query: "{{ states('input_text.rutracker_search_query') }}"
           media_type: "{{ states('input_select.rutracker_media_type') }}"
           max_results: 8
-          verify_mode: transmission
+          verify_mode: quick
           verify_limit: 5
           verify_timeout: 25
           min_seeders: 1
@@ -340,8 +302,7 @@ script:
         data:
           title: RuTracker.org
           message: >-
-            Found {{ search_response.results | count }} candidates for
-            "{{ search_response.query }}".
+            {{ search_response.message }}
 
   rutracker_add_selected:
     alias: RuTracker.org add selected to Transmission
@@ -351,6 +312,10 @@ script:
       result_id:
         description: Optional result id returned by the latest RuTracker.org search.
         example: rt-6145884
+      search_timestamp:
+        description: Search generation captured when the displayed release was chosen.
+      release_token:
+        description: Immutable release token from the same displayed search result.
     sequence:
       - variables:
           selected_result_id: >-
@@ -369,6 +334,8 @@ script:
       - action: rutracker_transmission.add
         data:
           result_id: "{{ selected_result_id }}"
+          search_timestamp: "{{ search_timestamp | default('', true) }}"
+          release_token: "{{ release_token | default('', true) }}"
           download_dir: "{{ download_dir_value }}"
           labels: "{{ labels_value }}"
           paused: false
@@ -379,9 +346,12 @@ script:
           message: >-
             {% if add_response.ok %}
             Added {{ add_response.title | default(add_response.topic_id, true) }} to Transmission.
+            {{ add_response.warning | default('', true) }}
             {% else %}
             Failed: {{ add_response.error }}
             {% endif %}
+      - stop: Добавление обработано.
+        response_variable: add_response
 
 automation:
   - id: transmission_torrent_event_notifications

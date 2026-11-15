@@ -84,7 +84,7 @@ ingress:
         replace: '-ha"'
   transmission:
     require_admin: true
-    title: Transmission
+    # Accessible from the Torrents dashboard, without a duplicate sidebar entry.
     icon: mdi:download-network
     url: http://172.20.0.1:9091
     index: /transmission/web/
@@ -172,6 +172,8 @@ yandex_station:
 rutracker_transmission:
   host_login_url: !secret rutracker_browser_login_url
   host_actions_token: !secret host_actions_token
+  media_bridge_url: http://172.20.0.1:8787
+  media_bridge_token: !secret host_actions_token
 
 logger:
   default: info
@@ -193,7 +195,7 @@ lovelace:
       type: module
     - url: /local/community/transmission-card/transmission-card.js?v=20260619
       type: js
-    - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20260621d
+    - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20261114a
       type: module
   dashboards:
     3d-printers:

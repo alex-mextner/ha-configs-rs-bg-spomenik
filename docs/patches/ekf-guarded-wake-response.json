@@ -1,0 +1,36 @@
+{
+  "base_commit": "d2dd79e5e9f90ad104dfe77054fd7486ff473360",
+  "patch_sha256": "57351767d4abb4660d6a1484a755485d9bc118fd54d40bb05f7c7e9c28a0611d",
+  "files": [
+    {
+      "path": "custom_components/ekf_appliances/__init__.py",
+      "base_sha256": "48b55b4369b3f011f0c1e805a821463ff72c5a80581bdd1808db326be6d4bc67",
+      "new_sha256": "7f5ab4978445fc40415a4691afb76881cc3854b7cf1a29861af5bc94879ac484"
+    },
+    {
+      "path": "custom_components/ekf_appliances/power_pair.py",
+      "base_sha256": "299e01a9bf1e2f3443e0854dd235d3987bf83556dfc13acfeac17eadba0c65b6",
+      "new_sha256": "af54d130631b63e144dde9017a1023a5a1bfe4baac1145938e01eb2db88dc6eb"
+    },
+    {
+      "path": "custom_components/ekf_appliances/paired_media.py",
+      "base_sha256": "8955063709e19531098bf85ba8ae4582e827a22554c402392f22e0e3cb667432",
+      "new_sha256": "c75cc3af1faaab2cfd80aa4a469e0bad14923687cbc85eec0b558e7a18aa2deb"
+    },
+    {
+      "path": "custom_components/ekf_appliances/media_player.py",
+      "base_sha256": "37287b5e53e4e0e0f4cf4a71ef9753cf2b90962969349b338d42700b10b2995f",
+      "new_sha256": "f47ca5515f05acf617fe2b7d6fe1d12f0a2adc774c13c7d756b50d7df87e48b6"
+    },
+    {
+      "path": "custom_components/ekf_appliances/samsung_tv.py",
+      "base_sha256": "933b882b26d60d541a1386b1b4d10921744ebc6d68cb43c53d969247e904f188",
+      "new_sha256": "01c6fa9a165d48fecf3a90fdb8fce6ab69c8da1dacd2ec78cf89bcf2648c9c43"
+    },
+    {
+      "path": "tests/ekf_appliances/test_power_wake_response.py",
+      "base_sha256": null,
+      "new_sha256": "821b595e3acc68240ea1dc5f0693ecd49509da4910bac14a927021efc24393bc"
+    }
+  ]
+}

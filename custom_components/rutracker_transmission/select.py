@@ -7,7 +7,10 @@ from typing import Any
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
@@ -89,7 +92,7 @@ class RuTrackerResultSelect(SelectEntity):
 def _results(hass: HomeAssistant) -> list[dict[str, Any]]:
     runtime = hass.data.get(DOMAIN, {})
     payload = runtime.get("last_response", {})
-    return list(payload.get("results") or [])
+    return list(payload.get("results") or []) + list(payload.get("alternatives") or [])
 
 
 def _option_for(item: dict[str, Any]) -> str:

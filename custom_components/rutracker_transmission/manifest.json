@@ -3,6 +3,7 @@
   "name": "RuTracker.org Transmission",
   "codeowners": [],
   "dependencies": [],
+  "after_dependencies": ["transmission"],
   "documentation": "https://rutracker.org/forum",
   "iot_class": "cloud_polling",
   "requirements": [],

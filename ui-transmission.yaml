@@ -81,7 +81,7 @@ views:
             media_type_entity: input_select.rutracker_media_type
             default_media_type: series
             max_results: 8
-            verify_mode: transmission
+            verify_mode: quick
             verify_limit: 5
             verify_timeout: 25
             min_seeders: 1

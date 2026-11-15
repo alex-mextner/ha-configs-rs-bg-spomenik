@@ -1,0 +1,680 @@
+"""Reconcile media identities while retaining independent provider evidence."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+import re
+import unicodedata
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+JsonObject = dict[str, Any]
+PROVIDERS = ("tmdb", "tvdb", "imdb")
+
+
+def native_progress_reset(
+    row: JsonObject,
+    observed: JsonObject,
+    native: JsonObject,
+    *,
+    edited: bool,
+) -> bool:
+    """Recognize an observed count decrease or explicit bookmark clear."""
+    if row.get("_native_history_reset") is True and (not observed or edited):
+        return True
+    if not edited:
+        return False
+    previous = observed.get("progress", {})
+    return native["playcount"] < previous.get("playcount", 0) or (
+        native["position"] == 0 < previous.get("position", 0)
+    )
+
+
+def normal(value: str) -> str:
+    """Normalize a fallback display name without treating it as provider proof."""
+    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold()))
+
+
+def movie_key(title: str, year: Any) -> str:
+    """Keep same-title remakes separate when a reliable year is available."""
+    clean = re.sub(rf"(?<![0-9]){year}(?![0-9])", "", title) if year else title
+    return "title:" + normal(clean) + (f":year:{year}" if year else ":year:unknown")
+
+
+def provider_ids(value: Any) -> dict[str, str]:
+    """Retain every recognized identifier instead of only the preferred one."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        name: str(value[name]).strip()
+        for name in PROVIDERS
+        if isinstance(value.get(name), (str, int))
+        and not isinstance(value[name], bool)
+        and str(value[name]).strip()
+    }
+
+
+def preferred_id(ids: JsonObject) -> str:
+    """Choose a display/key preference while preserving the full identifier map."""
+    return next((f"{name}:{ids[name]}" for name in PROVIDERS if ids.get(name)), "")
+
+
+def _legacy_id(value: Any) -> dict[str, str]:
+    if not isinstance(value, str):
+        return {}
+    match = re.fullmatch(r"(tmdb|tvdb|imdb):([^:]+)", value)
+    return {match[1]: match[2]} if match else {}
+
+
+def content_ids(item: JsonObject) -> dict[str, str]:
+    """Read full evidence and migrate the older single-provider representation."""
+    stored = provider_ids(item.get("provider_ids"))
+    legacy = _legacy_id(item.get("provider_key")) or _legacy_id(
+        item.get("content_key", "").partition(":")[2]
+    )
+    return {**legacy, **stored}
+
+
+def content_provider(item: JsonObject) -> str:
+    """Return a preferred provider independently of a retained canonical key."""
+    return preferred_id(content_ids(item))
+
+
+def show_ids(item: JsonObject) -> dict[str, str]:
+    """Read show evidence independently of its stable catalogue grouping key."""
+    return {
+        **_legacy_id(item.get("show_key")),
+        **provider_ids(item.get("show_provider_ids")),
+    }
+
+
+def _compatible_ids(left: dict[str, str], right: dict[str, str]) -> bool:
+    if not left or not right:
+        return True
+    shared = left.keys() & right.keys()
+    return bool(shared) and all(left[name] == right[name] for name in shared)
+
+
+def _evidence_compatible(metadata: JsonObject, item: JsonObject) -> bool:
+    return _compatible_ids(content_ids(metadata), content_ids(item)) and (
+        metadata["media_type"] != "series"
+        or _compatible_ids(show_ids(metadata), show_ids(item))
+    )
+
+
+def identity_fingerprint(item: JsonObject) -> tuple[Any, ...] | None:
+    """Use conservative title/year or show/episode evidence only as a fallback."""
+    if (
+        item.get("ambiguous")
+        or item.get("automatic_select") is False
+        or item.get("identity_basis") == "native_file"
+    ):
+        return None
+    if item["media_type"] == "movies":
+        if not normal(item.get("title") or ""):
+            return None
+        try:
+            year = max(0, int(item.get("year") or 0))
+        except (ValueError, TypeError, OverflowError):
+            return None
+        return ("movies", movie_key(item["title"], year)) if year else None
+    if (
+        not normal(item.get("show_title") or "")
+        or item.get("show_title") == "Unknown show"
+    ):
+        return None
+    return (
+        "series",
+        normal(item["show_title"]),
+        item.get("season"),
+        item.get("episode"),
+    )
+
+
+def _matches(metadata: JsonObject, item: JsonObject) -> bool:
+    if metadata["media_type"] != item["media_type"] or not _evidence_compatible(
+        metadata, item
+    ):
+        return False
+    if content_ids(metadata) and content_ids(item):
+        return True
+    if metadata.get("ambiguous") or item.get("ambiguous"):
+        return False
+    if metadata["media_type"] == "series" and show_ids(metadata) and show_ids(item):
+        return (
+            metadata.get("season") is not None
+            and metadata.get("episode") is not None
+            and (metadata["season"], metadata["episode"])
+            == (item.get("season"), item.get("episode"))
+        )
+    fingerprint = identity_fingerprint(metadata)
+    return fingerprint is not None and fingerprint == identity_fingerprint(item)
+
+
+def carry_provider(metadata: JsonObject, previous: JsonObject) -> JsonObject:
+    """Merge proven aliases without replacing the retained canonical identity."""
+    aliases = {**content_ids(previous), **content_ids(metadata)}
+    metadata["provider_ids"] = aliases
+    metadata["provider_key"] = preferred_id(aliases)
+    if metadata["media_type"] == "series":
+        if metadata.get("_filename_title") and previous.get(
+            "native_episode_identified"
+        ):
+            metadata["title"] = previous["title"]
+        metadata["show_provider_ids"] = {
+            **show_ids(previous),
+            **show_ids(metadata),
+        }
+        metadata["show_key"] = previous.get("show_key", metadata["show_key"])
+    if aliases:
+        metadata["identity_basis"] = "provider"
+    elif metadata.get("show_provider_ids"):
+        metadata["identity_basis"] = "show_provider"
+    return metadata
+
+
+def _fallback_compatible(metadata: JsonObject, item: JsonObject) -> bool:
+    if metadata["media_type"] != item["media_type"]:
+        return False
+    if metadata["media_type"] == "series":
+        return (
+            normal(metadata.get("show_title", "")) == normal(item.get("show_title", ""))
+            and bool(normal(metadata.get("show_title", "")))
+            and metadata.get("season") is not None
+            and metadata.get("episode") is not None
+            and (metadata["season"], metadata["episode"])
+            == (item.get("season"), item.get("episode"))
+        )
+    left_year, right_year = metadata.get("year"), item.get("year")
+    if left_year and right_year and left_year != right_year:
+        return False
+    year = left_year or right_year
+    return bool(normal(metadata.get("title", ""))) and movie_key(
+        metadata.get("title", ""), year
+    ) == movie_key(item.get("title", ""), year)
+
+
+def _previous_matches(metadata: JsonObject, item: JsonObject) -> bool:
+    if (
+        item.get("identity_basis") == "native_file"
+        and not content_ids(item)
+        and not show_ids(item)
+    ):
+        return True
+    if metadata["media_type"] != item["media_type"] or not _evidence_compatible(
+        metadata, item
+    ):
+        return False
+    if _same_ambiguous_episode(metadata, item) or _promotes_ambiguous_episode(
+        metadata, item
+    ):
+        return True
+    return _matches(metadata, item) or _fallback_compatible(metadata, item)
+
+
+def _same_ambiguous_episode(metadata: JsonObject, item: JsonObject) -> bool:
+    """Repeat a known file observation without joining unrelated unnumbered files."""
+    return (
+        metadata["media_type"] == "series"
+        and metadata.get("ambiguous") is True
+        and item.get("ambiguous") is True
+        and metadata["content_key"] == item["content_key"]
+        and normal(metadata.get("title", "")) == normal(item.get("title", ""))
+        and _show_matches(metadata, item)
+    )
+
+
+def native_episode_metadata(metadata: JsonObject, row: JsonObject) -> JsonObject:
+    """Use file identity until native episode numbering or provider evidence exists."""
+    numbers = {
+        field: row[field] if type(row.get(field)) is int and row[field] >= 0 else None
+        for field in ("season", "episode")
+    }
+    identified = all(value is not None for value in numbers.values())
+    metadata.update(
+        numbers, ambiguous=not identified, native_episode_identified=identified
+    )
+    provider = metadata.get("provider_key")
+    if provider or identified:
+        identity = (
+            provider
+            or f"{metadata['show_key']}:"
+            f"s{numbers['season']:02d}e{numbers['episode']:03d}"
+        )
+        metadata["content_key"] = "episode:" + identity
+    else:
+        metadata["content_key"] = (
+            "file:" + hashlib.sha256(row["file"].encode()).hexdigest()
+        )
+    return metadata
+
+
+def _promotes_ambiguous_episode(metadata: JsonObject, item: JsonObject) -> bool:
+    return (
+        item["media_type"] == "series"
+        and item.get("ambiguous") is True
+        and metadata.get("ambiguous") is not True
+        and _show_matches(metadata, item)
+        and all(
+            metadata.get(field) is not None
+            and (item.get(field) is None or item[field] == metadata[field])
+            for field in ("season", "episode")
+        )
+    )
+
+
+def _show_matches(metadata: JsonObject, item: JsonObject) -> bool:
+    if item.get("media_type") != "series":
+        return False
+    left, right = show_ids(metadata), show_ids(item)
+    if left and right:
+        return _compatible_ids(left, right)
+    title = normal(metadata.get("show_title", ""))
+    return (
+        bool(title)
+        and title != "unknown show"
+        and title == normal(item.get("show_title", ""))
+    )
+
+
+def _show_aliases(
+    metadata: JsonObject, matches: list[JsonObject]
+) -> dict[str, str] | None:
+    aliases = dict(show_ids(metadata))
+    for item in matches:
+        candidate = show_ids(item)
+        if not _compatible_ids(aliases, candidate):
+            return None
+        aliases.update(candidate)
+    return aliases
+
+
+def _canonical_show_key(
+    metadata: JsonObject, items: JsonObject, keys: set[str], aliases: dict[str, str]
+) -> str:
+    conflicting_group = any(
+        item.get("show_key") in keys and not _show_matches(metadata, item)
+        for item in items.values()
+        if item.get("media_type") == "series"
+    )
+    key = metadata.get("show_key")
+    if conflicting_group and aliases:
+        return preferred_id(aliases)
+    return key if key in keys else sorted(keys)[0]
+
+
+def _canonical_show(metadata: JsonObject, items: JsonObject) -> None:
+    if metadata["media_type"] != "series":
+        return
+    matches = [item for item in items.values() if _show_matches(metadata, item)]
+    keys = {item["show_key"] for item in matches}
+    if not keys or (not show_ids(metadata) and len(keys) != 1):
+        return
+    aliases = _show_aliases(metadata, matches)
+    if aliases is None:
+        return
+    key = _canonical_show_key(metadata, items, keys, aliases)
+    metadata.update(show_key=key, show_provider_ids=aliases)
+    for item in matches:
+        item.update(show_key=key, show_provider_ids=dict(aliases))
+
+
+def _conflict_key(metadata: JsonObject) -> str:
+    evidence = json.dumps(
+        [
+            content_ids(metadata),
+            show_ids(metadata),
+            metadata["media_type"],
+            metadata.get("title"),
+            metadata.get("year"),
+            metadata.get("show_title"),
+            metadata.get("season"),
+            metadata.get("episode"),
+        ],
+        sort_keys=True,
+    ).encode()
+    suffix = hashlib.sha256(evidence).hexdigest()[:16]
+    return metadata["content_key"] + ":conflict:" + suffix
+
+
+def canonical_key(items: JsonObject, key: str | None) -> str | None:
+    """Resolve a former content key retained after a proven identity merge."""
+    if key in items or key is None:
+        return key
+    matches = [
+        item["content_key"]
+        for item in items.values()
+        if key in item.get("content_aliases", [])
+    ]
+    return matches[0] if len(matches) == 1 else key
+
+
+def _coherent_candidates(metadata: JsonObject, candidates: list[JsonObject]) -> bool:
+    content, shows = content_ids(metadata), show_ids(metadata)
+    for item in candidates:
+        candidate_content, candidate_show = content_ids(item), show_ids(item)
+        if not _compatible_ids(content, candidate_content) or not _compatible_ids(
+            shows, candidate_show
+        ):
+            return False
+        content.update(candidate_content)
+        shows.update(candidate_show)
+    return True
+
+
+def _connected_items(
+    metadata: JsonObject, items: JsonObject, previous: JsonObject | None
+) -> list[JsonObject]:
+    matches = [previous] if previous is not None else []
+    seen = {item["content_key"] for item in matches}
+    evidence = dict(metadata)
+    while True:
+        candidates = [
+            item
+            for item in items.values()
+            if item["content_key"] not in seen and _matches(evidence, item)
+        ]
+        if not candidates or not _coherent_candidates(evidence, candidates):
+            return matches
+        for item in candidates:
+            matches.append(item)
+            seen.add(item["content_key"])
+            evidence = carry_provider(evidence, item)
+
+
+def _positive_number(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return max(0, value) if math.isfinite(value) else 0
+
+
+def _progress_rank(item: JsonObject) -> tuple[float, bool]:
+    edited = _positive_number(item.get("native_edit_at"))
+    played = _positive_number(item.get("progress", {}).get("lastplayed"))
+    return max(edited, played), edited > 0 and edited >= played
+
+
+def _merged_progress(items: list[JsonObject]) -> JsonObject:
+    winner = max(
+        items,
+        key=lambda item: (
+            _progress_rank(item),
+            _positive_number(item.get("progress", {}).get("playcount")),
+            _positive_number(item.get("progress", {}).get("position")),
+        ),
+    )
+    progress = copy.deepcopy(winner.get("progress", {}))
+    if _progress_rank(winner)[0] == 0:
+        for field in ("position", "total", "playcount", "lastplayed"):
+            progress[field] = max(
+                _positive_number(item.get("progress", {}).get(field)) for item in items
+            )
+        progress["playcount"] = int(progress["playcount"])
+    return progress
+
+
+def _merge_assets(target: JsonObject, source: JsonObject) -> None:
+    assets = target.setdefault("assets", {})
+    for key, asset in source.get("assets", {}).items():
+        if key not in assets:
+            assets[key] = copy.deepcopy(asset)
+        elif asset.get("superseded_asset_id"):
+            # Identity proof cannot restore an earlier torrent's replaced bytes.
+            assets[key]["superseded_asset_id"] = asset["superseded_asset_id"]
+            assets[key]["available"] = False
+
+
+def _merge_records(target: JsonObject, members: list[JsonObject]) -> None:
+    history = target.setdefault("merged_histories", {})
+    history.setdefault(
+        target["content_key"],
+        {
+            "progress": copy.deepcopy(target.get("progress", {})),
+            "native_edit_at": target.get("native_edit_at", 0),
+            "provider_ids": content_ids(target),
+            "show_provider_ids": show_ids(target),
+            "assets": copy.deepcopy(target.get("assets", {})),
+        },
+    )
+    progress = _merged_progress(members)
+    for item in members:
+        if item is target:
+            continue
+        history.update(copy.deepcopy(item.get("merged_histories", {})))
+        history[item["content_key"]] = {
+            "progress": copy.deepcopy(item.get("progress", {})),
+            "native_edit_at": item.get("native_edit_at", 0),
+            "provider_ids": content_ids(item),
+            "show_provider_ids": show_ids(item),
+            "assets": copy.deepcopy(item.get("assets", {})),
+        }
+        _merge_assets(target, item)
+        observed = target.setdefault("native_observations", {})
+        for key, value in item.get("native_observations", {}).items():
+            observed.setdefault(key, copy.deepcopy(value))
+        target["provider_ids"] = {**content_ids(target), **content_ids(item)}
+    target["progress"] = progress
+    target["native_edit_at"] = max(
+        _positive_number(item.get("native_edit_at")) for item in members
+    )
+
+
+def _rebind_asset_keys(items: JsonObject, keys: set[str], canonical: str) -> None:
+    for item in items.values():
+        for asset in item.get("assets", {}).values():
+            if asset.get("superseded_by") in keys:
+                if item["content_key"] == canonical:
+                    asset.pop("superseded_by", None)
+                else:
+                    asset["superseded_by"] = canonical
+
+
+def _rebind_merged_keys(
+    items: JsonObject, keys: set[str], canonical: str, torrents: JsonObject | None
+) -> None:
+    _rebind_asset_keys(items, keys, canonical)
+    for torrent in (torrents or {}).values():
+        for index, key in torrent.get("file_keys", {}).items():
+            if key in keys:
+                torrent["file_keys"][index] = canonical
+
+
+def _reconcile_members(
+    metadata: JsonObject,
+    members: list[JsonObject],
+    items: JsonObject,
+    torrents: JsonObject | None,
+) -> JsonObject:
+    if not members:
+        return carry_provider(metadata, {})
+    target = members[0]
+    canonical = target["content_key"]
+    keys = {item["content_key"] for item in members}
+    aliases = set(target.get("content_aliases", []))
+    for item in members:
+        aliases.update(item.get("content_aliases", []))
+    aliases.update(keys - {canonical})
+    if len(members) > 1:
+        _merge_records(target, members)
+        for key in keys - {canonical}:
+            del items[key]
+        _rebind_merged_keys(items, keys, canonical, torrents)
+    if aliases:
+        target["content_aliases"] = sorted(aliases)
+    metadata["content_key"] = canonical
+    return carry_provider(metadata, target)
+
+
+def resolve_identity(
+    metadata: JsonObject, items: JsonObject, *, torrents: JsonObject | None = None
+) -> JsonObject:
+    """Reconcile compatible evidence, retaining aliases and history across merges."""
+    metadata = dict(metadata)
+    key = canonical_key(items, metadata["content_key"])
+    previous = items.get(key)
+    if previous is not None:
+        if _previous_matches(metadata, previous):
+            metadata["content_key"] = key
+            metadata = carry_provider(metadata, previous)
+        else:
+            metadata["content_key"] = _conflict_key(metadata)
+            previous = None
+    _canonical_show(metadata, items)
+    members = _connected_items(metadata, items, previous)
+    metadata = _reconcile_members(metadata, members, items, torrents)
+    metadata.pop("_filename_title", None)
+    return metadata
+
+
+def _asset_matches_path(asset: JsonObject, path: str | Path) -> bool:
+    probe = Path(path)
+    return str(path) in {asset["source_path"], asset["library_path"]} or (
+        probe.exists() and Path(asset["source_path"]).resolve() == probe.resolve()
+    )
+
+
+def asset_claims_path(asset: JsonObject, path: str | Path) -> bool:
+    """Match only the current owner, retaining superseded provenance separately."""
+    return (
+        not asset.get("superseded_by")
+        and not asset.get("superseded_asset_id")
+        and _asset_matches_path(asset, path)
+    )
+
+
+def reconcile_native_path(items: JsonObject, path: str, current_key: str) -> None:
+    """Reacquire proven native paths while retaining other identities' sources."""
+    for key, item in items.items():
+        for asset in item["assets"].values():
+            if not _asset_matches_path(asset, path):
+                continue
+            if key == current_key:
+                asset.pop("superseded_by", None)
+            else:
+                asset["superseded_by"] = current_key
+                asset["available"] = False
+
+
+def _numbered_series_episode(row: JsonObject) -> bool:
+    return (
+        row.get("media_type") == "series"
+        and not row.get("ambiguous")
+        and type(row.get("season")) is int
+        and type(row.get("episode")) is int
+    )
+
+
+def last_watched_episode(items: dict[str, JsonObject]) -> JsonObject | None:
+    """Ignore manual-only ambiguous history when choosing an automatic show."""
+    rows = [
+        row
+        for row in items.values()
+        if _numbered_series_episode(row) and row.get("progress", {}).get("lastplayed")
+    ]
+    return max(rows, key=lambda row: row["progress"]["lastplayed"]) if rows else None
+
+
+def _unfinished_series_episode(row: JsonObject) -> bool:
+    progress = row.get("progress", {})
+    return progress.get("playcount", 0) == 0 or progress.get("position", 0) > 0
+
+
+def _incomplete_series_asset(row: JsonObject) -> bool:
+    return any(
+        asset.get("known_incomplete")
+        and not asset.get("completed_at")
+        and not asset.get("superseded_by")
+        and not asset.get("superseded_asset_id")
+        for asset in row.get("assets", {}).values()
+    )
+
+
+def _pending_series_continuation(
+    items: dict[str, JsonObject], anchor: JsonObject, *, next_episode: bool
+) -> bool:
+    rows = [
+        row
+        for row in items.values()
+        if _numbered_series_episode(row)
+        and row.get("show_key") == anchor["show_key"]
+        and _unfinished_series_episode(row)
+    ]
+    number = (anchor["season"], anchor["episode"])
+    include_anchor = not next_episode and _unfinished_series_episode(anchor)
+    return any(
+        _incomplete_series_asset(row)
+        for row in rows
+        if (row["season"], row["episode"]) > number
+        or (include_anchor and (row["season"], row["episode"]) == number)
+    )
+
+
+def _series_ready(
+    candidates: list[Any],
+    show: str,
+    choose: Callable[..., Any],
+    *,
+    next_episode: bool,
+    error_type: type[Exception],
+) -> bool:
+    if not candidates:
+        return False
+    ordered = sorted(
+        candidates, key=lambda pair: (pair[0]["season"], pair[0]["episode"])
+    )
+    try:
+        choose(ordered, show, next_episode=next_episode)
+    except error_type as exc:
+        if str(exc) != "next_episode_not_downloaded":
+            raise
+        return False
+    return True
+
+
+def preferred_series_show(
+    items: dict[str, JsonObject],
+    candidates: list[Any],
+    choose: Callable[..., Any],
+    *,
+    next_episode: bool,
+    error_type: type[Exception],
+) -> str:
+    """Prefer a ready continuation, then the latest completed available show."""
+    groups: dict[str, list[Any]] = {}
+    for pair in candidates:
+        groups.setdefault(pair[0]["show_key"], []).append(pair)
+
+    def ready(show: str) -> bool:
+        return _series_ready(
+            groups.get(show, []),
+            show,
+            choose,
+            next_episode=next_episode,
+            error_type=error_type,
+        )
+
+    anchor = last_watched_episode(items)
+    if anchor:
+        show = anchor["show_key"]
+        if ready(show):
+            return show
+        if _pending_series_continuation(items, anchor, next_episode=next_episode):
+            message = "next_episode_not_downloaded"
+            raise error_type(message)
+    ranked = sorted(
+        groups,
+        key=lambda show: (max(pair[1]["completed_at"] for pair in groups[show]), show),
+        reverse=True,
+    )
+    for show in ranked:
+        if ready(show):
+            return show
+    message = "next_episode_not_downloaded"
+    raise error_type(message)
