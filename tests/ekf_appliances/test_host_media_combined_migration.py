@@ -22,6 +22,12 @@ fixture = types.SimpleNamespace(
 class CombinedMigrationTests(fixture.IdentityParsingTests):
     """Exercise both enumeration orders from a durable pre-change catalogue."""
 
+    def _predecessor_path_metadata(
+        self, metadata: dict[str, Any], path: str | Path, **_options: Any
+    ) -> tuple[dict[str, Any], str]:
+        """Recreate the prior generic resolver only while seeding saved history."""
+        return self.catalog.resolve_identity(metadata), str(path)
+
     def _assert_shared_identity_migration(self, *, reverse: bool) -> None:
         single_name, combined_name = "Show.S01E01.mkv", "Show.S01E01-E02.mkv"
         single = self.torrent("a" * 40, "Show", [single_name])
@@ -46,7 +52,15 @@ class CombinedMigrationTests(fixture.IdentityParsingTests):
                 ),
             }
 
-        with patch.object(self.catalog, "_metadata", side_effect=legacy_metadata):
+        with (
+            patch.object(self.catalog, "_metadata", side_effect=legacy_metadata),
+            patch.object(
+                self.catalog,
+                "resolve_path_metadata",
+                side_effect=self._predecessor_path_metadata,
+                create=True,
+            ),
+        ):
             self.assertEqual(
                 self.catalog.ingest([single, combined], now=100)["errors"], []
             )
