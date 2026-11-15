@@ -128,21 +128,30 @@ class MetadataRecoveryEvidenceTests(unittest.TestCase):
         digest = row["hashString"]
         record = controller.catalog.state["torrents"][digest]
         original = copy.deepcopy(record["metadata_fetch"])
+        state_before = copy.deepcopy(controller.catalog.state)
+        saved_before = controller.catalog.path.read_bytes()
         row.update(
             id=27,
             _daemon_epoch=self.restarted_epoch,
             _rpc_session="unverified-restart",
         )
-        controller.register_source(
-            {
-                "hash": digest,
-                "managed_queue": True,
-                "start_after_setup": False,
-                "creation_instance": {"id": 7, "daemon_epoch": self.epoch},
-            }
-        )
+        registration_error = ""
+        try:
+            controller.register_source(
+                {
+                    "hash": digest,
+                    "managed_queue": True,
+                    "start_after_setup": False,
+                    "creation_instance": {"id": 7, "daemon_epoch": self.epoch},
+                }
+            )
+        except self.media.MediaError as exc:
+            registration_error = str(exc)
+        self.assertEqual(registration_error, "source_registration_unverified")
+        self.assertEqual(controller.catalog.state, state_before)
+        self.assertEqual(controller.catalog.path.read_bytes(), saved_before)
         result = controller.refresh(scan=False)
-        self.assertEqual(result["queue"][0]["status"], "creation_instance_changed")
+        self.assertEqual(result["queue"][0]["status"], "guard_retry_pending")
         self.assertEqual(record["metadata_fetch"], original)
         self.assertNotIn("metadata_recovery", record)
         self.assertEqual(calls, [])

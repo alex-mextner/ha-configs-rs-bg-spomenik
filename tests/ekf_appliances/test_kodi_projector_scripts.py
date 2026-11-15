@@ -227,6 +227,14 @@ class ScriptHarness:
             raise ScriptStoppedError(message)
         self.accepted_wake()
         accepted = self.attributes["power_intent_revision"]
+        if data.get("route_focus"):
+            self.action(
+                {
+                    "action": "script.remote_mode_select_pair",
+                    "data": {"pair": "projector"},
+                },
+                context,
+            )
         if self.after_wake_hook:
             self.after_wake_hook(self)
         if "response_variable" in step:
@@ -492,7 +500,7 @@ class ProjectorScriptTests(unittest.TestCase):
             harness.run("kodi_series_on_projector")
         self.assertEqual(
             harness.calls_for("ekf_appliances.wake_if_current"),
-            [{"expected_revision": REVISION_EPOCH + ":7"}],
+            [{"expected_revision": REVISION_EPOCH + ":7", "route_focus": True}],
         )
         self.assertEqual(harness.physical_wakes, 0)
         self.assertEqual(harness.calls_for("rest_command.host_kodi_media_play"), [])

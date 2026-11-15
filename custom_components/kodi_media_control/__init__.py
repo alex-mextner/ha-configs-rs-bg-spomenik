@@ -6,6 +6,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import Unauthorized
@@ -98,6 +99,8 @@ def native_alias_exposed(
     hass: HomeAssistant, entry: ConfigEntry, entity_id: str
 ) -> bool:
     """Require active native filtering and current options to include one alias."""
+    if entry.state is not ConfigEntryState.LOADED:
+        return False
     component = hass.data.get("yandex_smart_home")
     try:
         native = component.get_entry_data(entry)

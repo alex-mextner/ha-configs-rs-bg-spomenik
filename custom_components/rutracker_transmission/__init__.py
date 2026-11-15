@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import copy
 import hashlib
 import html
@@ -61,7 +60,7 @@ from .const import (
     SOURCE_NO_WRITE_ERRORS,
     SOURCE_RECOVERY_FIELDS,
 )
-from .transmission_snapshot import async_setup_snapshot_services
+from .transmission_snapshot import async_setup_snapshot_services, creation_hash
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -627,10 +626,7 @@ def _source_creation_lock(
     hass: HomeAssistant, binding: dict[str, str], magnet: str
 ) -> asyncio.Lock:
     """Serialize equivalent infohash encodings on the captured daemon."""
-    urn = parse_qs(urlparse(magnet).query).get("xt", [""])[0]
-    digest = urn.removeprefix("urn:btih:").upper()
-    if re.fullmatch(r"[A-Z2-7]{32}", digest):
-        digest = base64.b32decode(digest).hex()
+    digest = creation_hash(magnet)
     key = _source_recovery_key(binding, digest)
     locks = hass.data[DOMAIN].setdefault("source_creation_locks", {})
     return locks.setdefault(key, asyncio.Lock())
@@ -802,6 +798,7 @@ async def _fetch_add_selection(
 
 def _add_parameters(data: dict[str, Any], selection: dict[str, str]) -> dict[str, Any]:
     """Keep a new series paused until its controller selects a bounded batch."""
+    creation_hash(selection["magnet"])
     params: dict[str, Any] = {
         "filename": selection["magnet"],
         "paused": bool(data["paused"]) or selection["media_type"] == "series",

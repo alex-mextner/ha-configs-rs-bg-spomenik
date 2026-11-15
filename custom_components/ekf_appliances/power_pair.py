@@ -157,8 +157,13 @@ class PowerPair:
         )
         return {"revision": revision, "ready": ready}
 
-    async def wake_if_current(self, expected_revision: str) -> str:
-        """Accept queued ON only if no newer power intent has been received."""
+    async def wake_if_current(
+        self,
+        expected_revision: str,
+        *,
+        on_accepted: Callable[[], Awaitable[None]] | None = None,
+    ) -> str:
+        """Accept queued ON before optional routing and the shared power wait."""
         if not self._started:
             raise HomeAssistantError(f"{self.name}: power synchronization is not ready")
         if expected_revision != self.intent_revision:
@@ -169,6 +174,14 @@ class PowerPair:
         # never become authorization for the original playback request.
         pending = self._request(True)
         accepted_revision = self.intent_revision
+        if on_accepted is not None:
+            await on_accepted()
+            if (
+                self.intent_revision != accepted_revision
+                or self.last_intent is not True
+            ):
+                message = f"{self.name}: accepted wake was superseded during routing"
+                raise HomeAssistantError(message)
         await asyncio.shield(pending)
         return accepted_revision
 

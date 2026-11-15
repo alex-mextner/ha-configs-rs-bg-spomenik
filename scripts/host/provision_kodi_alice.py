@@ -390,7 +390,8 @@ class Provisioner:
         self.preserve(rows)
         matches = self.reconcile_plan(plans, rows)
         for target, sid in matches.items():
-            if sid and target not in self.journal["operations"]:
+            operation = self.journal["operations"].get(target)
+            if sid and (operation is None or operation["status"] == "rejected"):
                 self.journal["preexisting"].setdefault(sid, digest(semantic(rows[sid])))
         self.save()
         await self.revalidate_binding()

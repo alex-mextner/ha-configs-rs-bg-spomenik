@@ -123,9 +123,23 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
             **pair.read_power_readiness(expected_revision),
         }
 
-    async def async_wake_if_current(self, expected_revision: str) -> dict[str, str]:
+    async def async_wake_if_current(
+        self, expected_revision: str, *, route_focus: bool = False
+    ) -> dict[str, str]:
+        """Focus this accepted projector wake before waiting for its player."""
+        async def focus() -> None:
+            await self.hass.services.async_call(
+                "script",
+                "remote_mode_select_pair",
+                {"pair": "projector"},
+                blocking=True,
+            )
+
         revision = await async_guarded_wake(
-            self.runtime, self.runtime.projector_power_pair, expected_revision
+            self.runtime,
+            self.runtime.projector_power_pair,
+            expected_revision,
+            on_accepted=focus if route_focus else None,
         )
         return {"accepted_revision": revision}
 

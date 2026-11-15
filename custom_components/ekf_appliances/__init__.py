@@ -21,7 +21,12 @@ async def async_setup(hass: HomeAssistant, _config) -> bool:
     """Register guarded wake only for this integration's media entities."""
     service.async_register_platform_entity_service(
         hass, DOMAIN, "wake_if_current", entity_domain=Platform.MEDIA_PLAYER,
-        schema={vol.Required("expected_revision"): vol.All(cv.string, vol.Length(min=1, max=80))},
+        schema={
+            vol.Required("expected_revision"): vol.All(
+                cv.string, vol.Length(min=1, max=80)
+            ),
+            vol.Optional("route_focus"): cv.boolean,
+        },
         func="async_wake_if_current",
         supports_response=SupportsResponse.OPTIONAL,
     )

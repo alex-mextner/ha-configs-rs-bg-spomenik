@@ -1,6 +1,8 @@
 """Home Assistant bindings for the independent display/player power pairs."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
@@ -9,6 +11,9 @@ from homeassistant.util import dt as dt_util
 
 from .const import CONF_TV_ANDROIDTV_ENTITY_ID
 from .power_pair import PowerEndpoint, PowerPair
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 def observed_boolean(hass, entity_id: str, *, max_age: float | None = None) -> bool | None:
@@ -26,12 +31,20 @@ def observed_boolean(hass, entity_id: str, *, max_age: float | None = None) -> b
     return state.state == "on"
 
 
-async def async_guarded_wake(runtime, pair: PowerPair | None, expected_revision: str) -> str:
+async def async_guarded_wake(
+    runtime,
+    pair: PowerPair | None,
+    expected_revision: str,
+    *,
+    on_accepted: Callable[[], Awaitable[None]] | None = None,
+) -> str:
     """Preserve physical-power safety before accepting a queued wake."""
     if pair is None:
         raise HomeAssistantError("Power synchronization is not ready")
     if pair.endpoints["display"].read() is False and not runtime.available:
         raise HomeAssistantError(f"IR transmitter {runtime.remote_entity_id} is unavailable")
+    if on_accepted is not None:
+        return await pair.wake_if_current(expected_revision, on_accepted=on_accepted)
     return await pair.wake_if_current(expected_revision)
 
 

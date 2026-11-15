@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 HA_AVAILABLE = importlib.util.find_spec("homeassistant") is not None
@@ -22,6 +22,7 @@ if HA_AVAILABLE:
     importlib.import_module("homeassistant")
     vol = importlib.import_module("voluptuous")
     from homeassistant.components.button import ButtonEntity
+    from homeassistant.config_entries import ConfigEntryState
     from homeassistant.const import Platform
     from homeassistant.core import Context, SupportsResponse, valid_entity_id
     from homeassistant.exceptions import Unauthorized
@@ -62,6 +63,7 @@ class NativeHass:
         self.entries = {
             "smart": SimpleNamespace(
                 entry_id="smart",
+                state=ConfigEntryState.LOADED,
                 domain="yandex_smart_home",
                 disabled_by=None,
                 data={"connection_type": "cloud", "cloud_instance": {"id": "instance"}},
@@ -319,6 +321,48 @@ class NativeMediaControlTests(unittest.IsolatedAsyncioTestCase):
                 )
         del self.hass.data["yandex_smart_home"]
         self.assertFalse(self.module.native_alias_exposed(self.hass, entry, alias))
+        self.assertEqual(self.hass.services.device_calls, 0)
+
+    async def test_exposure_requires_loaded_entry_with_retained_native_cache(
+        self,
+    ) -> None:
+        """Cached entry/filter state cannot authorize an unloaded integration."""
+        entry = self.hass.entries["smart"]
+        entry.options.update(
+            filter_source="config_entry", filter={"include_domains": ["button"]}
+        )
+        control = self.hass.data["kodi_media_control"]
+        alias = control.binding("smart")["exports"][0]["entity_id"]
+        schema = importlib.import_module(
+            "homeassistant.helpers.entityfilter"
+        ).FILTER_SCHEMA
+        native = SimpleNamespace(
+            entry=entry, should_expose=schema(entry.options["filter"])
+        )
+        lookup = Mock(return_value=native)
+        self.hass.data["yandex_smart_home"] = SimpleNamespace(get_entry_data=lookup)
+        cases = (
+            (ConfigEntryState.NOT_LOADED, False),
+            (ConfigEntryState.SETUP_RETRY, False),
+            (ConfigEntryState.LOADED, True),
+        )
+        for state, expected in cases:
+            with self.subTest(state=state):
+                entry.state = state
+                lookup.reset_mock()
+                self.assertEqual(
+                    self.module.native_alias_exposed(self.hass, entry, alias), expected
+                )
+                result = await self.hass.services.invoke(
+                    "context", "administrator", self.ids
+                )
+                self.assertEqual(result["aliases_exposed"], expected)
+                self.assertIs(native.entry, entry)
+                if expected:
+                    lookup.assert_called()
+                else:
+                    lookup.assert_not_called()
+        self.assertEqual(self.hass.writes, [])
         self.assertEqual(self.hass.services.device_calls, 0)
 
 
