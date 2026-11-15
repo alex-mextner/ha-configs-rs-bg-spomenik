@@ -2281,9 +2281,12 @@ def _path_identity_continuity(state: JsonObject, context: JsonObject) -> set[str
         if not _path_move_instance(state, asset, context):
             continue
         snapshot = context["snapshot"]
-        if snapshot is not None and asset.get("torrent_instance") not in (
-            None,
-            asset_instance(snapshot[0]),
+        previous = asset.get("torrent_instance")
+        incoming = asset_instance(snapshot[0]) if snapshot is not None else None
+        if (
+            snapshot is not None
+            and previous
+            and (not incoming or new_asset_instance(previous, incoming))
         ):
             continue
         owners.add(key)
