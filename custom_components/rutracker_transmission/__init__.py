@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import hashlib
 import html
@@ -18,7 +19,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
-from itertools import count
 from pathlib import Path
 from typing import Any
 from urllib.parse import (
@@ -623,6 +623,19 @@ def _search_error_response(query: str, error: Exception) -> dict[str, Any]:
     return response
 
 
+def _source_creation_lock(
+    hass: HomeAssistant, binding: dict[str, str], magnet: str
+) -> asyncio.Lock:
+    """Serialize equivalent infohash encodings on the captured daemon."""
+    urn = parse_qs(urlparse(magnet).query).get("xt", [""])[0]
+    digest = urn.removeprefix("urn:btih:").upper()
+    if re.fullmatch(r"[A-Z2-7]{32}", digest):
+        digest = base64.b32decode(digest).hex()
+    key = _source_recovery_key(binding, digest)
+    locks = hass.data[DOMAIN].setdefault("source_creation_locks", {})
+    return locks.setdefault(key, asyncio.Lock())
+
+
 async def _handle_add(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
     cfg = hass.data[DOMAIN]["config"]
     selection = _resolve_add_selection(hass, call.data)
@@ -650,39 +663,37 @@ async def _handle_add(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
         params = _add_parameters(call.data, selection)
     except ValueError as error:
         return {"ok": False, "error": str(error), **identity}
-    creation_context: dict[str, Any] = (
-        await _prepare_creation_context(hass, session)
-        if selection["media_type"] == "series"
-        else {}
-    )
     source_binding = _source_recovery_binding(hass.data[DOMAIN]["config"])
-    creation_context["order"] = next(
-        hass.data[DOMAIN].setdefault("source_creation_order", count())
-    )
-    payload = _rpc_payload(
-        await _transmission_rpc(hass, session, "torrent_add", params)
-    )
-    added = payload.get("torrent_added") or payload.get("torrent-added")
-    duplicate = payload.get("torrent_duplicate") or payload.get("torrent-duplicate")
-    torrent = added or duplicate
-    if not isinstance(torrent, dict):
-        return {"ok": False, "error": "Transmission не подтвердил добавление раздачи."}
+    async with _source_creation_lock(hass, source_binding, selection["magnet"]):
+        creation_context: dict[str, Any] = (
+            await _prepare_creation_context(hass, session)
+            if selection["media_type"] == "series"
+            else {}
+        )
+        payload = _rpc_payload(
+            await _transmission_rpc(hass, session, "torrent_add", params)
+        )
+        added = payload.get("torrent_added") or payload.get("torrent-added")
+        duplicate = payload.get("torrent_duplicate") or payload.get("torrent-duplicate")
+        torrent = added or duplicate
+        if not isinstance(torrent, dict):
+            return {
+                "ok": False,
+                "error": "Transmission не подтвердил добавление раздачи.",
+            }
+        instance = _creation_instance(torrent, creation_context) if added else None
+        source = _added_source(cfg, selection, torrent, bool(added), requested_paused)
+        receipt = _retain_created_source_recovery(
+            hass, source_binding, source, instance
+        )
     response = {
         "ok": True,
         **identity,
         "title": selection["title"],
         "transmission": payload,
     }
-    recovery_instance = _creation_instance(torrent, creation_context) if added else None
-    source = _added_source(cfg, selection, torrent, bool(added), requested_paused)
     if source:
-        queue = await _record_created_source(
-            hass,
-            session,
-            source,
-            torrent,
-            {**creation_context, "source_binding": source_binding},
-        )
+        queue = await _record_created_source(hass, session, source, receipt)
         response.update(
             _source_registration_feedback(
                 queue, source, requested_paused=requested_paused
@@ -693,7 +704,7 @@ async def _handle_add(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
             response,
             source_binding,
             source["hash"],
-            instance=recovery_instance,
+            instance=instance,
         )
     return response
 
@@ -880,20 +891,12 @@ async def _record_created_source(
     hass: HomeAssistant,
     session: aiohttp.ClientSession,
     source: dict[str, Any],
-    torrent: dict[str, Any],
-    creation_context: dict[str, Any],
+    receipt: dict[str, Any],
 ) -> dict[str, Any]:
     """Bind new series intent to its creation reply while preserving provenance."""
     if not source.get("managed_queue"):
         return await _record_media_source(hass, session, source)
-    instance = _creation_instance(torrent, creation_context)
-    if instance:
-        receipt = {
-            "version": 1,
-            "binding": creation_context["source_binding"],
-            "source": {**source, "creation_instance": instance},
-        }
-        _retain_created_source_recovery(hass, receipt, creation_context["order"])
+    if receipt:
         return await _attempt_source_registration(hass, session, receipt)
     provenance = {
         key: value
@@ -1173,21 +1176,28 @@ def _add_source_recovery(
 
 
 def _retain_created_source_recovery(
-    hass: HomeAssistant, receipt: dict[str, Any], order: int
-) -> None:
-    """Order genuine creations by dispatch while preserving every original receipt."""
-    source = receipt["source"]
+    hass: HomeAssistant,
+    binding: dict[str, str],
+    source: dict[str, Any],
+    instance: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Retain native creations in their serialized acceptance order."""
+    if not source.get("managed_queue") or not instance:
+        return {}
+    receipt = {
+        "version": 1,
+        "binding": binding,
+        "source": {**source, "creation_instance": instance},
+    }
     key = _source_recovery_receipt_key(receipt)
     records = _source_recovery_records(hass)
     if key in records:
-        return
+        return receipt
     records[key] = {"receipt": copy.deepcopy(receipt), "state": "pending"}
-    records[key]["order"] = order
     current = _source_recovery_current_keys(hass)
     scope = _source_recovery_key(receipt["binding"], source["hash"])
-    previous = records.get(current.get(scope))
-    if previous is None or order > previous["order"]:
-        current[scope] = key
+    current[scope] = key
+    return receipt
 
 
 def _source_recovery_attempt_status(

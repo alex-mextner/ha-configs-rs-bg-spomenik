@@ -177,15 +177,20 @@ class QueueSnapshotTests(FIXTURES["FreshWantedTests"]):
         original = self._snapshots
         reads = []
 
-        def pause_after_plan() -> list[JsonObject]:
-            if reads:
+        def pause_before_start() -> list[JsonObject]:
+            if len(reads) == PRESTART_READ_INDEX:
+                record = self.controller.catalog.state["torrents"][
+                    self.first["hashString"]
+                ]
+                self.assertEqual(record["initial_start"], "pending")
                 self.first["status"] = 0
-            reads.append(True)
+            reads.append(self.first["status"])
             return original()
 
-        self.controller.torrents = pause_after_plan
+        self.controller.torrents = pause_before_start
         plan = self._refresh()[self.first["hashString"]]
-        self.assertEqual(plan["status"], "queued")
+        self.assertEqual(reads, [4, 4, 0])
+        self.assertEqual(plan["status"], "setup_cancelled")
         self.assertIs(plan["paused"], expr2=True)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.first["status"], 0)

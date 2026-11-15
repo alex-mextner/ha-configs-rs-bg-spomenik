@@ -59,6 +59,7 @@ class RuTrackerResultsCard extends HTMLElement {
       labels_entity: "input_text.transmission_labels",
       ...config,
     };
+    if (this._hass) this._render();
   }
 
   set hass(hass) {
@@ -723,8 +724,6 @@ class TransmissionAddCard extends TransmissionFormCard {
     if (this._addPending || this._sourceRetryPending) return;
     const torrent = this._field("torrent").trim();
     const torrentEntity = this.config.torrent_entity;
-    const helper = {entityId: torrentEntity, state: this._hass.states?.[torrentEntity]};
-    helper.value = helper.state?.state;
     const labels = trOptional(this._field("labels"));
     const downloadPath = this._field("downloadPath").trim() || this.config.default_download_path || "";
     if (!torrent) {
@@ -741,13 +740,13 @@ class TransmissionAddCard extends TransmissionFormCard {
     button.disabled = true;
     this._setStatus("info", "Отправляю в Transmission...");
     try {
-      [helper.written] = await Promise.all([
+      await Promise.all([
         this._setHelper(torrentEntity, torrent),
         this._setHelper(this.config.labels_entity, labels),
         this._setHelper(this.config.download_path_entity, downloadPath),
       ]);
       await this._sendTorrent(torrent, labels, downloadPath, generation);
-      await this._clearSubmittedTorrent(torrent, helper, generation);
+      this._clearSubmittedTorrent(torrent, torrentEntity, generation);
       window.dispatchEvent(new CustomEvent("transmission-refresh"));
     } catch (error) {
       if (generation === this._submissionGeneration) this._setStatus("error", error?.message || String(error));
@@ -758,25 +757,11 @@ class TransmissionAddCard extends TransmissionFormCard {
     }
   }
 
-  async _clearSubmittedTorrent(torrent, helper, generation) {
-    const {entityId, state, value, written} = helper;
-    const current = () => generation === this._submissionGeneration
-      && entityId === this.config.torrent_entity && this._field("torrent").trim() === torrent;
-    if (!current()) return;
+  _clearSubmittedTorrent(torrent, entityId, generation) {
+    if (generation !== this._submissionGeneration
+      || entityId !== this.config.torrent_entity || this._field("torrent").trim() !== torrent) return;
     this._markFieldEdited("torrent");
-    const snapshot = this._hass.states?.[entityId];
-    const unpublished = written === true && snapshot === state && snapshot?.state === value;
-    if (unpublished || this._stateValue(entityId) === torrent) {
-      try {
-        await this._setHelper(entityId, "");
-      } catch {
-        if (current()) {
-          const status = this.shadowRoot.getElementById("status")?.textContent || "";
-          this._setStatus("info", `${status} Сохранённую ссылку не удалось очистить. Не повторяйте запрос только из-за этого сообщения.`);
-        }
-      }
-    }
-    if (current()) this._setField("torrent", "");
+    this._setField("torrent", "");
   }
 
   async _sendTorrent(torrent, labels, downloadPath, generation = this._submissionGeneration) {
@@ -990,12 +975,6 @@ class TransmissionTorrentsCard extends HTMLElement {
   }
 
   async _fetchTorrentSnapshot() {
-    if (!this._transmissionReady()) {
-      this._snapshotReady = false;
-      this._message = "Transmission загружается, повторю автоматически.";
-      this._scheduleRefresh(12000);
-      return;
-    }
     const entryId = this.config.entry_id;
     const generation = this._refreshGeneration || 0;
     const current = () => entryId === this.config.entry_id
@@ -1032,8 +1011,7 @@ class TransmissionTorrentsCard extends HTMLElement {
   }
 
   _transmissionReady() {
-    const state = this._hass?.states?.[this.config.status_entity]?.state;
-    return !!state && !["unknown", "unavailable"].includes(String(state).toLowerCase());
+    return this._snapshotReady === true && this._snapshotEntry === this.config.entry_id;
   }
 
   _render() {

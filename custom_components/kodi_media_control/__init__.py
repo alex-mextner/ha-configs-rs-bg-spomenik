@@ -11,11 +11,13 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import discovery
+from homeassistant.helpers.entityfilter import FILTER_SCHEMA
 from homeassistant.helpers.service import async_register_admin_service
 
 from .guard import DOMAIN, ControlError, ExposureControl
 
 if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant, ServiceCall
     from homeassistant.helpers.typing import ConfigType
 
@@ -92,6 +94,32 @@ def register_services(hass: HomeAssistant, control: ExposureControl) -> None:
     )
 
 
+def native_alias_exposed(
+    hass: HomeAssistant, entry: ConfigEntry, entity_id: str
+) -> bool:
+    """Require active native filtering and current options to include one alias."""
+    component = hass.data.get("yandex_smart_home")
+    try:
+        native = component.get_entry_data(entry)
+    except (AttributeError, KeyError):
+        return False
+    if native.entry is not entry or not native.should_expose(entity_id):
+        return False
+    source = entry.options.get("filter_source", "config_entry")
+    if source == "label":
+        return True
+    entity_filter = (
+        component.get_entity_filter_from_yaml()
+        if source == "yaml"
+        else FILTER_SCHEMA(entry.options.get("filter", {}))
+    )
+    return (
+        entity_filter is not None
+        and not entity_filter.empty_filter
+        and entity_filter(entity_id)
+    )
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Create fixed script aliases and the administrative compare-and-set service."""
     chosen = config.get(DOMAIN, {}).get("smart_home_entry_id")
@@ -111,6 +139,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         hass.states.get,
         config.get("yandex_station", {}),
         entries[0].entry_id,
+    )
+    control.is_exposed = lambda entry, entity_id: native_alias_exposed(
+        hass, entry, entity_id
     )
     try:
         binding = control.binding(entries[0].entry_id)

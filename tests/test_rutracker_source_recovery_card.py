@@ -254,8 +254,14 @@ assert.equal(calls.length,0);
 await card._handleClick(click(card._elements.add));
 const helpers=calls.filter(call=>call.domain==="input_text");
 assert.equal(helpers.length,3);
+assert.deepEqual(helpers.map(call=>[call.data.entity_id,call.data.value]),[
+ ["input_text.transmission_torrent","https://rutracker.org/forum/viewtopic.php?t=2"],
+ ["input_text.transmission_labels","Typed labels"],["input_text.second_path","/second"],
+]);
 assert.equal(helpers.find(call=>call.data.entity_id==="input_text.second_path").data.value,"/second");
 assert.equal(helpers.some(call=>call.data.entity_id==="input_text.first_path"),false);
+assert.equal(helpers.some(call=>call.data.entity_id==="input_text.transmission_torrent"&&call.data.value===""),false);
+assert.equal(card._elements.torrent.value,"");
 const add=calls.find(call=>call.domain==="rutracker_transmission"&&call.service==="add");
 assert.equal(add.data.download_dir,"/second");assert.equal(add.data.labels,"Typed labels");
 assert.equal(add.data.magnet,"https://rutracker.org/forum/viewtopic.php?t=2");

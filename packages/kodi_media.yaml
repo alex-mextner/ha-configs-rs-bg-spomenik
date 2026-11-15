@@ -115,14 +115,12 @@ script:
           {% set revision = initial_power_revision %}
           {{ revision is not string or not revision.strip() or revision | length > 80
              or state_attr('media_player.projector', 'power_intent_revision') != revision
+             or states('script.remote_mode_select_pair') not in ['on', 'off']
              or states('media_player.projector') in ['unknown', 'unavailable']
              or states('binary_sensor.projector_hdmi_connected') in ['unknown', 'unavailable'] }}
         then:
           - stop: Подтверждение питания проектора недоступно. Воспроизведение не запущено.
             error: true
-      - action: script.remote_mode_select_pair
-        data:
-          pair: projector
       - action: ekf_appliances.wake_if_current
         target:
           entity_id: media_player.projector
@@ -163,6 +161,9 @@ script:
         then:
           - stop: Проектор не подтвердил готовность или команда питания изменилась.
             error: true
+      - action: script.remote_mode_select_pair
+        data:
+          pair: projector
       - variables:
           playback_response: {}
       - action: rest_command.host_kodi_media_play

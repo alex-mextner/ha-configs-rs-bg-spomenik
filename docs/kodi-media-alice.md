@@ -168,9 +168,13 @@ The default mode is read-only. The helper reads native storage for credentials a
 entry selection, but the administrative live context determines identity and revision.
 A stale stored session snapshot is rejected before exposure or scenario writes.
 
-After a native exposure update, discovery may take time. The helper waits briefly
-for both exact aliases; a pending discovery remains incomplete. Retry with the same
-journal once discovery has caught up.
+After a native exposure update, discovery and the native filter reload may take time.
+The helper waits briefly for both exact button aliases to be included by current
+configuration and the active Yandex Smart Home entry, as well as cloud discovery.
+A missing or unloaded entry, an old entry object, or a filter still awaiting reload
+cannot authorize a scenario write or a completion claim. Complex and YAML filters
+are preserved when they already include both aliases; cached cloud devices cannot
+override an exclusion. Retry with the same journal once readiness has caught up.
 
 ## Durable retries and verification
 
@@ -195,11 +199,17 @@ before that final HA check is reused; an observed conflicting definition blocks
 the POST without creating a pending receipt. A CSRF/throttle failure
 or a context change during preparation therefore leaves no uncertain-write record
 for a POST that was never dispatched. Such preparation can be retried normally.
-The native session source is pinned to the inspected installed SHA-256
-6fca94784f47ccc6007f6dcb7bd4d7b64c202f6ca9a77b7f02b68a3d7f8fb4af;
-a changed implementation fails with native_session_source_changed until its
-dispatch contract is reviewed. No global monkeypatch or alternate authentication
-transport is installed. After dispatch, the helper reads
+The native session loader accepts only these exact reviewed `yandex_session.py`
+implementations. Unknown bytes fail with `native_session_source_changed` until the
+dispatch contract is reviewed. The inspected deployed file matches the first row;
+this does not identify the revision of every installed component file.
+
+| Source revision | Session file SHA-256 |
+| --- | --- |
+| [768178750e5c325c7b187c3e1c785ae7687d6a2b](https://github.com/AlexxIT/YandexStation/blob/768178750e5c325c7b187c3e1c785ae7687d6a2b/custom_components/yandex_station/core/yandex_session.py) | `6fca94784f47ccc6007f6dcb7bd4d7b64c202f6ca9a77b7f02b68a3d7f8fb4af` |
+| [d65d457ea211a8ef5e1cdfa60b3363691c93ed8b](https://github.com/AlexxIT/YandexStation/blob/d65d457ea211a8ef5e1cdfa60b3363691c93ed8b/custom_components/yandex_station/core/yandex_session.py) | `96c097da9edda6dbddc23e7ea01c67b524bd5f3ae1ec190ac08126f462f0123f` |
+
+No global monkeypatch or alternate authentication transport is installed. After dispatch, the helper reads
 the scenario back. If a response was lost but the exact active scenario exists,
 it records that scenario and continues. If the result is still unknown, it stops with
 write_pending. A retry reconciles readback before considering another write.
@@ -216,6 +226,9 @@ disabled scenarios, duplicate device identities, or duplicate phrases stop the h
 Existing scenarios retain active state, triggers, actions, time settings, and settings.
 Every fresh readback reconciles both planned targets: a matching owner-created
 scenario is reused and protected, while a conflicting one prevents the next POST.
+Every exact owner target observed at the dispatch boundary is durably protected
+before the final HA context check. Its deletion or replacement during that await
+stops later reconciliation instead of silently recreating the owner's target.
 
 The HA context and Yandex scenario APIs have no shared atomic operation or native
 conditional-create contract. An owner can still create a scenario after the final

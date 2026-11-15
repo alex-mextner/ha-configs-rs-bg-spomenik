@@ -13,6 +13,34 @@ from typing import Any
 JsonObject = dict[str, Any]
 
 
+class ContentionLock:
+    """Signal only after the real lock has rejected a nonblocking acquisition."""
+
+    def __init__(self, lock: Any, attempted: threading.Event) -> None:
+        """Observe the existing lock without changing its owner or timeouts."""
+        self.lock = lock
+        self.attempted = attempted
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:  # noqa: FBT001, FBT002 - preserve the native RLock API.
+        """Preserve explicit timed acquisitions and prove actual contention."""
+        if self.lock.acquire(blocking=False):
+            return True
+        self.attempted.set()
+        return self.lock.acquire(blocking=blocking, timeout=timeout)
+
+    def release(self) -> None:
+        """Release the underlying native lock."""
+        self.lock.release()
+
+    def __enter__(self) -> None:
+        """Acquire with the original lock's reentrant behavior."""
+        self.acquire()
+
+    def __exit__(self, *_exception: object) -> None:
+        """Release the acquisition owned by this context."""
+        self.release()
+
+
 def _source_disable(self: Any) -> None:
     torrent = self.torrent(episodes=12, completed=0)
     torrent["status"] = 0
@@ -38,9 +66,9 @@ def _source_disable(self: Any) -> None:
             timeline.append("start")
 
     controller = self.controller_for(torrent, rpc)
+    controller.lock = ContentionLock(controller.lock, disabling)
 
     def disable() -> Any:
-        disabling.set()
         result = controller.register_source({"hash": "a" * 40, "managed_queue": False})
         timeline.append("ack")
         acknowledged.set()
@@ -117,6 +145,7 @@ def _shutdown_lease(self: Any) -> None:
         timeline.append(method)
 
     controller = self.controller_for(torrent, rpc)
+    controller.lock = ContentionLock(controller.lock, closing)
 
     def release_lease() -> None:
         timeline.append("lease_released")
@@ -125,7 +154,6 @@ def _shutdown_lease(self: Any) -> None:
     controller.writer_lease = SimpleNamespace(close=release_lease)
 
     def close() -> None:
-        closing.set()
         controller.close()
 
     with ThreadPoolExecutor(max_workers=2) as executor:

@@ -45,21 +45,42 @@ class RecoveryAddOrderTests(instances.RecoveryInstanceTests):
     """Add ordering controls retain the four existing instance/retry contracts."""
 
     async def delayed_add_cannot_supersede(self, native_id: int, epoch: str) -> None:
-        """Complete an old add after a newer busy handoff, then retry the new one."""
+        """Serialize native replies, then allow independent source responses."""
         held = HeldAddResponse()
+        source_held = instances.HeldSourceResponse()
         self.boundary.responses = [held]
         first = asyncio.create_task(self.m._handle_add(self.hass, self.call))
+        second_task = None
         try:
             await asyncio.wait_for(held.entered.wait(), 1)
-            second = await self.add_instance(native_id, epoch, paused=True)
-            new_receipt = copy.deepcopy(second["source_recovery"])
-            self.assertTrue(second["source_recovery_retryable"])
+            self.boundary.instance_epoch = epoch
+            self.call.data["paused"] = True
             self.boundary.responses = [
+                source_held,
+                creation.RpcResponse(
+                    {
+                        "result": {
+                            "torrent_added": {
+                                "id": native_id,
+                                "hash_string": creation.TORRENT_HASH,
+                            }
+                        }
+                    }
+                ),
                 creation.RpcResponse(
                     {"ok": False, "error": "source_registration_busy"}, status=409
-                )
+                ),
             ]
+            second_task = asyncio.create_task(self.m._handle_add(self.hass, self.call))
+            for _ in range(8):
+                await asyncio.sleep(0)
+            self.assertEqual(self.boundary.events.count("add"), 1)
             held.release.set()
+            await asyncio.wait_for(source_held.entered.wait(), 1)
+            second = await asyncio.wait_for(second_task, 1)
+            new_receipt = copy.deepcopy(second["source_recovery"])
+            self.assertTrue(second["source_recovery_retryable"])
+            source_held.release.set()
             old_result = await asyncio.wait_for(first, 1)
             old_receipt = copy.deepcopy(old_result["source_recovery"])
             self.boundary.responses = [
@@ -83,14 +104,18 @@ class RecoveryAddOrderTests(instances.RecoveryInstanceTests):
                 old_result["media_source"]["error"], "source_registration_superseded"
             )
             self.assertFalse(old_result["source_recovery_retryable"])
-            self.assertEqual(len(self.source_requests()), 2)
+            # Both original POSTs plus explicit retry remain observable.
+            self.assertEqual(len(self.source_requests()), 3)
             await self.assert_old_retry_has_no_native_effects(old_receipt)
             self.assertEqual(self.boundary.events.count("add"), 2)
         finally:
             held.release.set()
-            if not first.done():
-                first.cancel()
-            await asyncio.gather(first, return_exceptions=True)
+            source_held.release.set()
+            tasks = [task for task in (first, second_task) if task is not None]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def test_delayed_old_id_reply_cannot_displace_newer_genuine_add(self) -> None:
         """Retain ID9 recovery when the earlier ID7 response arrives last."""
@@ -105,25 +130,40 @@ class RecoveryAddOrderTests(instances.RecoveryInstanceTests):
     async def test_later_duplicate_does_not_supersede_an_awaiting_genuine_add(
         self,
     ) -> None:
-        """A later provenance-only completion cannot cancel original queue intent."""
+        """A queued duplicate cannot cancel the retained original queue intent."""
         held = HeldAddResponse()
         self.boundary.responses = [held]
         first = asyncio.create_task(self.m._handle_add(self.hass, self.call))
+        second_task = None
         try:
             await asyncio.wait_for(held.entered.wait(), 1)
-            duplicate = await self.add_instance(
-                7, creation.CREATED_EPOCH, source_status=200, duplicate=True
-            )
-            self.assertTrue(duplicate["ok"])
-            for field in ("creation_instance", "managed_queue", "start_after_setup"):
-                self.assertNotIn(field, self.source_requests()[0])
             self.boundary.responses = [
                 creation.RpcResponse(
                     {"ok": False, "error": "source_registration_busy"}, status=409
-                )
+                ),
+                creation.RpcResponse(
+                    {
+                        "result": {
+                            "torrent_duplicate": {
+                                "id": 7,
+                                "hash_string": creation.TORRENT_HASH,
+                            }
+                        }
+                    }
+                ),
+                creation.RpcResponse({"ok": True}),
             ]
+            second_task = asyncio.create_task(self.m._handle_add(self.hass, self.call))
+            for _ in range(8):
+                await asyncio.sleep(0)
+            self.assertEqual(self.boundary.events.count("add"), 1)
             held.release.set()
-            created = await asyncio.wait_for(first, 1)
+            created, duplicate = await asyncio.wait_for(
+                asyncio.gather(first, second_task), 1
+            )
+            self.assertTrue(duplicate["ok"])
+            for field in ("creation_instance", "managed_queue", "start_after_setup"):
+                self.assertNotIn(field, self.source_requests()[-1])
             self.assertTrue(created["source_recovery_retryable"])
             self.assertEqual(
                 created["source_recovery"]["source"]["creation_instance"],
@@ -134,9 +174,11 @@ class RecoveryAddOrderTests(instances.RecoveryInstanceTests):
             self.assertEqual(self.boundary.events.count("add"), 2)
         finally:
             held.release.set()
-            if not first.done():
-                first.cancel()
-            await asyncio.gather(first, return_exceptions=True)
+            tasks = [task for task in (first, second_task) if task is not None]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 if __name__ == "__main__":

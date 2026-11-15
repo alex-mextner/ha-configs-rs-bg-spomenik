@@ -987,34 +987,35 @@ def _manual_path_selection(
 ) -> tuple[dict[str, Any], bool]:
     """Select or register a manual scope without unbounded catalogue waits."""
     catalog = controller.catalog
+    read = _media_module.catalog_read
     kind = str(payload.get("media_type") or "auto")
     try:
-        return _media_module.catalog_read(
+        return read(
             catalog, "select", kind, root=root, torrent_hash=digest, deadline=deadline
         ), False
     except MediaError as error:
         if _media_module.manual_replay_allowed(error, payload, root):
-            return _media_module.catalog_read(
-                catalog, "select_series_replay", root, digest,
-                choose_video_file_from_candidates, deadline=deadline,
+            return read(
+                catalog,
+                "select_series_replay",
+                root,
+                digest,
+                choose_video_file_from_candidates,
+                deadline=deadline,
             ), False
         if str(error) != "no_completed_media" or digest:
             raise
-        if _media_module.catalog_read(catalog, "known_under", root, deadline=deadline):
-            if root.is_file():
-                return _media_module.catalog_read(
-                    catalog, "select_manual_file", root, deadline=deadline
-                ), True
-            raise
-    candidates = video_candidates(root)
+        if root.is_file() and read(catalog, "known_under", root, deadline=deadline):
+            return read(catalog, "select_manual_file", root, deadline=deadline), True
+    candidates = read(
+        catalog, "new_local_paths", video_candidates(root), deadline, deadline=deadline
+    )
     kind = detect_media_type(root, candidates, payload)
     candidates.sort(key=lambda file: (file.stat().st_size, str(file)), reverse=True)
     controller.add_local(candidates, kind, deadline=deadline)
     if root.is_file():
-        return _media_module.catalog_read(
-            catalog, "select_manual_file", root, deadline=deadline
-        ), True
-    return _media_module.catalog_read(catalog, "select", kind, root=root, deadline=deadline), False
+        return read(catalog, "select_manual_file", root, deadline=deadline), True
+    return read(catalog, "select", kind, root=root, deadline=deadline), False
 
 
 def kodi_play_path(payload: dict[str, Any]) -> dict[str, Any]:

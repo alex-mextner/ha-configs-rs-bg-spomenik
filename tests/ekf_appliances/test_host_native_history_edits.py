@@ -1,0 +1,134 @@
+"""Reconcile observed edits and equal native timestamps before restoration."""
+
+# Preserve standalone unittest discovery and concrete assertions.
+# ruff: noqa: INP001, PT009
+from __future__ import annotations
+
+import json
+import runpy
+import types
+import unittest
+from pathlib import Path
+from typing import Any
+
+baseline = types.SimpleNamespace(
+    **runpy.run_path(str(Path(__file__).with_name("test_host_native_resume_clear.py")))
+)
+
+
+class NativeHistoryEditTests(baseline.NativeResumeClearTests):
+    """Retain the native-clear controls while testing both enumeration orders."""
+
+    def _reload_saved_catalogue(self) -> dict[str, Any]:
+        saved = json.loads(self.catalog.path.read_text())
+        self.catalog = self.media.MediaCatalog(
+            self.base / "state",
+            self.base / "library",
+            self.base / "torrents",
+            minimum_size=1,
+        )
+        self.assertEqual(self.catalog.state, saved)
+        self.controller = self.media.MediaController(
+            self.catalog,
+            self.media.MediaServices(
+                self._rpc, None, None, lambda: True, lambda *_args, **_kwargs: None
+            ),
+        )
+        return next(iter(self.catalog.state["items"].values()))
+
+    def _positive_edit(self, *, reverse: bool) -> None:
+        item = self._establish()
+        changed = self.rows[0]
+        changed["resume"]["position"] = 150
+        if reverse:
+            self.rows.reverse()
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"]["position"], 150)
+        self.assertEqual(item["progress"]["playcount"], 0)
+        self.assertGreater(item["native_edit_at"], 0)
+        self.assertEqual(
+            item["native_observations"]["movies:1"]["edit_at"],
+            item["native_edit_at"],
+        )
+        self.assertTrue(all(row["resume"]["position"] == 150 for row in self.rows))
+        self.assertFalse(
+            any(
+                call["movieid"] == 1 and call["resume"]["position"] == 200
+                for call in self.setters
+            )
+        )
+        watermark = item["native_edit_at"]
+        item = self._reload_saved_catalogue()
+        self.now.return_value += 30
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"]["position"], 150)
+        self.assertEqual(item["native_edit_at"], watermark)
+
+    def test_observed_positive_edit_precedes_unchanged_newer_encode(self) -> None:
+        self._positive_edit(reverse=False)
+
+    def test_observed_positive_edit_follows_unchanged_newer_encode(self) -> None:
+        self._positive_edit(reverse=True)
+
+    def _equal_timestamp(self, *, reverse: bool) -> None:
+        self.rows[1]["lastplayed"] = self.rows[0]["lastplayed"]
+        self.rows[1]["playcount"] = 1
+        self.rows[1]["resume"]["position"] = 700
+        if reverse:
+            self.rows.reverse()
+        self.controller.import_library(restore=True)
+        self.assertEqual(len(self.catalog.state["items"]), 1)
+        item = next(iter(self.catalog.state["items"].values()))
+        self.assertEqual(item["progress"]["position"], 700)
+        self.assertEqual(item["progress"]["playcount"], 1)
+        self.assertEqual(item.get("native_edit_at", 0), 0)
+        for row in self.rows:
+            self.assertEqual(row["playcount"], 1)
+            self.assertEqual(row["resume"]["position"], 700)
+        self.assertFalse(
+            any(
+                call["movieid"] == 2 and call["playcount"] == 0 for call in self.setters
+            )
+        )
+        item = self._reload_saved_catalogue()
+        self.setters.clear()
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"]["position"], 700)
+        self.assertEqual(item["progress"]["playcount"], 1)
+        self.assertEqual(self.setters, [])
+
+    def test_equal_timestamp_uses_watched_progress_from_later_row(self) -> None:
+        self._equal_timestamp(reverse=False)
+
+    def test_equal_timestamp_keeps_watched_progress_from_first_row(self) -> None:
+        self._equal_timestamp(reverse=True)
+
+    def _next_encode_edit(self, *, reverse: bool) -> None:
+        self._positive_edit(reverse=reverse)
+        second = next(row for row in self.rows if row["movieid"] == 2)
+        second["resume"]["position"] = 250
+        self.now.return_value += 30
+        self.controller.import_library(restore=True)
+        item = next(iter(self.catalog.state["items"].values()))
+        self.assertEqual(item["progress"]["position"], 250)
+        self.assertTrue(all(row["resume"]["position"] == 250 for row in self.rows))
+        self.assertEqual(
+            item["native_observations"]["movies:2"]["edit_at"],
+            item["native_edit_at"],
+        )
+        watermark = item["native_edit_at"]
+        item = self._reload_saved_catalogue()
+        self.now.return_value += 30
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"]["position"], 250)
+        self.assertEqual(item["native_edit_at"], watermark)
+
+    def test_later_edit_on_restored_encode_is_honored_in_native_order(self) -> None:
+        self._next_encode_edit(reverse=False)
+
+    def test_later_edit_on_restored_encode_is_honored_in_reverse_order(self) -> None:
+        self._next_encode_edit(reverse=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1084,7 +1084,7 @@ class TransmissionSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.api.get_torrents.return_value = [
             types.SimpleNamespace(
                 formatted={"id": index, "name": "Same title"},
-                hash_string=letter * 40,
+                hashString=letter * 40,
                 error_string="Disk unavailable" if index == 7 else "",
             )
             for index, letter in [(7, "A"), (8, "b")]
@@ -1477,6 +1477,7 @@ assert.match(card.shadowRoot.innerHTML,/Second accepted/);
     def test_pending_add_preserves_new_input(self) -> None:
         self.run_card_case(r"""
 const Add=registry.get("transmission-add-card"); const add=new Add(); add.setConfig({});
+add._hass={states:{}};
 const fields={torrent:"magnet:?xt=urn:btih:"+"a".repeat(40),labels:"",downloadPath:"/downloads"};
 const original=fields.torrent; const waiting=deferred(); const sent=[];
 add._field=name=>fields[name]; add._setField=(name,value)=>{fields[name]=value;};
@@ -1521,8 +1522,13 @@ assert.match(card._errorSummary(),/^Transmission .*: 1$/);
         self.run_card_case(r"""
 const Card=registry.get("transmission-torrents-card"); const card=new Card(); card.setConfig({});
 const first=deferred(); const second=deferred(); const hashA="a".repeat(40); const hashB="b".repeat(40);
+const torrents=[
+  {id:1,hash_string:hashA,name:"Film A"},
+  {id:2,hash_string:hashB,name:"Film B"},
+];
+card._serviceTorrents=torrents;
 card._hass={states:{[card.config.status_entity]:{state:"idle"}},callService:async(domain,service,data)=>{
-  if(service==="get_torrents") return {response:{torrents:[]}};
+  if(service==="get_torrents") return {response:{torrents}};
   return data.torrent_hash===hashA ? first.promise : second.promise;
 }};
 card._snapshotReady=true;card._snapshotEntry=card.config.entry_id;card._lastRefresh=Date.now();

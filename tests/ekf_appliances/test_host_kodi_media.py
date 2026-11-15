@@ -2236,7 +2236,20 @@ class KodiMediaTests(unittest.TestCase):
         selected = self.catalog.select("series")
         self.assertEqual((selected["season"], selected["episode"]), (1, 1))
         self.assertEqual(
-            self.catalog.queue_plan(torrent, free_bytes=10**9)["status"], "exhausted"
+            self.catalog.queue_plan(torrent, free_bytes=10**9),
+            {
+                "status": "plan",
+                "files_wanted": [],
+                "files_unwanted": [],
+                "required_bytes": 0,
+                "initial": True,
+                "ready": 1,
+            },
+        )
+        self.catalog.state["torrents"]["a" * 40]["queue_initialized"] = True
+        self.assertEqual(
+            self.catalog.queue_plan(torrent, free_bytes=10**9),
+            {"status": "exhausted", "ready": 1},
         )
 
     def test_low_space_pause_updates_snapshot_before_next_torrent_budget(self) -> None:

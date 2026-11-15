@@ -33,9 +33,12 @@ TARGETS = (
 )
 BASE = "https://iot.quasar.yandex.ru"
 CREATE_URL = BASE + "/m/v4/user/scenarios"
-# The dispatch adapter depends on this installed native request/preparation boundary.
-NATIVE_SESSION_SHA256 = (
-    "6fca94784f47ccc6007f6dcb7bd4d7b64c202f6ca9a77b7f02b68a3d7f8fb4af"
+# Exact reviewed native implementations share the guarded dispatch boundary.
+NATIVE_SESSION_SHA256 = frozenset(
+    {
+        "6fca94784f47ccc6007f6dcb7bd4d7b64c202f6ca9a77b7f02b68a3d7f8fb4af",
+        "96c097da9edda6dbddc23e7ea01c67b524bd5f3ae1ec190ac08126f462f0123f",
+    }
 )
 SEMANTIC_KEYS = (
     "name",
@@ -255,10 +258,12 @@ def validate_context_binding(
         )
 
 
-def simple_exposure_pending(binding: dict[str, Any]) -> bool:
-    """Require the native simple include list to export both intended aliases."""
+def alias_exposure_pending(binding: dict[str, Any]) -> bool:
+    """Require configured inclusion and live native exposure for both aliases."""
     plan = binding.get("exposure", {})
-    return plan.get("can_append") is True and plan.get("status") != "unchanged"
+    return binding.get("aliases_exposed") is not True or (
+        plan.get("can_append") is True and plan.get("status") != "unchanged"
+    )
 
 
 class Provisioner:
@@ -284,7 +289,7 @@ class Provisioner:
         require(isinstance(current, dict), "ha_control_context_failed")
         require(isinstance(self.binding, dict), "native_context_required")
         validate_context_binding(current, self.binding)
-        require(not simple_exposure_pending(current), "alias_exposure_incomplete")
+        require(not alias_exposure_pending(current), "alias_exposure_incomplete")
 
     def load_journal(self) -> None:
         """Read an existing receipt and enforce its account scope."""
@@ -383,11 +388,13 @@ class Provisioner:
         """Reconcile cloud state before the last HA await and durable POST intent."""
         rows = await self.api.scenarios()
         self.preserve(rows)
-        sid = self.reconcile_plan(plans, rows)[phrase]
+        matches = self.reconcile_plan(plans, rows)
+        for target, sid in matches.items():
+            if sid and target not in self.journal["operations"]:
+                self.journal["preexisting"].setdefault(sid, digest(semantic(rows[sid])))
+        self.save()
         await self.revalidate_binding()
-        if sid:
-            self.journal["preexisting"].setdefault(sid, digest(semantic(rows[sid])))
-            self.save()
+        if matches[phrase]:
             raise ScenarioAlreadyPresentError(rows)
 
     async def reconcile_created(
@@ -714,13 +721,14 @@ async def ensure_exposure(
         else:
             return True
 
-    if await discovered() and not simple_exposure_pending(binding):
+    if await discovered() and not alias_exposure_pending(binding):
         return {"status": "already_discovered"}
     result = await exposure.run(apply=apply)
     if not apply:
         return result
     for attempt in range(attempts):
-        if await discovered():
+        binding = await exposure.context()
+        if not alias_exposure_pending(binding) and await discovered():
             return result
         log("waiting_for_device_discovery", attempt=attempt + 1)
         if attempt + 1 < attempts:
@@ -808,7 +816,7 @@ def native_session_class(config_root: Path) -> Any:
     """Load the installed native Yandex session implementation."""
     source = config_root / "custom_components/yandex_station/core/yandex_session.py"
     require(
-        hashlib.sha256(source.read_bytes()).hexdigest() == NATIVE_SESSION_SHA256,
+        hashlib.sha256(source.read_bytes()).hexdigest() in NATIVE_SESSION_SHA256,
         "native_session_source_changed",
     )
     spec = importlib.util.spec_from_file_location("native_yandex_session", source)

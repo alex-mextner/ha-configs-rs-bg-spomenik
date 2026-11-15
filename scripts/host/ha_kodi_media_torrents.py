@@ -49,6 +49,12 @@ def playback_remaining(deadline: float, *, reserve: float = 0) -> float:
     return remaining
 
 
+def ingestion_checkpoint(deadline: float | None) -> None:
+    """Stop a timed ingestion batch before its next filesystem operation."""
+    if deadline is not None:
+        playback_remaining(deadline)
+
+
 @contextmanager
 def playback_lock(lock: Any, deadline: float | None = None) -> Iterator[None]:
     """Acquire a catalogue or controller lock within the request budget."""
@@ -178,6 +184,19 @@ def _local_file_snapshot(
         "files": [{"name": relative, "length": length, "bytesCompleted": length}],
         "fileStats": [{"wanted": True, "bytesCompleted": length}],
     }
+
+
+def new_local_paths(
+    catalog: Any, paths: Iterable[Path], deadline: float | None = None
+) -> list[Path]:
+    """Discover only paths without a prior authoritative torrent association."""
+    candidates = []
+    for path in paths:
+        if deadline is not None:
+            playback_remaining(deadline)
+        if not catalog.known_under(path):
+            candidates.append(path)
+    return candidates
 
 
 def local_file_batch(
@@ -313,9 +332,11 @@ def primary_movie_file(
     normal: Callable[[str], str],
 ) -> str:
     """Choose the feature independently of which bonus file finishes first."""
+    deadline = torrent.get("_ingest_deadline")
     choices = []
     bare_title = re.sub(r"(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])", "", title)
     for entry in torrent.get("files") or []:
+        ingestion_checkpoint(deadline)
         relative = str(entry.get("name") or "")
         path = media_path(Path(torrent["downloadDir"]), entry)
         if path is None:
@@ -451,10 +472,36 @@ class TorrentOperations:
 
     catalog: Any
     torrents: Callable[[], list[JsonObject]] | None
+    playback_torrents: Callable[[], list[JsonObject]] | None
     torrent_rpc: RPC | None
     torrent_rpc_bound: Callable[[str, JsonObject, JsonObject], Any] | None
     audit: Callable[..., None]
     queue_snapshot_uncertain: bool
+
+    def _validate_source_registration(self, payload: JsonObject) -> None:
+        authorization = creation_authorization(payload)
+        if not authorization:
+            return
+        message = "source_registration_unverified"
+        reader = self.playback_torrents or self.torrents
+        digest = str(payload.get("hash") or "").lower()
+        try:
+            current = [
+                row
+                for row in (reader() if reader else [])
+                if isinstance(row, dict)
+                and str(row.get("hashString") or "").lower() == digest
+            ]
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            raise MediaError(message) from exc
+        proof = authorization["creation_instance"]
+        if (
+            len(current) != 1
+            or not self._valid_snapshot_instance(current[0])
+            or current[0]["id"] != proof["id"]
+            or current[0]["_daemon_epoch"] != proof["daemon_epoch"]
+        ):
+            raise MediaError(message)
 
     def _metainfo_witness(self, torrent: JsonObject) -> JsonObject | None:
         path = Path(str(torrent.get("torrentFile") or ""))
@@ -679,17 +726,20 @@ class TorrentOperations:
         }
         current = self._current_torrent(torrent["hashString"].lower(), reference)
         if current is None:
+            self.queue_snapshot_uncertain = True
             return False
         self._mutate_verified("torrent-stop", {}, current)
         torrent["status"] = 0
         return True
 
     def _stop_for_disk(self, torrent: JsonObject, record: JsonObject) -> bool:
-        """Withdraw initial start permission after a confirmed disk-space pause."""
-        if not self._stop_snapshot(torrent):
-            return False
-        self._cancel_initial_start(torrent["hashString"].lower(), record)
-        return True
+        """Withdraw restart permission even when the native STOP reply is lost."""
+        try:
+            self._cancel_initial_start(torrent["hashString"].lower(), record)
+        finally:
+            # A failed catalogue save must not suppress an emergency disk STOP.
+            stopped = self._stop_snapshot(torrent)
+        return stopped
 
     def _discard_metadata(self, digest: str, record: JsonObject) -> None:
         """Keep unfinished evidence separately from any active cleanup authority."""
@@ -800,11 +850,7 @@ class TorrentOperations:
             return metadata
         # Count running wanted bytes even before initial file selection. Only
         # a verified active metadata acquisition uses the bounded payload reserve.
-        free = (
-            self._free_for(torrent, snapshots)
-            if record.get("queue_initialized") or record.get("metadata_fetch")
-            else shutil.disk_usage(_existing_parent(torrent["downloadDir"])).free
-        )
+        free = self._free_for(torrent, snapshots)
         metadata = self._metadata_guard(torrent, source, record, free)
         if metadata:
             return metadata
@@ -946,6 +992,7 @@ class TorrentOperations:
         fetch = record["metadata_fetch"]
         current = self._current_torrent(digest, record)
         if current is None:
+            self.queue_snapshot_uncertain = True
             self._discard_metadata(digest, record)
             return False
         if outcome == "ready" and _number(current.get("status")) == 0:
@@ -957,6 +1004,7 @@ class TorrentOperations:
             snapshot["status"] = 0
         current = self._current_torrent(digest, record)
         if current is None:
+            self.queue_snapshot_uncertain = True
             self._discard_metadata(digest, record)
             return False
         fetch["restore_started"] = True
@@ -1069,10 +1117,17 @@ class TorrentOperations:
         self.catalog.save()
         return {"status": "metadata_pending", "deadline": fetch["deadline"]}
 
-    def _catalogue_refresh(self, snapshots: list[JsonObject]) -> JsonObject:
+    def _catalogue_refresh(
+        self, snapshots: list[JsonObject], *, deadline: float | None = None
+    ) -> JsonObject:
         try:
-            return {**self.catalog.ingest(snapshots), "catalogue": "ready"}
+            return {
+                **self.catalog.ingest(snapshots, deadline=deadline),
+                "catalogue": "ready",
+            }
         except (OSError, RuntimeError, KeyError, ValueError) as exc:
+            if isinstance(exc, MediaError) and str(exc) == "playback_deadline_exceeded":
+                raise
             self.audit(
                 "media_catalogue", outcome="unavailable", error_class=type(exc).__name__
             )
@@ -1147,7 +1202,11 @@ class TorrentOperations:
         record: JsonObject,
         snapshots: list[JsonObject],
     ) -> JsonObject | None:
-        self._refresh_snapshots(snapshots)
+        try:
+            self._refresh_snapshots(snapshots)
+        except (OSError, RuntimeError, KeyError, ValueError):
+            self.queue_snapshot_uncertain = True
+            raise
         digest = torrent["hashString"].lower()
         current = next(
             (
@@ -1166,6 +1225,29 @@ class TorrentOperations:
         snapshots[:] = [torrent if row is current else row for row in snapshots]
         return torrent
 
+    def _queue_space_refusal(
+        self,
+        torrent: JsonObject,
+        record: JsonObject,
+        snapshots: list[JsonObject],
+        required: int,
+    ) -> JsonObject | None:
+        """Check the current device budget before permitting more payload."""
+        free = self._free_for(torrent, snapshots)
+        if free >= required + self.catalog.reserve_bytes:
+            return None
+        if _number(torrent.get("status")) == 0:
+            self._cancel_initial_start(torrent["hashString"].lower(), record)
+            paused = True
+        else:
+            paused = self._stop_for_disk(torrent, record)
+        if not paused:
+            self.queue_snapshot_uncertain = True
+        return {
+            **self.catalog.space_status(required, free),
+            **({"paused": True} if paused else {"state_unknown": True}),
+        }
+
     def _fresh_start_refusal(
         self,
         torrent: JsonObject,
@@ -1174,17 +1256,10 @@ class TorrentOperations:
         record: JsonObject,
     ) -> JsonObject | None:
         required = self.catalog.wanted_remaining(torrent)
-        free = self._free_for(torrent, snapshots)
         digest = torrent["hashString"].lower()
-        if free < required + self.catalog.reserve_bytes:
-            self._cancel_initial_start(digest, record)
-            paused = _number(torrent.get("status")) == 0 or self._stop_snapshot(torrent)
-            if not paused:
-                self.queue_snapshot_uncertain = True
-            return {
-                **self.catalog.space_status(required, free),
-                **({"paused": True} if paused else {"state_unknown": True}),
-            }
+        refusal = self._queue_space_refusal(torrent, record, snapshots, required)
+        if refusal:
+            return refusal
         if self._wanted_indices(torrent) != expected:
             self._cancel_initial_start(digest, record)
             return {
@@ -1268,8 +1343,14 @@ class TorrentOperations:
             )
             if pending:
                 return {**plan, **pending}
-        elif self._selection_snapshot(torrent, record, snapshots) is None:
-            return {"status": "setup_cancelled", "state_unknown": True}
+        else:
+            if self._selection_snapshot(torrent, record, snapshots) is None:
+                return {"status": "setup_cancelled", "state_unknown": True}
+            refusal = self._queue_space_refusal(
+                torrent, record, snapshots, self.catalog.wanted_remaining(torrent)
+            )
+            if refusal:
+                return {**plan, **refusal}
         self.audit("media_queue", outcome="queued", files=len(plan["files_wanted"]))
         return {
             **plan,
@@ -1294,19 +1375,26 @@ class TorrentOperations:
         if plan["files_unwanted"]:
             arguments["files-unwanted"] = plan["files_unwanted"]
         record = self.catalog.state["torrents"][digest]
-        current = self._current_torrent(digest, record)
+        previous_status = _number(torrent.get("status"))
+        current = self._selection_snapshot(torrent, record, snapshots)
         if current is None or not self.catalog.state["sources"][digest].get(
             "managed_queue"
         ):
             return {"status": "setup_cancelled"}
         if (
             initial_start
-            and _number(torrent.get("status")) != 0
+            and previous_status != 0
             and _number(current.get("status")) == 0
         ):
             self._cancel_initial_start(digest, record)
             torrent["status"] = 0
             initial_start = False
+        required = self.catalog.wanted_remaining(
+            current, add=plan["files_wanted"], remove=plan["files_unwanted"]
+        )
+        refusal = self._queue_space_refusal(current, record, snapshots, required)
+        if refusal:
+            return {**plan, **refusal}
         if initial_start:
             record["initial_start"] = "selecting"
             record["selection_status"] = _number(current.get("status"))
@@ -1659,6 +1747,25 @@ class MediaAssetLinks:
     directory: Path
     state: JsonObject
     _asset_claims_path: Callable[[JsonObject, str | Path], bool]
+
+    def _refresh_availability(
+        self,
+        restored: set[str],
+        available: Callable[[JsonObject], bool],
+        *,
+        deadline: float | None = None,
+    ) -> None:
+        for item in self.state["items"].values():
+            for asset in item["assets"].values():
+                ingestion_checkpoint(deadline)
+                before = bool(asset.get("available"))
+                asset["available"] = available(
+                    {**asset, "available": bool(asset.get("completed_at"))}
+                )
+                if asset["available"] and not before and not item.get("ambiguous"):
+                    restored.add(
+                        "Series" if item["media_type"] == "series" else "Movies"
+                    )
 
     def _claim_asset_path(self, asset_key: str, current: JsonObject) -> None:
         """Retire older asset IDs before a replacement file can be selected."""
