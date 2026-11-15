@@ -40,6 +40,71 @@ class NativeMigrationCompatibilityTests(fixture.MovieTitleMigrationTests):
             "resume": {"position": 731, "total": 2400},
         }
 
+    def _assert_enriched_native_file_history(self, enrichment: str) -> None:
+        name = "Show.S01E01-E02.mkv"
+        path = self.download / name
+        controller, writes = self._controller({})
+        self.addCleanup(controller.close)
+        controller.import_file_history([self._movie_row(path, path.stem)])
+        key = self.catalog.find_path(path)
+        self.assertEqual(
+            self.catalog.state["items"][key]["identity_basis"], "native_file"
+        )
+        self._reload()
+        torrent = self.torrent("a" * 40, "Show", [name])
+        if enrichment == "show_nfo":
+            (self.download / "tvshow.nfo").write_text(
+                '<tvshow><title>Show</title><uniqueid type="tvdb">42</uniqueid>'
+                "</tvshow>"
+            )
+        self.assertEqual(self.catalog.ingest([torrent], now=102)["errors"], [])
+        self.assertEqual(self.rows(torrent)[0]["content_key"], key)
+        if enrichment == "native_episode":
+            native = {
+                "episodeid": 1,
+                "file": str(path),
+                "title": path.stem,
+                "showtitle": "Show",
+                "season": -1,
+                "episode": -1,
+                "uniqueid": {},
+                "playcount": 2,
+                "lastplayed": "2026-01-01 12:00:00",
+                "resume": {"position": 731, "total": 2400},
+            }
+            controller, native_writes = self._controller({"episodes": [native]})
+            self.addCleanup(controller.close)
+            self.assertEqual(controller.import_library(restore=False)["episodes"], 1)
+            self.assertEqual(native_writes, [])
+        item = self.catalog.state["items"][key]
+        self.assertEqual(
+            item["identity_basis"],
+            "show_provider" if enrichment == "show_nfo" else "normalized_title",
+        )
+        progress = copy.deepcopy(item["progress"])
+        self.assertEqual((progress["position"], progress["playcount"]), (731, 2))
+        self._reload()
+        for now in (103, 104):
+            self.assertEqual(self.catalog.ingest([torrent], now=now)["errors"], [])
+            item = self.rows(torrent)[0]
+            self.assertEqual(item["content_key"], key)
+            self.assertEqual(item["progress"], progress)
+            self.assertTrue(item["ambiguous"])
+            self.assertEqual(self.catalog.native_path_owner(path), (key, False))
+            selected = self.catalog.select_manual_file(path)
+            self.assertEqual(selected["content_key"], key)
+            self.assertEqual(selected["resume"]["position"], 731)
+            self.assertEqual(selected["resume"]["playcount"], 2)
+            self.assertEqual(len(self.catalog.state["items"]), 1)
+            self._reload()
+        self.assertEqual(writes, [])
+
+    def test_native_file_history_survives_show_provider_enrichment(self) -> None:
+        self._assert_enriched_native_file_history("show_nfo")
+
+    def test_native_file_history_survives_native_episode_enrichment(self) -> None:
+        self._assert_enriched_native_file_history("native_episode")
+
     def test_native_file_combined_history_survives_ingest_and_reload(self) -> None:
         name = "Show.S01E01-E02.mkv"
         path = self.download / name
