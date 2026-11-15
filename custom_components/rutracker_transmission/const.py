@@ -4,7 +4,32 @@ DOMAIN = "rutracker_transmission"
 
 SERVICE_SEARCH = "search"
 SERVICE_ADD = "add"
+SERVICE_RETRY_SOURCE = "retry_source_registration"
 SERVICE_LOGIN = "login"
+
+SOURCE_NO_WRITE_ERRORS = (
+    "source_registration_busy",
+    "media_catalog_disabled",
+    "catalog_in_use",
+    "history_unreadable",
+    "catalog_lease_file_invalid",
+    "catalog_lease_file_replaced",
+    "media_startup_failed",
+)
+
+SOURCE_RECOVERY_FIELDS = frozenset(
+    {
+        "hash",
+        "source_url",
+        "source_name",
+        "title",
+        "media_type",
+        "managed_queue",
+        "start_after_setup",
+        "creation_instance",
+    }
+)
+
 
 SIGNAL_RESULTS_UPDATED = f"{DOMAIN}_results_updated"
 SIGNAL_SELECTION_UPDATED = f"{DOMAIN}_selection_updated"
@@ -34,6 +59,8 @@ SERIES_FORUMS = [
     9,
     81,
     921,
+    815,  # Animated series, SD.
+    816,  # Animated series, DVD.
     1460,
     498,
     507,

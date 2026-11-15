@@ -52,14 +52,14 @@ search:
           mode: box
       name: Maximum results
     verify_mode:
-      default: transmission
+      default: quick
       selector:
         select:
           options:
             - quick
-            - transmission
             - none
       name: Verification mode
+      description: Quick checks links and seed counts without test downloads. The legacy transmission mode returns verification_mode_disabled before any external request.
     verify_limit:
       default: 5
       selector:
@@ -67,7 +67,7 @@ search:
           min: 0
           max: 20
           mode: box
-      name: Transmission verification limit
+      name: Legacy verification limit (ignored)
     verify_timeout:
       default: 25
       selector:
@@ -76,7 +76,7 @@ search:
           max: 180
           unit_of_measurement: s
           mode: box
-      name: Verification timeout
+      name: Legacy verification timeout (ignored)
     min_seeders:
       default: 1
       selector:
@@ -99,6 +99,16 @@ add:
         text:
       name: Result id
       description: Result id returned by rutracker_transmission.search.
+    search_timestamp:
+      selector:
+        text:
+      name: Displayed search timestamp
+      description: Use with release_token to reject a changed search before adding.
+    release_token:
+      selector:
+        text:
+      name: Displayed release token
+      description: Exact token returned with the selected result and search_timestamp.
     topic_id:
       selector:
         text:
@@ -123,3 +133,47 @@ add:
       selector:
         boolean:
       name: Add paused
+
+get_torrents:
+  name: List torrents with permanent identities
+  description: Read the selected native Transmission connection, preserving duplicate names and full infohashes.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: transmission
+
+torrent_action:
+  name: Control a torrent by its permanent identity
+  description: Start, stop, or remove the displayed torrent by full infohash. Removal always keeps downloaded files.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: transmission
+    torrent_hash:
+      required: true
+      selector:
+        text:
+      description: Full 40-character infohash returned by get_torrents.
+    action:
+      required: true
+      selector:
+        select:
+          options:
+            - start
+            - stop
+            - remove
+
+retry_source_registration:
+  name: Retry queue registration from its original receipt
+  description: Explicitly retry a confirmed busy handoff using source_recovery from the successful add response. This never adds a torrent or refreshes its creation identity.
+  fields:
+    receipt:
+      required: true
+      name: Original source recovery receipt
+      description: Copy source_recovery unchanged from the add response. The original daemon, infohash, native ID and pause intent must remain unchanged.
+      selector:
+        object:

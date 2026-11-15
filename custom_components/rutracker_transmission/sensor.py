@@ -40,6 +40,8 @@ class RuTrackerResultsSensor(SensorEntity):
             "progress_total": 0,
             "selected_result_id": "",
             "results": [],
+            "alternatives": [],
+            "error_code": "",
             "disabled": [],
             "notes": [],
         }
@@ -69,7 +71,18 @@ class RuTrackerResultsSensor(SensorEntity):
             "progress_total": payload.get("progress_total", 0),
             "selected_result_id": payload.get("selected_result_id", ""),
             "results": results,
-            "disabled": [item for item in results if not item.get("downloadable")],
+            "alternatives": payload.get("alternatives", []),
+            "quality_filter": payload.get(
+                "quality_filter", "1080p, до 10 ГБ за всю раздачу"
+            ),
+            "error_code": payload.get("error_code", ""),
+            "partial_results": payload.get("partial_results") is True,
+            "media_type": payload.get("media_type", ""),
+            "disabled": [
+                item
+                for item in results + payload.get("alternatives", [])
+                if not item.get("downloadable")
+            ],
             "notes": payload.get("notes", []),
         }
         self.async_write_ha_state()

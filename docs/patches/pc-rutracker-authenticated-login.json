@@ -1,0 +1,38 @@
+{
+  "source_path": "/home/ultra/.files/ubuntu/machines/ubuntu-pc/files/.local/bin/ha-host-actions.py",
+  "source_relative_path": "ubuntu/machines/ubuntu-pc/files/.local/bin/ha-host-actions.py",
+  "baseline_sha256": "9461f3be631bfc8f1a4fc16b89413cef952ebd3de688d88263e51c3133688f4f",
+  "candidate_sha256": "dc33c4727143210eb800c9b02758ac2786b95f8dbd55c2a0bd420b041b70d3f6",
+  "baseline_mode": "0o775",
+  "baseline_uid": 1000,
+  "baseline_gid": 1000,
+  "changed_functions": [
+    "browser_cookie_header",
+    "rutracker_browser_login"
+  ],
+  "added_functions": [
+    "_browser_login_call",
+    "_browser_login_script",
+    "_browser_login_session",
+    "_browser_login_status",
+    "browser_login_evidence"
+  ],
+  "all_other_top_level_ast_identical": true,
+  "patch_sha256": "779dd1d259ff3a0d9f70d674c0282a3b3ff7a70137ba328090f95fcc6c546049",
+  "service_scope": "user",
+  "service_name": "ha-host-actions.service",
+  "fragment_path": "/home/ultra/.config/systemd/user/ha-host-actions.service",
+  "verification": "42 exact JavaScript DOM controls freshly pass on this producer. The unchanged paired consumer fixture remains part of the required final combined offline suite. Synthetic pages only; no provider or browser requests.",
+  "normal_review_required": true,
+  "baseline_role": "separate PC browser-login producer, not the Odroid media bridge",
+  "added_constants": [
+    "_RUTRACKER_LOGIN_LOCK"
+  ],
+  "shared_ha_login_functions": [
+    "_browser_login_call",
+    "_browser_login_script",
+    "_browser_login_status",
+    "_browser_login_session",
+    "rutracker_browser_login"
+  ]
+}

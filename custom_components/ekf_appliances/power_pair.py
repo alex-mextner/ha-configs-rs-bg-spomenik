@@ -142,7 +142,7 @@ class PowerPair:
             raise HomeAssistantError(f"{self.name}: power synchronization is not ready")
         await asyncio.shield(self._request(target))
 
-    async def wake_if_current(self, expected_revision: str) -> None:
+    async def wake_if_current(self, expected_revision: str) -> str:
         """Accept queued ON only if no newer power intent has been received."""
         if not self._started:
             raise HomeAssistantError(f"{self.name}: power synchronization is not ready")
@@ -150,8 +150,12 @@ class PowerPair:
             raise HomeAssistantError(f"{self.name}: queued wake was superseded by a newer request")
         if self.endpoints["display"].read() is None:
             raise HomeAssistantError(f"{self.name}: display power state is unknown")
-        # No await separates the compare from recording the new intent.
-        await asyncio.shield(self._request(True))
+        # Capture this acceptance before yielding; later OFF/ON intents must
+        # never become authorization for the original playback request.
+        pending = self._request(True)
+        accepted_revision = self.intent_revision
+        await asyncio.shield(pending)
+        return accepted_revision
 
     async def _drive(self) -> None:
         attempted: set[tuple[int, str]] = set()

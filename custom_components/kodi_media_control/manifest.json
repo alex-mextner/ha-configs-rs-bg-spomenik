@@ -1,0 +1,17 @@
+{
+  "domain": "kodi_media_control",
+  "name": "Kodi Media Control",
+  "version": "0.1.0",
+  "codeowners": [],
+  "documentation": "https://github.com/alex-mextner/ha-configs-rs-bg-stanka_vraza/blob/main/docs/kodi-media-alice.md",
+  "dependencies": [
+    "button"
+  ],
+  "after_dependencies": [
+    "yandex_smart_home",
+    "yandex_station",
+    "script"
+  ],
+  "requirements": [],
+  "iot_class": "local_push"
+}

@@ -26,13 +26,13 @@ def observed_boolean(hass, entity_id: str, *, max_age: float | None = None) -> b
     return state.state == "on"
 
 
-async def async_guarded_wake(runtime, pair: PowerPair | None, expected_revision: str) -> None:
+async def async_guarded_wake(runtime, pair: PowerPair | None, expected_revision: str) -> str:
     """Preserve physical-power safety before accepting a queued wake."""
     if pair is None:
         raise HomeAssistantError("Power synchronization is not ready")
     if pair.endpoints["display"].read() is False and not runtime.available:
         raise HomeAssistantError(f"IR transmitter {runtime.remote_entity_id} is unavailable")
-    await pair.wake_if_current(expected_revision)
+    return await pair.wake_if_current(expected_revision)
 
 
 def install_power_pairs(runtime, projector, television=None) -> None:

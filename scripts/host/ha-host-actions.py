@@ -5,18 +5,17 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import ipaddress
 import importlib.util
+import ipaddress
 import json
 import logging
-from logging.handlers import RotatingFileHandler
 import os
 import re
 import shutil
 import signal
 import socket
-import struct
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,11 +26,40 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+# Media history uses its own private JSON state and supported Kodi APIs only.
+_media_spec = importlib.util.spec_from_file_location(
+    "ha_kodi_media", Path(__file__).with_name("ha_kodi_media.py"))
+_media_module = importlib.util.module_from_spec(_media_spec)
+_media_spec.loader.exec_module(_media_module)
+MediaError = _media_module.MediaError
+sanitize_path_part = _media_module.sanitize_path_part
+trailing_slash = _media_module.trailing_slash
+_resume_options = _media_module.resume_options
+_power_spec = importlib.util.spec_from_file_location(
+    "ha_media_power_guard", Path(__file__).with_name("ha_media_power_guard.py"))
+_power_module = importlib.util.module_from_spec(_power_spec)
+_power_spec.loader.exec_module(_power_module)
+_catalog_lock_spec = importlib.util.spec_from_file_location(
+    "ha_kodi_media_lock", Path(__file__).with_name("ha_kodi_media_lock.py"))
+_catalog_lock_module = importlib.util.module_from_spec(_catalog_lock_spec)
+_catalog_lock_spec.loader.exec_module(_catalog_lock_module)
+_MEDIA = None
+
+_MEDIA_STARTUP: dict[str, str | None] = {"error": None}
+
+_MEDIA_LOCK = threading.Lock()
+
+_RUTRACKER_LOGIN_LOCK = threading.Lock()
+
+KODI_MEDIA_ENABLED = os.environ.get("KODI_MEDIA_ENABLED", "0") == "1"
 
 
 # Load the adjacent standalone controller when executed normally or by file-path
@@ -230,8 +258,13 @@ def kodi_status() -> dict[str, Any]:
     }
 
 
-def start_kodi() -> dict[str, Any]:
-    if kodi_running():
+def start_kodi(
+    *, cancellation_check: Callable[[], None] | None = None
+) -> dict[str, Any]:
+    running = kodi_running()
+    if cancellation_check:
+        cancellation_check()
+    if running:
         return {"kodi": "already_running"}
 
     # kodi.service is a system unit (DRM/ALSA access, see /usr/local/bin/kodi-session); the sudoers
@@ -258,11 +291,7 @@ def kodi_jsonrpc(method: str, params: dict[str, Any] | None = None, timeout: flo
         "Basic " + __import__("base64").b64encode(credentials).decode("ascii"),
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        body = response.read(65536).decode("utf-8", "replace")
-    try:
-        decoded: Any = json.loads(body)
-    except json.JSONDecodeError:
-        decoded = body
+        decoded = _media_module._parsing.read_json_response(response)
     return {"ok": True, "status": response.status, "body": decoded}
 
 
@@ -626,60 +655,73 @@ def kodi_keyboard(payload: dict[str, Any]) -> dict[str, Any]:
         _KODI_TEXT_LOCK.release()
 
 
-def transmission_rpc(method: str, arguments: dict[str, Any] | None = None, timeout: float = 10.0) -> dict[str, Any]:
-    payload = {"method": method, "arguments": arguments or {}}
-    body = json.dumps(payload).encode("utf-8")
-    session_id = ""
-    for _ in range(2):
-        request = urllib.request.Request(
-            TRANSMISSION_RPC_URL,
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        if session_id:
-            request.add_header("X-Transmission-Session-Id", session_id)
-        if TRANSMISSION_RPC_USERNAME or TRANSMISSION_RPC_PASSWORD:
-            credentials = f"{TRANSMISSION_RPC_USERNAME}:{TRANSMISSION_RPC_PASSWORD}".encode("utf-8")
-            request.add_header(
-                "Authorization",
-                "Basic " + __import__("base64").b64encode(credentials).decode("ascii"),
-            )
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                decoded = json.loads(response.read().decode("utf-8"))
-            if decoded.get("result") != "success":
-                raise RuntimeError(decoded.get("result") or decoded)
-            return decoded
-        except urllib.error.HTTPError as exc:
-            if exc.code == 409:
-                session_id = exc.headers.get("X-Transmission-Session-Id", "")
-                if session_id:
-                    continue
-            raise
-    raise RuntimeError("Transmission RPC did not return a session id")
-
-
-def transmission_torrents() -> list[dict[str, Any]]:
-    response = transmission_rpc(
-        "torrent-get",
-        {
-            "fields": [
-                "id",
-                "name",
-                "downloadDir",
-                "files",
-                "fileStats",
-                "labels",
-                "status",
-                "percentDone",
-                "error",
-                "errorString",
-            ]
-        },
+def _transmission_request(body: bytes, session_id: str) -> urllib.request.Request:
+    """Build the existing authenticated RPC request without logging its headers."""
+    request = urllib.request.Request(
+        TRANSMISSION_RPC_URL,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
     )
-    torrents = response.get("arguments", {}).get("torrents", [])
-    return torrents if isinstance(torrents, list) else []
+    if session_id:
+        request.add_header("X-Transmission-Session-Id", session_id)
+    if TRANSMISSION_RPC_USERNAME or TRANSMISSION_RPC_PASSWORD:
+        credentials = (
+            f"{TRANSMISSION_RPC_USERNAME}:{TRANSMISSION_RPC_PASSWORD}".encode()
+        )
+        request.add_header(
+            "Authorization",
+            "Basic " + __import__("base64").b64encode(credentials).decode("ascii"),
+        )
+    return request
+
+
+def _transmission_daemon_epoch() -> str:
+    """Verify only the configured same-user local Transmission daemon."""
+    return _media_module._torrent_module.daemon_epoch(TRANSMISSION_RPC_URL)
+
+
+def transmission_media_torrents(*, timeout: float | None = None) -> list[dict[str, Any]]:
+    """Read an instance-bound snapshot for the catalogue worker."""
+    return _media_module._torrent_module.media_snapshot(
+        lambda **options: transmission_torrents(timeout=timeout, **options),
+        _transmission_daemon_epoch,
+    )
+
+
+def transmission_bound_rpc(
+    method: str, arguments: dict[str, Any], current: dict[str, Any]
+) -> dict[str, Any]:
+    """Mutate only the native instance from a verified fresh snapshot."""
+    return _media_module._torrent_module.bound_rpc(
+        transmission_rpc, _transmission_daemon_epoch, method, arguments, current
+    )
+
+
+def transmission_rpc(
+    method: str,
+    arguments: dict[str, Any] | None = None,
+    timeout: float = 10.0,
+    *,
+    expected_session: str | None = None,
+    with_session: bool = False,
+) -> dict[str, Any]:
+    """Call the native adapter with the existing private bridge configuration."""
+    options = _media_module._torrent_module.RpcOptions(
+        timeout, expected_session, with_session
+    )
+    return _media_module._torrent_module.rpc(
+        _transmission_request, method, arguments, options
+    )
+
+
+def transmission_torrents(
+    *, with_session: bool = False, timeout: float | None = None
+) -> list[dict[str, Any]]:
+    """Read the existing native fields, optionally retaining a private witness."""
+    return _media_module._torrent_module.snapshot(
+        transmission_rpc, with_session=with_session, timeout=timeout
+    )
 
 
 def kodi_jsonrpc_quit() -> dict[str, Any]:
@@ -779,49 +821,16 @@ def choose_video_file(root: Path, media_type: str) -> Path:
     return choose_video_file_from_candidates(candidates, media_type)
 
 
-def normalized_path(path: Path) -> str:
-    try:
-        return str(path.resolve())
-    except OSError:
-        return str(path.absolute())
+normalized_path = _media_module._torrent_module.normalized_path
 
 
-def path_contains(parent: Path, child: Path) -> bool:
-    parent_s = normalized_path(parent).rstrip("/") + "/"
-    child_s = normalized_path(child)
-    return child_s == parent_s.rstrip("/") or child_s.startswith(parent_s)
+path_contains = _media_module._torrent_module.path_contains
 
 
-def torrent_root_path(torrent: dict[str, Any]) -> Path:
-    download_dir = Path(str(torrent.get("downloadDir") or ""))
-    name = str(torrent.get("name") or "").strip()
-    if name:
-        return download_dir / name
-
-    files = torrent.get("files") or []
-    if files and isinstance(files[0], dict):
-        first = str(files[0].get("name") or "").strip()
-        if first:
-            return download_dir / first.split("/", 1)[0]
-    return download_dir
+torrent_root_path = _media_module._torrent_module.torrent_root_path
 
 
-def torrent_matches_payload(torrent: dict[str, Any], payload: dict[str, Any], root: Path | None = None) -> bool:
-    requested_id = str(payload.get("id") or "").strip()
-    if requested_id and str(torrent.get("id") or "") == requested_id:
-        return True
-
-    requested_name = str(payload.get("name") or "").strip()
-    torrent_name = str(torrent.get("name") or "").strip()
-    if requested_name and torrent_name and requested_name == torrent_name:
-        return True
-
-    if root is not None:
-        candidate_root = torrent_root_path(torrent)
-        if path_contains(candidate_root, root) or path_contains(root, candidate_root):
-            return True
-
-    return False
+torrent_matches_payload = _media_module._torrent_module.torrent_matches_payload
 
 
 def completed_video_files_for_torrent(torrent: dict[str, Any]) -> list[Path]:
@@ -862,8 +871,10 @@ def completed_video_files_for_torrent(torrent: dict[str, Any]) -> list[Path]:
     return candidates
 
 
-def completed_video_files_for_payload(payload: dict[str, Any], root: Path) -> tuple[list[Path], dict[str, Any] | None, list[dict[str, Any]]]:
-    torrents = transmission_torrents()
+def completed_video_files_for_payload(
+    payload: dict[str, Any], root: Path, *, timeout: float | None = None
+) -> tuple[list[Path], dict[str, Any] | None, list[dict[str, Any]]]:
+    torrents = transmission_torrents(timeout=timeout)
     for torrent in torrents:
         if torrent_matches_payload(torrent, payload, root):
             completed = [path for path in completed_video_files_for_torrent(torrent) if path_contains(root, path) or path_contains(torrent_root_path(torrent), path)]
@@ -882,50 +893,21 @@ def detect_media_type(
     if requested in {"series", "movies"}:
         return requested
 
-    labels = []
-    if torrent and isinstance(torrent.get("labels"), list):
-        labels = [str(label) for label in torrent.get("labels") or []]
-
-    texts = [
-        str(payload.get("name") or ""),
-        str(payload.get("title") or ""),
-        str(root),
-        str(torrent.get("name") or "") if torrent else "",
-        " ".join(labels),
-    ]
-    texts.extend(str(path.relative_to(root)) if path_contains(root, path) else str(path) for path in candidates)
-    probe = "\n".join(text for text in texts if text)
+    probe = _media_module.media_type_probe(
+        root, candidates, payload, torrent, path_contains
+    )
 
     if episode_match(probe) or SERIES_HINT_RE.search(probe):
         return "series"
 
     if len(candidates) >= 3 and any(season_number(path) is not None for path in candidates):
         return "series"
-    if len(candidates) >= 6:
-        return "series"
 
     return "movies"
 
 
-def trailing_slash(path: Path) -> str:
-    return str(path) if str(path).endswith("/") else f"{path}/"
-
-
-def sanitize_path_part(value: str, fallback: str) -> str:
-    text = re.sub(r"[._]+", " ", value).strip()
-    text = re.sub(r"[/:\\\0]+", " ", text)
-    text = re.sub(r"\s+", " ", text).strip(" .")
-    return (text or fallback)[:120].strip(" .") or fallback
-
-
 def clean_media_title(value: str, fallback: str) -> str:
-    text = Path(value).stem if "/" in value else value
-    text = re.sub(r"[._]+", " ", text)
-    cut = TITLE_CUT_RE.search(text)
-    if cut and cut.start() >= 3:
-        text = text[: cut.start()]
-    text = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", text)
-    return sanitize_path_part(text, fallback)
+    return _media_module.clean_media_title(value, fallback, TITLE_CUT_RE)
 
 
 def library_destination(src: Path, torrent: dict[str, Any], media_type: str) -> Path:
@@ -955,15 +937,6 @@ def ensure_symlink(src: Path, dest: Path) -> str:
 
     os.symlink(src, dest)
     return "created"
-
-
-def latest_kodi_video_db() -> Path | None:
-    database_dir = KODI_USERDATA_DIR / "Database"
-    databases = sorted(
-        database_dir.glob("MyVideos*.db"),
-        key=lambda path: int(re.search(r"(\d+)", path.stem).group(1)) if re.search(r"(\d+)", path.stem) else 0,
-    )
-    return databases[-1] if databases else None
 
 
 def ensure_kodi_sources_xml() -> dict[str, Any]:
@@ -1020,199 +993,434 @@ def ensure_kodi_sources_xml() -> dict[str, Any]:
     return {"path": str(sources_path), "changed": changed}
 
 
-def ensure_kodi_video_db_sources() -> dict[str, Any]:
-    db_path = latest_kodi_video_db()
-    if db_path is None:
-        return {"changed": False, "error": "Kodi video database was not found"}
-
-    backup = db_path.with_suffix(db_path.suffix + ".ha-host-actions.bak")
-    if not backup.exists():
-        shutil.copy2(db_path, backup)
-
-    changed = False
-    rows: list[dict[str, Any]] = []
-    conn = sqlite3.connect(db_path, timeout=5)
-    try:
-      with conn:
-        conn.execute("PRAGMA busy_timeout=5000")
-        for path, content, scraper, use_folder_names in (
-            (KODI_SERIES_DIR, "tvshows", "metadata.tvshows.themoviedb.org.python", 0),
-            (KODI_MOVIES_DIR, "movies", "metadata.themoviedb.org.python", 1),
-        ):
-            path_text = trailing_slash(path)
-            row = conn.execute(
-                "select idPath, strContent, strScraper, scanRecursive, useFolderNames, noUpdate, exclude from path where strPath = ?",
-                (path_text,),
-            ).fetchone()
-            if row:
-                desired = (content, scraper, 2147483647, use_folder_names, 0, 0)
-                current = (row[1], row[2], row[3], row[4], row[5], row[6])
-                updated = current != desired
-                if updated:
-                    conn.execute(
-                        """
-                        update path
-                           set strContent = ?, strScraper = ?, scanRecursive = ?,
-                               useFolderNames = ?, noUpdate = ?, exclude = ?
-                         where strPath = ?
-                        """,
-                        (*desired, path_text),
-                    )
-                    changed = True
-                rows.append({"path": path_text, "idPath": row[0], "updated": updated})
-            else:
-                conn.execute(
-                    """
-                    insert into path
-                      (strPath, strContent, strScraper, scanRecursive, useFolderNames, noUpdate, exclude, dateAdded)
-                    values (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (path_text, content, scraper, 2147483647, use_folder_names, 0, 0, datetime.now().isoformat(timespec="seconds")),
-                )
-                changed = True
-                rows.append({"path": path_text, "idPath": conn.execute("select last_insert_rowid()").fetchone()[0], "updated": False})
-        conn.commit()
-    finally:
-        conn.close()
-
-    return {"path": str(db_path), "changed": changed, "rows": rows}
-
-
 def ensure_kodi_library_setup() -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    result["sources_xml"] = ensure_kodi_sources_xml()
+    # Content/scraper settings belong to Kodi and are already configured on this host.
+    # Never insert/update Kodi's SQLite path table, including while it is stopped.
+    if kodi_running():
+        return {"sources_xml": {"changed": False, "status": "deferred_until_stopped"}}
+    return {"sources_xml": ensure_kodi_sources_xml()}
+
+
+def _legacy_sync_torrent(torrent: dict[str, Any]):
+    candidates = completed_video_files_for_torrent(torrent)
+    kind = detect_media_type(torrent_root_path(torrent), candidates, {}, torrent)
+    linked, skipped, touched = [], [], set()
+    for source in candidates:
+        if path_contains(KODI_LIBRARY_DIR, source):
+            continue
+        try:
+            destination = library_destination(source, torrent, kind)
+            status = ensure_symlink(source, destination)
+            if status == "created":
+                touched.add(KODI_SERIES_DIR if kind == "series" else KODI_MOVIES_DIR)
+            linked.append({"source": str(source), "library_path": str(destination),
+                           "media_type": kind, "status": status})
+        except (OSError, ValueError, RuntimeError) as exc:
+            skipped.append({"error_class": type(exc).__name__})
+    return linked, skipped, touched
+
+
+def _legacy_scan(payload: dict[str, Any], setup: dict[str, Any], touched: set[Path]):
+    if payload.get("scan", True) is False:
+        return []
+    if payload.get("start_kodi") is True:
+        start_kodi()
+    if not kodi_running() or not (touched or setup.get("sources_xml", {}).get("changed")):
+        return []
     try:
-        result["video_db"] = ensure_kodi_video_db_sources()
-    except Exception as exc:  # noqa: BLE001 - report DB lock instead of hiding useful symlink sync.
-        result["video_db"] = {"changed": False, "error": repr(exc)}
-    return result
+        wait_for_kodi_jsonrpc(timeout=20)
+        roots = touched or {KODI_SERIES_DIR, KODI_MOVIES_DIR}
+        return [{"directory": str(root), "result": kodi_jsonrpc(
+                    "VideoLibrary.Scan", {"directory": trailing_slash(root), "showdialogs": False}, timeout=3)}
+                for root in sorted(roots, key=str)]
+    except (OSError, ValueError, RuntimeError) as exc:
+        return [{"error_class": type(exc).__name__}]
+
+
+def _legacy_sync(payload: dict[str, Any]) -> dict[str, Any]:
+    # Feature-off compatibility never loads durable managed-queue state.
+    # Preserve existing NFO/progress; only link already completed wanted files.
+    setup = ensure_kodi_library_setup()
+    linked, skipped, touched = [], [], set()
+    for torrent in transmission_torrents():
+        files, errors, roots = _legacy_sync_torrent(torrent)
+        linked.extend(files)
+        skipped.extend(errors)
+        touched.update(roots)
+    return {"library_dir": str(KODI_LIBRARY_DIR), "setup": setup,
+            "linked_count": sum(item["status"] == "created" for item in linked),
+            "known_count": len(linked), "linked": linked[:50], "skipped": skipped[:20],
+            "scan": _legacy_scan(payload, setup, touched), "media_controller": "disabled"}
 
 
 def sync_completed_files_to_kodi(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     payload = payload or {}
+    if not KODI_MEDIA_ENABLED:
+        return _legacy_sync(payload)
     setup = ensure_kodi_library_setup()
-    torrents = transmission_torrents()
-    linked: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-    touched_roots: set[Path] = set()
-
-    for torrent in torrents:
-        candidates = completed_video_files_for_torrent(torrent)
-        if not candidates:
-            continue
-        root = torrent_root_path(torrent)
-        media_type = detect_media_type(root, candidates, {"name": torrent.get("name")}, torrent)
-        for src in candidates:
-            if path_contains(KODI_LIBRARY_DIR, src):
-                continue
-            try:
-                dest = library_destination(src, torrent, media_type)
-                status = ensure_symlink(src, dest)
-                if status == "created":
-                    touched_roots.add(KODI_SERIES_DIR if media_type == "series" else KODI_MOVIES_DIR)
-                linked.append(
-                    {
-                        "source": str(src),
-                        "library_path": str(dest),
-                        "media_type": media_type,
-                        "status": status,
-                    }
-                )
-            except Exception as exc:  # noqa: BLE001 - continue syncing other completed files.
-                skipped.append({"source": str(src), "error": repr(exc)})
-
-    scan_result: list[dict[str, Any]] = []
-    should_scan = bool(payload.get("scan", True))
-    if should_scan and payload.get("start_kodi"):
-        start_kodi()
-    if should_scan and kodi_running() and (touched_roots or setup.get("sources_xml", {}).get("changed") or setup.get("video_db", {}).get("changed")):
-        try:
-            wait_for_kodi_jsonrpc(timeout=20)
-            for root in sorted(touched_roots or {KODI_SERIES_DIR, KODI_MOVIES_DIR}, key=str):
-                scan_result.append({"directory": str(root), "result": kodi_jsonrpc("VideoLibrary.Scan", {"directory": trailing_slash(root)}, timeout=3)})
-        except Exception as exc:  # noqa: BLE001 - return scan diagnostics to HA.
-            scan_result.append({"error": repr(exc)})
-
-    return {
-        "library_dir": str(KODI_LIBRARY_DIR),
-        "setup": setup,
-        "linked_count": len([item for item in linked if item["status"] == "created"]),
-        "known_count": len(linked),
-        "linked": linked[:50],
-        "skipped": skipped[:20],
-        "scan": scan_result,
-    }
+    result = _media_controller().refresh(scan=payload.get("scan", True) is not False)
+    return {"library_dir": str(KODI_LIBRARY_DIR), "setup": setup, **result}
 
 
-def wait_for_kodi_jsonrpc(timeout: float = 25.0) -> dict[str, Any]:
+def wait_for_kodi_jsonrpc(
+    timeout: float = 25.0, cancellation_check: Callable[[], None] | None = None
+) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     last_error = ""
     while time.monotonic() < deadline:
+        if cancellation_check:
+            cancellation_check()
         try:
-            return kodi_jsonrpc("Application.GetProperties", {"properties": ["name", "version"]}, timeout=2)
+            result = kodi_jsonrpc(
+                "Application.GetProperties",
+                {"properties": ["name", "version"]},
+                timeout=2,
+            )
+            if cancellation_check:
+                cancellation_check()
+            return result
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_error = str(exc)
             time.sleep(1)
     raise RuntimeError(f"Kodi JSON-RPC is not ready: {last_error}")
 
 
+def _media_rpc(method: str, params: dict[str, Any] | None = None) -> Any:
+    return _media_module.kodi_rpc_result(kodi_jsonrpc(method, params, timeout=5))
+
+
+def _create_media_controller() -> Any:
+    state_dir = Path(
+        os.environ.get(
+            "KODI_MEDIA_STATE_DIR", str(Path.home() / ".local/state/ha-kodi-media")
+        )
+    )
+    try:
+        lease = _catalog_lock_module.CatalogWriterLease(state_dir)
+    except _catalog_lock_module.CatalogInUseError:
+        raise MediaError("catalog_in_use") from None
+    try:
+        catalog = _media_module.MediaCatalog(
+            state_dir,
+            KODI_LIBRARY_DIR,
+            Path(
+                os.environ.get(
+                    "TRANSMISSION_TORRENT_DIR",
+                    str(Path.home() / ".config/transmission-daemon/torrents"),
+                )
+            ),
+            reserve_bytes=int(
+                os.environ.get("KODI_MEDIA_RESERVE_BYTES", str(4 * 1024**3))
+            ),
+        )
+        return _media_module.MediaController(
+            catalog,
+            _media_module.MediaServices(
+                _media_rpc,
+                transmission_rpc,
+                transmission_media_torrents,
+                kodi_running,
+                _audit,
+                transmission_bound_rpc,
+                playback_torrents=lambda: transmission_media_torrents(timeout=2),
+            ),
+            writer_lease=lease,
+        )
+    except BaseException:
+        lease.close()
+        raise
+
+
+def _media_controller() -> Any:
+    global _MEDIA
+    if not KODI_MEDIA_ENABLED:
+        message = "media_catalog_disabled"
+        raise MediaError(message)
+    if _MEDIA_STARTUP["error"]:
+        raise MediaError(_MEDIA_STARTUP["error"])
+    with _MEDIA_LOCK:
+        if _MEDIA is None:
+            _MEDIA = _create_media_controller()
+        return _MEDIA
+
+
+def kodi_media_status() -> dict[str, Any]:
+    return _media_controller().status()
+
+
+def kodi_media_source(payload: dict[str, Any]) -> dict[str, Any]:
+    "Register provenance and acknowledge managed queue setup asynchronously."
+    return _media_controller().register_source(payload)
+
+
+def kodi_media_queue(payload: dict[str, Any]) -> dict[str, Any]:
+    "Enable management explicitly without implicitly resuming a torrent."
+    source = _media_module._torrent_module.queue_source_request(payload)
+    return _media_controller().register_source(source)
+
+
+def _media_selection(
+    payload: dict[str, Any], *, allow_ambiguous_local: bool = False,
+    deadline: float | None = None,
+) -> dict[str, Any]:
+    deadline = deadline if deadline is not None else time.monotonic() + 10
+    return _media_module.select_for_playback(
+        _media_controller().catalog, payload, _selection_torrent_hash,
+        deadline=deadline, allow_ambiguous_local=allow_ambiguous_local,
+    )
+
+
+def _selection_torrent_hash(
+    payload: dict[str, Any], *, deadline: float | None = None
+) -> str | None:
+    return _media_module.selection_torrent_hash(
+        payload, transmission_torrents, deadline=deadline
+    )
+
+
+def kodi_media_select(payload: dict[str, Any]) -> dict[str, Any]:
+    """Read-only selection: never starts Kodi, changes a queue or powers a device."""
+    return {"selection": _media_selection(payload), "ready": True}
+
+
+_playback_remaining = _media_module.playback_remaining
+
+
+def _check_playback_guard(guard: Any, deadline: float) -> None:
+    _playback_remaining(deadline)
+    _check_power_guard(guard)
+    _playback_remaining(deadline)
+
+
+def _playback_rpc(method: str, params: dict[str, Any], deadline: float) -> Any:
+    return _media_module.playback_rpc(_media_rpc, method, params, deadline)
+
+
+def _refresh_for_play(controller: Any, *, deadline: float) -> None:
+    # Keep unrelated queue/watchdog/scanning work out of a playback request.
+    # Cached complete local media still works if Transmission is unavailable.
+    _playback_remaining(deadline)
+    try:
+        controller.refresh_for_playback(deadline)
+    except (RuntimeError, OSError, ValueError) as exc:
+        if isinstance(exc, MediaError):
+            raise
+        _audit(
+            "media_play_refresh", outcome="unavailable", error_class=type(exc).__name__
+        )
+    _playback_remaining(deadline)
+
+
+def _new_power_guard(expected_revision: object = None, *, current: bool = False) -> Any:
+    try:
+        if current:
+            return _power_module.ProjectorPowerGuard.current()
+        return _power_module.ProjectorPowerGuard(expected_revision)
+    except _power_module.PowerGuardError as error:
+        raise MediaError(str(error)) from None
+
+
+def _check_power_guard(guard: Any) -> None:
+    try:
+        guard.check()
+    except _power_module.PowerGuardError as error:
+        raise MediaError(str(error)) from None
+
+
+def _confirm_media_play(
+    selected: dict[str, Any], start: dict[str, Any], guard: Any, *, deadline: float
+) -> dict[str, Any]:
+    path = selected["library_path"]
+    deadline = min(deadline, time.monotonic() + 12)
+    while time.monotonic() < deadline:
+        _check_playback_guard(guard, deadline)
+        for player in _playback_rpc("Player.GetActivePlayers", {}, deadline):
+            if player.get("type") != "video":
+                continue
+            current = _playback_rpc(
+                "Player.GetItem",
+                {"playerid": player["playerid"], "properties": ["file"]},
+                deadline,
+            ).get("item", {}).get("file")
+            if current and normalized_path(Path(current)) == normalized_path(Path(path)):
+                # The background observer captures progress. Synchronous capture
+                # could wait behind unrelated queue work after successful Open.
+                _check_playback_guard(guard, deadline)
+                return {"kodi": "playing", "selection": selected, "start": start}
+        time.sleep(min(0.5, _playback_remaining(deadline)))
+    message = "playback_not_confirmed"
+    raise MediaError(message)
+
+
+def kodi_media_play(
+    payload: dict[str, Any], *, allow_ambiguous_local: bool = False,
+    deadline: float | None = None,
+) -> dict[str, Any]:
+    """Open only the exact ready asset within this request and power intent."""
+    deadline = deadline if deadline is not None else time.monotonic() + 60
+    if not all(
+        isinstance(payload.get(key), str) and payload[key]
+        for key in ("content_key", "torrent_hash", "asset_id")
+    ):
+        message = "exact_media_identity_required"
+        raise MediaError(message)
+    _playback_remaining(deadline)
+    selected = _media_selection(
+        payload, allow_ambiguous_local=allow_ambiguous_local, deadline=deadline
+    )
+    guard = _new_power_guard(payload.get("expected_power_intent_revision"))
+    controller = _media_controller()
+    _check_playback_guard(guard, deadline)
+    ensure_kodi_library_setup()
+    _check_playback_guard(guard, deadline)
+    start = start_kodi(cancellation_check=lambda: _check_playback_guard(guard, deadline))
+    _check_playback_guard(guard, deadline)
+    wait_for_kodi_jsonrpc(
+        timeout=min(30, _playback_remaining(deadline)),
+        cancellation_check=lambda: _check_playback_guard(guard, deadline),
+    )
+    _check_playback_guard(guard, deadline)
+    _refresh_for_play(controller, deadline=deadline)
+    selected = _media_module.catalog_read(
+        controller.catalog, "select_exact", selected["content_key"],
+        selected["torrent_hash"], selected["asset_id"], deadline=deadline,
+        allow_ambiguous_local=allow_ambiguous_local,
+    )
+    path = selected["library_path"]
+    if not Path(path).is_file():
+        message = "media_file_unavailable"
+        raise MediaError(message)
+    _check_playback_guard(guard, deadline)
+    # Each bounded RPC keeps its own reserve within the shared deadline.
+    _playback_rpc(
+        "Player.Open",
+        {"item": {"file": path}, "options": {"resume": _resume_options(selected)}},
+        deadline,
+    )
+    return _confirm_media_play(selected, start, guard, deadline=deadline)
+
+
+def _legacy_play_candidates(payload: dict[str, Any], root: Path):
+    try:
+        completed, matched, _ = completed_video_files_for_payload(
+            payload, root, timeout=2
+        )
+    except (OSError, ValueError, RuntimeError):
+        completed, matched = [], None
+    candidates = completed if matched is not None else video_candidates(root)
+    if not candidates:
+        raise MediaError("no_completed_media")
+    kind = detect_media_type(root, candidates, payload, matched)
+    return choose_video_file_from_candidates(candidates, kind), kind
+
+
+def _playing_file_matches(path: Path, deadline: float) -> bool:
+    for player in _playback_rpc("Player.GetActivePlayers", {}, deadline):
+        if player.get("type") != "video":
+            continue
+        current = _playback_rpc("Player.GetItem", {
+            "playerid": player["playerid"], "properties": ["file"]}, deadline).get("item", {}).get("file")
+        if current and normalized_path(Path(current)) == normalized_path(path):
+            return True
+    return False
+
+
+def _legacy_play_path(
+    payload: dict[str, Any], root: Path, *, deadline: float
+) -> dict[str, Any]:
+    selected, kind = _legacy_play_candidates(payload, root)
+    _playback_remaining(deadline)
+    ensure_kodi_library_setup()
+    _playback_remaining(deadline)
+    start = start_kodi(cancellation_check=lambda: _playback_remaining(deadline))
+    wait_for_kodi_jsonrpc(timeout=_playback_remaining(deadline))
+    _playback_rpc(
+        "Player.Open", {"item": {"file": str(selected)}, "options": {"resume": True}}, deadline
+    )
+    deadline = min(deadline, time.monotonic() + 12)
+    while time.monotonic() < deadline:
+        if _playing_file_matches(selected, deadline):
+            return {"kodi": "playing", "requested_path": str(root), "selected_file": str(selected),
+                    "media_type": kind, "start": start, "media_controller": "disabled",
+                    "history": "native_kodi"}
+        time.sleep(min(0.5, _playback_remaining(deadline)))
+    raise MediaError("playback_not_confirmed")
+
+
+def _manual_path_selection(
+    controller: Any,
+    payload: dict[str, Any],
+    root: Path,
+    digest: str | None,
+    *,
+    deadline: float,
+) -> tuple[dict[str, Any], bool]:
+    """Select or register a manual scope without unbounded catalogue waits."""
+    catalog = controller.catalog
+    kind = str(payload.get("media_type") or "auto")
+    try:
+        return _media_module.catalog_read(
+            catalog, "select", kind, root=root, torrent_hash=digest, deadline=deadline
+        ), False
+    except MediaError as error:
+        if _media_module.manual_replay_allowed(error, payload, root):
+            return _media_module.catalog_read(
+                catalog, "select_series_replay", root, digest,
+                choose_video_file_from_candidates, deadline=deadline,
+            ), False
+        if str(error) != "no_completed_media" or digest:
+            raise
+        if _media_module.catalog_read(catalog, "known_under", root, deadline=deadline):
+            if root.is_file():
+                return _media_module.catalog_read(
+                    catalog, "select_manual_file", root, deadline=deadline
+                ), True
+            raise
+    candidates = video_candidates(root)
+    kind = detect_media_type(root, candidates, payload)
+    candidates.sort(key=lambda file: (file.stat().st_size, str(file)), reverse=True)
+    controller.add_local(candidates, kind, deadline=deadline)
+    if root.is_file():
+        return _media_module.catalog_read(
+            catalog, "select_manual_file", root, deadline=deadline
+        ), True
+    return _media_module.catalog_read(catalog, "select", kind, root=root, deadline=deadline), False
+
+
 def kodi_play_path(payload: dict[str, Any]) -> dict[str, Any]:
+    # The existing HA manual-play action has a 35-second client timeout.
+    deadline = time.monotonic() + 25
     raw_path = str(payload.get("path") or "").strip()
     if not raw_path:
-        raise ValueError("path is required")
-
+        raise MediaError("path_required")
+    guard = _new_power_guard(current=True) if KODI_MEDIA_ENABLED else None
     root = Path(raw_path).expanduser()
     if not root.exists():
-        raise FileNotFoundError(f"path does not exist: {root}")
-
-    rpc_error = ""
-    matched_torrent: dict[str, Any] | None = None
-    try:
-        completed_candidates, matched_torrent, _ = completed_video_files_for_payload(payload, root)
-    except Exception as exc:  # noqa: BLE001 - allow manual local playback without Transmission RPC.
-        completed_candidates = []
-        rpc_error = repr(exc)
-
-    if matched_torrent is not None:
-        candidates = completed_candidates
-        if not candidates:
-            raise FileNotFoundError(f"no fully downloaded video files are available under {root}")
-    else:
-        candidates = video_candidates(root)
-
-    media_type = detect_media_type(root, candidates, payload, matched_torrent)
-    selected = choose_video_file_from_candidates(candidates, media_type)
-    sync_result = sync_completed_files_to_kodi({"scan": False})
-    start_result = start_kodi()
-    ready = wait_for_kodi_jsonrpc()
-    scan_dir = str(selected.parent if selected.is_file() else selected)
-    scan_result = kodi_jsonrpc("VideoLibrary.Scan", {"directory": scan_dir}, timeout=3)
-    open_result = kodi_jsonrpc("Player.Open", {"item": {"file": str(selected)}}, timeout=8)
-    time.sleep(2)
-    players = kodi_jsonrpc("Player.GetActivePlayers", timeout=3)
-    active_players = []
-    body = players.get("body")
-    if isinstance(body, dict):
-        active_players = body.get("result") or []
-    if not active_players:
-        raise RuntimeError(f"Kodi did not start playback for {selected}: {open_result}")
-    return {
-        "kodi": "playing",
-        "requested_path": str(root),
-        "selected_file": str(selected),
-        "media_type": media_type,
-        "transmission_rpc_error": rpc_error,
-        "library_sync": {
-            "linked_count": sync_result.get("linked_count"),
-            "known_count": sync_result.get("known_count"),
-            "skipped": sync_result.get("skipped", [])[:3],
-        },
-        "start": start_result,
-        "ready": ready,
-        "scan": scan_result,
-        "open": open_result,
-        "players": players,
-    }
+        raise MediaError("media_file_unavailable")
+    if not KODI_MEDIA_ENABLED:
+        return _legacy_play_path(payload, root, deadline=deadline)
+    digest = _selection_torrent_hash({
+        "torrent_hash": payload.get("torrent_hash"),
+        "torrent_id": payload.get("torrent_id", payload.get("id")),
+    }, deadline=deadline)
+    controller = _media_controller()
+    if not _media_module.catalog_read(
+        controller.catalog, "has_ready_selection",
+        str(payload.get("media_type") or "auto"), root=root,
+        torrent_hash=digest, deadline=deadline,
+    ):
+        _refresh_for_play(controller, deadline=deadline)
+    selected, manual_local = _manual_path_selection(
+        controller, payload, root, digest, deadline=deadline
+    )
+    _playback_remaining(deadline)
+    return kodi_media_play(
+        {"content_key": selected["content_key"],
+         "torrent_hash": selected["torrent_hash"],
+         "asset_id": selected["asset_id"],
+         "expected_power_intent_revision": guard.expected_revision},
+        allow_ambiguous_local=manual_local, deadline=deadline,
+    )
 
 
 def agent_browser(args: list[str], timeout: float = 30.0, input_data: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -1235,20 +1443,18 @@ def browser_cookie_header(stdout: str) -> str:
         payload = json.loads(stdout)
     except json.JSONDecodeError:
         return ""
-
     cookies = payload
     if isinstance(payload, dict):
         cookies = payload.get("data", {}).get("cookies", [])
     if not isinstance(cookies, list):
         return ""
-
     parts: list[str] = []
     seen: set[str] = set()
     for cookie in cookies:
         if not isinstance(cookie, dict):
             continue
-        domain = str(cookie.get("domain") or "")
-        if "rutracker.org" not in domain:
+        domain = str(cookie.get("domain") or "").lower().lstrip(".")
+        if domain != "rutracker.org" and not domain.endswith(".rutracker.org"):
             continue
         name = str(cookie.get("name") or "").strip()
         value = str(cookie.get("value") or "")
@@ -1259,104 +1465,173 @@ def browser_cookie_header(stdout: str) -> str:
     return "; ".join(parts)
 
 
-def rutracker_browser_login(payload: dict[str, Any]) -> dict[str, Any]:
-    username = str(payload.get("username") or "").strip()
-    password = str(payload.get("password") or "")
-    if not username or not password:
-        return {"ok": False, "error": "username_and_password_required"}
+def browser_login_evidence(stdout: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(stdout)
+        data = parsed.get("data", parsed)
+        status = data.get("result", data) if isinstance(data, dict) else {}
+        if isinstance(status, str):
+            status = json.loads(status)
+        return status if isinstance(status, dict) else {}
+    except (ValueError, TypeError, AttributeError):
+        return {}
 
-    opened = agent_browser(["open", RUTRACKER_LOGIN_URL], timeout=45)
-    if opened.returncode != 0:
-        return {
-            "ok": False,
-            "error": "agent_browser_open_failed",
-            "stderr": opened.stderr.strip()[-500:],
-        }
+def _browser_login_call(
+    args: list[str], deadline: float, script: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    timeout = min(45 if args[0] == "open" else 10, remaining)
+    return agent_browser(args, timeout=timeout, input_data=script)
 
-    script = f"""
-(() => {{
-  const username = {json.dumps(username)};
-  const password = {json.dumps(password)};
-  const pick = (selectors) => selectors.map((selector) => document.querySelector(selector)).find(Boolean);
+def _browser_login_script(username: str, password: str | None = None) -> str:
+    prefix = f"""(() => {{
+  const q = (selector, root = document) => [...document.querySelectorAll(selector)]
+    .find(element => root === document || element.form === root);
+  const expected = {json.dumps(username)};
+  const account = q('#logged-in-username');
+  const pass = q('input[name="login_password"]') ||
+    q('input[name="password"]') || q('input[type="password"]');
+  const matches = account?.textContent.trim().toLowerCase() === expected.toLowerCase();
+  const trustedHost = /(^|\\.)rutracker\\.org$/.test(location.hostname);
+  const acceptedUrl = !location.pathname.endsWith("/login.php");
+  const challenge = /Just a moment|Attention Required|Verify you are human/i
+    .test(document.title);
+"""
+    if password is None:
+        action = """  const logout = q('a[href*="logout"], form[action*="logout"]');
+  return {
+    authenticated: trustedHost && acceptedUrl && !pass &&
+      !!(matches || (!account && logout)),
+    wrong_account: !!account && !matches,
+    challenge,
+    url: location.href,
+    title: document.title
+  };"""
+    else:
+        action = f"""  if (!trustedHost) return {{ ok: false, reason: "unexpected_host" }};
+  if (challenge) return {{ ok: false, reason: "challenge_required" }};
+  if (account && !matches) return {{ ok: false, reason: "different_account_active" }};
+  if (!pass && matches) return {{ ok: true, existing: true }};
+  let form = pass?.form;
+  const user = q('input[name="login_username"]', form) ||
+    q('input[name="username"]', form) || q('input[name="user"]', form) ||
+    q('input[type="email"]', form) || q('input[type="text"]', form);
+  if (!user || !pass || !form || user.form !== form) {{
+    return {{ ok: false, reason: "login_form_not_found" }};
+  }};
   const setValue = (element, value) => {{
     element.focus();
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype, "value");
     if (descriptor && descriptor.set) {{
       descriptor.set.call(element, value);
     }} else {{
       element.value = value;
     }}
-    element.dispatchEvent(new Event("input", {{ bubbles: true }}));
-    element.dispatchEvent(new Event("change", {{ bubbles: true }}));
+    for (const type of ["input", "change"]) {{
+      element.dispatchEvent(new Event(type, {{ bubbles: true }}));
+    }}
   }};
+  setValue(user, expected);
+  setValue(pass, {json.dumps(password)});
+  form = user.form === pass.form && pass.form;
+  if (!form) return {{ ok: false, reason: "login_form_not_found" }};
+  const owned = [...document.querySelectorAll('input, button')]
+    .filter(element => element.form === form);
+  let controls = owned.filter(element => ['submit', 'image'].includes(element.type));
+  if (!controls.length) controls = owned.filter(
+    element => element.type === 'button' && element.name === 'login');
+  const submit = controls.find(element => element.matches(':enabled'));
+  if (controls.length && !submit) {{
+    return {{ ok: false, reason: "login_submit_disabled" }};
+  }};
+  if (submit) submit.click();
+  else if (typeof form.submit === "function") form.submit();
+  else pass.dispatchEvent(new KeyboardEvent("keydown", {{
+    key: "Enter", code: "Enter", bubbles: true
+  }}));
+  return {{ ok: true, existing: false }};"""
+    return prefix + action + "\n})()"
 
-  const user = pick([
-    'input[name="login_username"]',
-    'input[name="username"]',
-    'input[name="user"]',
-    'input[type="email"]',
-    'input[type="text"]'
-  ]);
-  const pass = pick([
-    'input[name="login_password"]',
-    'input[name="password"]',
-    'input[type="password"]'
-  ]);
-  if (!user || !pass) {{
-    return {{
-      ok: false,
-      reason: "login_fields_not_found",
-      url: location.href,
-      title: document.title,
-      text: (document.body && document.body.innerText || "").slice(0, 300)
-    }};
-  }}
+def _browser_login_status(username: str, deadline: float) -> dict[str, Any]:
+    script = _browser_login_script(username)
+    deadline = min(deadline, time.monotonic() + 25)
+    error = "login_status_unavailable"
+    while deadline - time.monotonic() >= 1:
+        try:
+            result = _browser_login_call(
+                ["--json", "eval", "--stdin"], deadline, script
+            )
+            state = (
+                browser_login_evidence(result.stdout) if result.returncode == 0 else {}
+            )
+        except (TimeoutError, subprocess.TimeoutExpired):
+            state = {}
+        if state.get("challenge") is True:
+            return {"error": "challenge_required"}
+        if state.get("wrong_account") is True:
+            return {"error": "different_account_active"}
+        if time.monotonic() >= deadline:
+            break
+        if state.get("authenticated") is True:
+            return state
+        if state:
+            error = "login_not_confirmed"
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    return {"error": error}
 
-  setValue(user, username);
-  setValue(pass, password);
-  const form = pass.form || user.form || document.querySelector("form");
-  const submit = form && form.querySelector('input[type="submit"], button[type="submit"], input[name="login"], button[name="login"]');
-  if (submit) {{
-    submit.click();
-  }} else if (form && typeof form.submit === "function") {{
-    form.submit();
-  }} else {{
-    pass.dispatchEvent(new KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", bubbles: true }}));
-  }}
-  return {{ ok: true, url: location.href, title: document.title }};
-}})()
-"""
-    submitted = agent_browser(["--json", "eval", "--stdin"], timeout=15, input_data=script)
-    if submitted.returncode != 0:
+def _browser_login_session(payload: dict[str, Any]) -> dict[str, Any]:
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    if not username or not password:
+        return {"error": "username_and_password_required"}
+    deadline = time.monotonic() + 90
+    opened = _browser_login_call(["open", RUTRACKER_LOGIN_URL], deadline)
+    if opened.returncode != 0:
         return {
-            "ok": False,
-            "error": "agent_browser_submit_failed",
-            "stderr": submitted.stderr.strip()[-500:],
+            "error": "agent_browser_unavailable"
+            if opened.returncode == 127
+            else "agent_browser_open_failed"
         }
-
-    agent_browser(["wait", "6000"], timeout=10)
-    cookies = agent_browser(["--json", "cookies", "get"], timeout=15)
-    cookie_header = browser_cookie_header(cookies.stdout)
-    current_url = agent_browser(["get", "url"], timeout=10)
-    title = agent_browser(["get", "title"], timeout=10)
-
+    script = _browser_login_script(username, password)
+    submitted = _browser_login_call(["--json", "eval", "--stdin"], deadline, script)
+    submission = browser_login_evidence(submitted.stdout)
+    if submitted.returncode != 0 or submission.get("ok") is not True:
+        return {"error": submission.get("reason") or "login_submit_not_confirmed"}
+    state = _browser_login_status(username, deadline)
+    if state.get("authenticated") is not True:
+        return state
+    cookies = _browser_login_call(["--json", "cookies", "get"], deadline)
+    cookie_header = (
+        browser_cookie_header(cookies.stdout) if cookies.returncode == 0 else ""
+    )
     if not cookie_header:
-        return {
-            "ok": False,
-            "error": "no_rutracker_cookies_returned",
-            "url": current_url.stdout.strip(),
-            "title": title.stdout.strip(),
-        }
-
+        return {"error": "no_rutracker_cookies_returned"}
     return {
         "ok": True,
+        "authenticated": True,
         "method": "agent-browser",
         "cookie_header": cookie_header,
         "cookies_count": cookie_header.count("="),
-        "url": current_url.stdout.strip(),
-        "title": title.stdout.strip(),
-        "message": "agent-browser login produced RuTracker.org cookies",
+        "url": state.get("url", ""),
+        "title": state.get("title", ""),
+        "message": "Authenticated RuTracker.org session confirmed",
     }
+
+
+
+def rutracker_browser_login(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _RUTRACKER_LOGIN_LOCK.acquire(blocking=False):
+        return {"ok": False, "authenticated": False, "error": "login_in_progress"}
+    try:
+        result = _browser_login_session(payload)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        result = {"error": "login_timeout"}
+    finally:
+        _RUTRACKER_LOGIN_LOCK.release()
+    return {"ok": False, "authenticated": False, **result}
 
 
 def health() -> dict[str, Any]:
@@ -1879,9 +2154,17 @@ def kodi_fireplace_status() -> dict[str, Any]:
 
 
 ROUTES = {
+    ("GET", "/transmission/instance"): lambda: {
+        "daemon_epoch": _transmission_daemon_epoch()
+    },
     ("POST", "/projector/on"): projector_on,
     ("POST", "/projector/off"): projector_off,
     ("GET", "/kodi/status"): kodi_status,
+    ("GET", "/kodi/media-status"): kodi_media_status,
+    ("POST", "/kodi/media-source"): kodi_media_source,
+    ("POST", "/kodi/media-queue"): kodi_media_queue,
+    ("POST", "/kodi/media-select"): kodi_media_select,
+    ("POST", "/kodi/media-play"): kodi_media_play,
     ("GET", "/kodi/fireplace"): kodi_fireplace_status,
     ("POST", "/kodi/fireplace"): kodi_fireplace,
     ("POST", "/kodi/start"): start_kodi,
@@ -1910,6 +2193,10 @@ ROUTES = {
 }
 
 BODY_ROUTES = {
+    ("POST", "/kodi/media-source"),
+    ("POST", "/kodi/media-queue"),
+    ("POST", "/kodi/media-select"),
+    ("POST", "/kodi/media-play"),
     ("POST", "/kodi/fireplace"),
     ("POST", "/network/update"),
     ("POST", "/kodi/text-input"),
@@ -2033,6 +2320,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = route()
             status = 200
             self.send_json(status, {"ok": True, **result})
+        except MediaError as exc:
+            status, error_class = 409, type(exc).__name__
+            self.send_json(status, {"ok": False, "error": str(exc)})
         except FireplaceError as exc:
             status, error_class = 409, type(exc).__name__
             self.send_json(status, {"ok": False, "error": str(exc)})
@@ -2057,6 +2347,17 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_route()
 
 
+def _close_media_safely() -> None:
+    if _MEDIA is None:
+        return
+    try:
+        _MEDIA.close()
+    except Exception as exc:
+        # A failed final state flush must not skip the existing owner cleanup or
+        # replace the exception that brought the HTTP listener down.
+        _audit("media_shutdown", outcome="flush_failed", error_class=type(exc).__name__)
+
+
 def main() -> None:
     path, started = _start_audit()
     # systemd uses SIGTERM; unwind through the same sanitized completion record.
@@ -2070,6 +2371,10 @@ def main() -> None:
         port = int(os.environ.get("HA_HOST_ACTIONS_PORT", "8787"))
         server = ThreadingHTTPServer((bind, port), Handler)
         _fireplace_controller().start_monitor()
+        if KODI_MEDIA_ENABLED:
+            _MEDIA_STARTUP["error"] = _media_module.start_media_monitor(
+                _media_controller, _close_media_safely, _audit
+            )
         _audit("listener", outcome="ready", log=str(path))
         server.serve_forever()
     except BaseException as exc:
@@ -2079,6 +2384,7 @@ def main() -> None:
             outcome, error_class = "failed", type(exc).__name__
         raise
     finally:
+        _close_media_safely()
         if _FIREPLACE is not None:
             _FIREPLACE.close()
         if server is not None:

@@ -1,0 +1,244 @@
+"""Exercise complete Kodi responses and stable-file playback observations."""
+
+# Match this repository's nonpackage unittest discovery and assertions.
+# ruff: noqa: INP001, PT009, PT027
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
+class JsonResponse(io.BytesIO):
+    """Readable bounded HTTP response with the real context manager behavior."""
+
+    status = 200
+
+
+class PlaybackRpc:
+    """Simulate a playlist transition between independently read native fields."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.current = rows[0]["file"]
+        self.transition = False
+        self.position = {"minutes": 15, "seconds": 1, "milliseconds": 250}
+        self.writes: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, method: str, params: dict[str, Any]) -> Any:
+        library = {
+            "VideoLibrary.GetTVShows": {"tvshows": []},
+            "VideoLibrary.GetEpisodes": {"episodes": []},
+            "VideoLibrary.GetMovies": {"movies": self.rows},
+        }
+        if method in library:
+            return library[method]
+        if method == "Player.GetActivePlayers":
+            return [{"playerid": 1, "type": "video"}]
+        if method == "Player.GetItem":
+            return {"item": {"file": self.current}}
+        if method == "Player.GetProperties":
+            if self.transition:
+                self.current = self.rows[1]["file"]
+                self.position = {"seconds": 5}
+                self.transition = False
+            return {"time": self.position, "totaltime": {"minutes": 20}, "speed": 1}
+        if method == "Files.GetFileDetails":
+            message = "fixture_previous_file_unavailable"
+            raise RuntimeError(message)
+        if method.startswith("VideoLibrary.Set"):
+            self.writes.append((method, params))
+            return "OK"
+        raise AssertionError(method)
+
+
+class NativeStateBoundaryTests(unittest.TestCase):
+    """Run production routing and reconciliation against isolated I/O boundaries."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "host_native_state_boundaries", ROOT / "scripts/host/ha-host-actions.py"
+        )
+        cls.host = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.host)
+        cls.media = cls.host._media_module
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="native-state-fixture-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def movie_catalogue(self) -> tuple[Any, list[dict[str, Any]]]:
+        download = self.root / "downloads"
+        download.mkdir()
+        archive = self.root / "transmission"
+        archive.mkdir()
+        catalog = self.media.MediaCatalog(
+            self.root / "state", self.root / "library", archive, minimum_size=1
+        )
+        torrents = []
+        for number, title in enumerate(("First.Film.2020", "Second.Film.2021")):
+            filename = title + ".mkv"
+            (download / filename).write_bytes(b"x" * 1024)
+            torrents.append(
+                {
+                    "id": number + 1,
+                    "hashString": ("a" if number == 0 else "b") * 40,
+                    "name": title,
+                    "downloadDir": str(download),
+                    "files": [
+                        {"name": filename, "length": 1024, "bytesCompleted": 1024}
+                    ],
+                    "fileStats": [{"wanted": True, "bytesCompleted": 1024}],
+                    "status": 6,
+                    "addedDate": 10,
+                    "doneDate": 20,
+                    "labels": [],
+                }
+            )
+        catalog.ingest(torrents, now=100)
+        items = list(catalog.state["items"].values())
+        self.assertEqual(len(items), 2)
+        rows = []
+        for number, item in enumerate(items):
+            asset = next(iter(item["assets"].values()))
+            rows.append(
+                {
+                    "movieid": number + 1,
+                    "title": item["title"],
+                    "year": item["year"],
+                    "file": asset["library_path"],
+                    "playcount": 0,
+                    "lastplayed": "",
+                    "resume": {"position": 900 if number == 0 else 0, "total": 1200},
+                }
+            )
+        return catalog, rows
+
+    def controller(self) -> tuple[Any, PlaybackRpc, list[str]]:
+        catalog, rows = self.movie_catalogue()
+        rpc = PlaybackRpc(rows)
+        services = self.media.MediaServices(rpc, None, list, lambda: True, Mock())
+        controller = self.media.MediaController(catalog, services)
+        controller.import_library(restore=False)
+        keys = [catalog.find_path(row["file"]) for row in rows]
+        self.assertTrue(all(keys))
+        return controller, rpc, keys
+
+    def test_large_library_page_reaches_real_media_rpc_intact(self) -> None:
+        movies = [
+            {"movieid": index, "file": "/" + "x" * 1976 + str(index)}
+            for index in range(40)
+        ]
+        encoded = json.dumps({"jsonrpc": "2.0", "result": {"movies": movies}}).encode()
+        self.assertGreater(len(encoded), 65536)
+        response = JsonResponse(encoded)
+        with patch.object(self.host.urllib.request, "urlopen", return_value=response):
+            result = self.host._media_rpc("VideoLibrary.GetMovies", {})
+        self.assertEqual(result["movies"], movies)
+
+    def test_oversized_response_is_explicitly_rejected(self) -> None:
+        encoded = json.dumps({"result": "x" * MAX_RESPONSE_BYTES}).encode()
+        response = JsonResponse(encoded)
+        with (
+            patch.object(self.host.urllib.request, "urlopen", return_value=response),
+            self.assertRaisesRegex(ValueError, "^kodi_rpc_response_too_large$"),
+        ):
+            self.host._media_rpc("VideoLibrary.GetMovies", {})
+
+    def test_native_error_remains_a_failed_media_response(self) -> None:
+        response = JsonResponse(b'{"error":{"code":-32602}}')
+        with (
+            patch.object(self.host.urllib.request, "urlopen", return_value=response),
+            self.assertRaisesRegex(self.host.MediaError, "^kodi_rpc_failed$"),
+        ):
+            self.host._media_rpc("VideoLibrary.GetMovies", {})
+
+    def test_falsey_malformed_hashes_do_not_expand_selection(self) -> None:
+        for invalid in (False, 0, [], {}):
+            with (
+                self.subTest(value=invalid),
+                patch.object(self.host, "transmission_torrents") as torrents,
+            ):
+                with self.assertRaisesRegex(
+                    self.host.MediaError, "^invalid_torrent_hash$"
+                ):
+                    self.host._selection_torrent_hash({"torrent_hash": invalid})
+                torrents.assert_not_called()
+
+    def test_optional_and_valid_hashes_keep_existing_meaning(self) -> None:
+        for payload in ({}, {"torrent_hash": None}, {"torrent_hash": ""}):
+            with self.subTest(payload=payload):
+                self.assertIsNone(self.host._selection_torrent_hash(payload))
+        self.assertEqual(
+            self.host._selection_torrent_hash({"torrent_hash": "A" * 40}), "a" * 40
+        )
+
+    def test_invalid_manual_hash_cannot_play_an_unrelated_ready_movie(self) -> None:
+        controller, _rpc, _keys = self.controller()
+        with (
+            patch.object(self.host, "KODI_MEDIA_ENABLED", new=True),
+            patch.object(self.host, "_new_power_guard", return_value=Mock()),
+            patch.object(self.host, "_media_controller", return_value=controller),
+            patch.object(self.host, "kodi_media_play") as play,
+        ):
+            with self.assertRaisesRegex(self.host.MediaError, "^invalid_torrent_hash$"):
+                self.host.kodi_play_path(
+                    {"path": str(self.root / "downloads"), "torrent_hash": False}
+                )
+            play.assert_not_called()
+
+    def test_playlist_transition_cannot_overwrite_previous_resume(self) -> None:
+        controller, rpc, keys = self.controller()
+        first, second = keys
+        controller.active = {
+            "key": first,
+            "file": rpc.rows[0]["file"],
+            "position": 900,
+            "total": 1200,
+            "playcount": 0,
+        }
+        rpc.transition = True
+        controller.capture()
+        self.assertEqual(
+            controller.catalog.state["items"][first]["progress"]["position"], 900
+        )
+        self.assertIsNone(controller.active)
+        controller.import_library(restore=True)
+        self.assertEqual(
+            controller.catalog.state["items"][first]["progress"]["position"], 900
+        )
+        wrong_first_writes = [
+            params
+            for _method, params in rpc.writes
+            if params.get("movieid") == 1 and params["resume"]["position"] != 900
+        ]
+        self.assertEqual(wrong_first_writes, [])
+        controller.capture()
+        self.assertEqual(
+            controller.catalog.state["items"][second]["progress"]["position"], 5
+        )
+        self.assertEqual(
+            controller.catalog.state["items"][first]["progress"]["position"], 900
+        )
+
+    def test_stable_file_capture_preserves_fractional_seconds(self) -> None:
+        controller, _rpc, keys = self.controller()
+        controller.capture()
+        self.assertEqual(
+            controller.catalog.state["items"][keys[0]]["progress"]["position"],
+            901.25,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

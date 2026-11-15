@@ -109,8 +109,11 @@ class ProjectorMediaPlayer(EkfEntity, MediaPlayerEntity):
         else:
             await self.runtime.async_projector_power(target)
 
-    async def async_wake_if_current(self, expected_revision: str) -> None:
-        await async_guarded_wake(self.runtime, self.runtime.projector_power_pair, expected_revision)
+    async def async_wake_if_current(self, expected_revision: str) -> dict[str, str]:
+        revision = await async_guarded_wake(
+            self.runtime, self.runtime.projector_power_pair, expected_revision
+        )
+        return {"accepted_revision": revision}
 
     async def async_turn_on(self) -> None:
         await self._async_pair_power(True)

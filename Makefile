@@ -1,5 +1,6 @@
 VENV := .venv/hga
 PYTHON_BIN ?= $(shell command -v python3.14 2>/dev/null || printf '%s' "$(HOME)/.pyenv/shims/python3.14")
+NPM ?= npm
 UV_CACHE_DIR ?= $(CURDIR)/.cache/uv
 UV := UV_CACHE_DIR=$(UV_CACHE_DIR) uv
 PY := $(VENV)/bin/python
@@ -15,7 +16,7 @@ LOCAL_HGA_TESTS := tests/custom_components/home_generative_agent
 PYTEST_ARGS := -q --import-mode=importlib
 TEST_LOG_DIR := .cache/test-results
 
-.PHONY: venv devdeps testdeps runtimedeps check lint format fix test test-standalone test-entity-note test-home-generative-agent test-home-generative-agent-deps test-copied-home-generative-agent test-regressions all clean typecheck
+.PHONY: venv devdeps testdeps runtimedeps check lint format fix test test-standalone test-browser-dom-deps test-entity-note test-home-generative-agent test-home-generative-agent-deps test-copied-home-generative-agent test-regressions all clean typecheck
 
 # Create venv and basic packaging tooling only. No linting here.
 venv:
@@ -59,7 +60,10 @@ test: test-standalone test-entity-note test-home-generative-agent test-copied-ho
 test-regressions: test-standalone test-entity-note test-home-generative-agent
 	$(PY) scripts/ha_hga_regression_check.py
 
-test-standalone: test-entity-note-deps
+test-browser-dom-deps:
+	$(NPM) ci --prefix tests/browser-dom --ignore-scripts --no-audit --no-fund
+
+test-standalone: test-entity-note-deps test-browser-dom-deps
 	PYTHONPATH=$(CURDIR):$(CURDIR)/scripts $(ENTITY_NOTE_PYTEST) $(PYTEST_ARGS) $(wildcard tests/test_*.py) tests/u1_print_inspector
 
 $(ENTITY_NOTE_VENV)/bin/python:

@@ -3,7 +3,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, SupportsResponse
 
 from homeassistant.helpers import config_validation as cv, service
 from homeassistant.helpers.start import async_at_started
@@ -23,6 +23,7 @@ async def async_setup(hass: HomeAssistant, _config) -> bool:
         hass, DOMAIN, "wake_if_current", entity_domain=Platform.MEDIA_PLAYER,
         schema={vol.Required("expected_revision"): vol.All(cv.string, vol.Length(min=1, max=80))},
         func="async_wake_if_current",
+        supports_response=SupportsResponse.OPTIONAL,
     )
     async_register_commands(hass)
     hass.data.setdefault(DOMAIN, {})["keyboard_host"] = resolved_host_config(_config)

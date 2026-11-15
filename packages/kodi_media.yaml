@@ -1,0 +1,206 @@
+kodi_media_control: {}
+
+# Resolve a complete file before changing physical power.
+rest_command:
+  host_kodi_media_select:
+    url: !secret host_kodi_media_select_url
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: >-
+      {% set request = {'media_type': media_type,
+                        'next_episode': next_episode | default(false) | bool} %}
+      {% if torrent_hash | default('', true) | string | trim %}
+        {% set request = dict(request, torrent_hash=torrent_hash | string | trim) %}
+      {% endif %}
+      {% if torrent_id | default(none) is not none and torrent_id | string | trim != '' %}
+        {% set request = dict(request, torrent_id=torrent_id) %}
+      {% endif %}
+      {{ request | tojson }}
+    timeout: 12
+  host_kodi_media_play:
+    url: !secret host_kodi_media_play_url
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: >-
+      {{ {'content_key': content_key, 'torrent_hash': torrent_hash,
+          'asset_id': asset_id,
+          'expected_power_intent_revision': expected_power_intent_revision} | tojson }}
+    timeout: 70
+
+script:
+  kodi_movie_on_projector:
+    alias: Фильм на проекторе
+    icon: mdi:movie-open
+    mode: single
+    sequence:
+      - action: script.kodi_media_on_projector
+        data:
+          media_type: movies
+          next_episode: false
+
+  kodi_series_on_projector:
+    alias: Сериал на проекторе
+    icon: mdi:television-play
+    mode: single
+    sequence:
+      - action: script.kodi_media_on_projector
+        data:
+          media_type: series
+          next_episode: false
+
+  kodi_media_on_projector:
+    alias: Kodi media on projector
+    mode: single
+    fields:
+      media_type:
+        required: true
+        selector:
+          select:
+            options: [movies, series, auto]
+      next_episode:
+        default: false
+        selector:
+          boolean:
+      torrent_id:
+        selector:
+          text:
+      torrent_hash:
+        selector:
+          text:
+    sequence:
+      - variables:
+          initial_power_revision: "{{ state_attr('media_player.projector', 'power_intent_revision') }}"
+          selection_response: {}
+      - action: rest_command.host_kodi_media_select
+        data:
+          media_type: "{{ media_type }}"
+          next_episode: "{{ next_episode | default(false) | bool }}"
+          torrent_id: "{{ torrent_id | default(none) }}"
+          torrent_hash: "{{ torrent_hash | default('', true) }}"
+        response_variable: selection_response
+        continue_on_error: true
+      - variables:
+          selected_media: >-
+            {% set body = selection_response.get('content') if selection_response is mapping else {} %}
+            {{ body.get('selection', {}) if body is mapping else {} }}
+      - if: >-
+          {% set body = selection_response.get('content') if selection_response is mapping else {} %}
+          {{ selection_response is not mapping
+             or selection_response.get('status', 0) | int(0) != 200
+             or body is not mapping
+             or body.get('ok') is not true
+             or body.get('ready') is not true
+             or selected_media is not mapping
+             or selected_media.get('content_key') is not string
+             or not selected_media.get('content_key')
+             or selected_media.get('torrent_hash') is not string
+             or not selected_media.get('torrent_hash')
+             or selected_media.get('asset_id') is not string
+             or not selected_media.get('asset_id')
+             or (torrent_hash | default('', true) | string | trim
+                 and selected_media.get('torrent_hash') | lower
+                     != torrent_hash | string | trim | lower) }}
+        then:
+          - stop: Нет готового файла для воспроизведения. Проектор не включён.
+            error: true
+      - variables:
+          selected_content_key: "{{ selected_media.content_key }}"
+          selected_torrent_hash: "{{ selected_media.torrent_hash }}"
+          selected_asset_id: "{{ selected_media.asset_id }}"
+      - if: >-
+          {% set revision = initial_power_revision %}
+          {{ revision is not string or not revision.strip() or revision | length > 80
+             or state_attr('media_player.projector', 'power_intent_revision') != revision
+             or states('media_player.projector') in ['unknown', 'unavailable']
+             or states('binary_sensor.projector_hdmi_connected') in ['unknown', 'unavailable'] }}
+        then:
+          - stop: Подтверждение питания проектора недоступно. Воспроизведение не запущено.
+            error: true
+      - action: script.remote_mode_select_pair
+        data:
+          pair: projector
+      - action: ekf_appliances.wake_if_current
+        target:
+          entity_id: media_player.projector
+        data:
+          expected_revision: "{{ initial_power_revision }}"
+        response_variable: wake_response
+      - variables:
+          wake_result: >-
+            {{ wake_response.get('media_player.projector', {})
+               if wake_response is mapping else {} }}
+          power_revision: >-
+            {{ wake_result.get('accepted_revision')
+               if wake_result is mapping else none }}
+      - if: >-
+          {{ power_revision is not string or not power_revision.strip()
+             or power_revision | length > 80 or power_revision == initial_power_revision
+             or state_attr('media_player.projector', 'power_intent_revision') != power_revision }}
+        then:
+          - stop: Команда включения не подтверждена или заменена более поздней командой.
+            error: true
+      - wait_template: >-
+          {{ state_attr('media_player.projector', 'power_intent_revision') != power_revision
+             or (is_state('binary_sensor.projector_hdmi_connected', 'on')
+                 and states('media_player.projector') not in ['off', 'unknown', 'unavailable']
+                 and state_attr('media_player.projector', 'last_power_intent') is true
+                 and state_attr('media_player.projector', 'power_sync_target') is none
+                 and state_attr('media_player.projector', 'power_sync_error') is none) }}
+        timeout: "00:00:50"
+        continue_on_timeout: true
+      - if: >-
+          {{ not wait.completed
+             or state_attr('media_player.projector', 'power_intent_revision') != power_revision
+             or not is_state('binary_sensor.projector_hdmi_connected', 'on')
+             or states('media_player.projector') in ['off', 'unknown', 'unavailable']
+             or state_attr('media_player.projector', 'last_power_intent') is not true
+             or state_attr('media_player.projector', 'power_sync_target') is not none
+             or state_attr('media_player.projector', 'power_sync_error') is not none }}
+        then:
+          - stop: Проектор не подтвердил готовность или команда питания изменилась.
+            error: true
+      - variables:
+          playback_response: {}
+      - action: rest_command.host_kodi_media_play
+        data:
+          content_key: "{{ selected_content_key }}"
+          torrent_hash: "{{ selected_torrent_hash }}"
+          asset_id: "{{ selected_asset_id }}"
+          expected_power_intent_revision: "{{ power_revision }}"
+        response_variable: playback_response
+        continue_on_error: true
+      - if: >-
+          {% set body = playback_response.get('content') if playback_response is mapping else {} %}
+          {% set played = body.get('selection', {}) if body is mapping else {} %}
+          {% set canonical = played.get('content_key') if played is mapping else none %}
+          {% set aliases = played.get('content_aliases', []) if played is mapping else [] %}
+          {{ playback_response is not mapping
+             or playback_response.get('status', 0) | int(0) != 200
+             or body is not mapping
+             or body.get('ok') is not true
+             or body.get('kodi') != 'playing'
+             or played is not mapping
+             or canonical is not string or not canonical
+             or (canonical != selected_content_key
+                 and (aliases is not sequence or aliases is string or aliases is mapping
+                      or selected_content_key not in aliases))
+             or played.get('torrent_hash') != selected_torrent_hash
+             or played.get('asset_id') != selected_asset_id
+             or state_attr('media_player.projector', 'power_intent_revision') != power_revision
+             or state_attr('media_player.projector', 'last_power_intent') is not true }}
+        then:
+          - stop: Kodi не подтвердил выбранный файл или команда питания изменилась.
+            error: true
+
+yandex_smart_home:
+  entity_config:
+    script.kodi_movie_on_projector:
+      name: Фильм на проекторе
+      room: Гостиная
+    script.kodi_series_on_projector:
+      name: Сериал на проекторе
+      room: Гостиная
