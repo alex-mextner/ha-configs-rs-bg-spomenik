@@ -20,26 +20,24 @@ PROVIDERS = ("tmdb", "tvdb", "imdb")
 
 
 def native_edit_wins_batch(
-    batch: dict[str, float | None] | None,
+    batch: dict[str, tuple[bool, float]] | None,
     content_key: str,
     lastplayed: float,
     *,
     reset: bool = False,
 ) -> bool:
-    """Preserve explicit resets before ranking timestamped playback edits."""
+    """Rank explicit resets first and preserve chronology within each kind."""
     if batch is None:
         return True
-    if reset:
-        batch[content_key] = None
-        return True
-    previous = batch.get(content_key, 0)
-    if previous is None:
+    previous_reset, previous_time = batch.get(content_key, (False, 0))
+    if previous_reset and not reset:
         return False
-    if lastplayed <= 0:
-        return True
-    if lastplayed < previous:
+    if reset != previous_reset:
+        previous_time = 0
+    if 0 < lastplayed < previous_time:
         return False
-    batch[content_key] = lastplayed
+    # Equal or unknown times remain eligible without erasing known chronology.
+    batch[content_key] = (reset, max(previous_time, lastplayed))
     return True
 
 
@@ -104,13 +102,19 @@ def native_progress_reset(
     edited: bool,
 ) -> bool:
     """Recognize an observed count decrease or explicit bookmark clear."""
-    if row.get("_native_history_reset") is True and (not observed or edited):
+    if (
+        row.get("_native_history_reset") is True
+        and native["playcount"] == 0
+        and native["position"] == 0
+        and (not observed or edited)
+    ):
         return True
     if not edited:
         return False
     previous = observed.get("progress", {})
     return native["playcount"] < previous.get("playcount", 0) or (
         native["position"] == 0 < previous.get("position", 0)
+        and native["playcount"] <= previous.get("playcount", 0)
     )
 
 
@@ -282,14 +286,20 @@ def retain_ingest_identity(
     previous: JsonObject, asset_key: str, path: Path, *, combined: bool
 ) -> bool:
     """Retain exact native-file provenance through later identity enrichment."""
-    if previous.get("identity_basis") == "native_file":
+    if combined and any(
+        not native_source_matches_path(asset, path)
+        for asset in previous.get("assets", {}).values()
+    ):
+        return False
+    if previous.get("identity_basis") == "native_file" and not combined:
         return True
     if not combined:
         return previous.get("ambiguous") is True or asset_key in previous.get(
             "assets", {}
         )
     native_id = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:24]
-    if previous.get("content_key") != "file:" + native_id:
+    key = previous.get("content_key", "")
+    if not key.startswith("file:") or content_ids({"content_key": key}):
         return False
     assets = previous.get("assets", {})
     native = assets.get("legacy:" + native_id, {})
@@ -661,6 +671,103 @@ def resolve_identity(
     metadata = _reconcile_members(metadata, members, items, torrents)
     metadata.pop("_filename_title", None)
     return metadata
+
+
+def native_source_matches_path(asset: JsonObject, file: str | Path) -> bool:
+    """Prove the raw source or a currently resolving alias of that same file."""
+    source, probe = Path(asset["source_path"]), Path(file)
+    return source == probe or (
+        (probe.exists() or probe.is_symlink()) and source.resolve() == probe.resolve()
+    )
+
+
+def _isolated_native_path(item: JsonObject, metadata: JsonObject, file: str) -> bool:
+    """Require exclusive current file provenance and compatible show evidence."""
+    key = item.get("content_key", "")
+    assets = item.get("assets", {})
+    return (
+        key.startswith("file:")
+        and not content_ids({"content_key": key})
+        and bool(assets)
+        and all(native_source_matches_path(asset, file) for asset in assets.values())
+        and any(asset_claims_path(asset, file) for asset in assets.values())
+        and _evidence_compatible(metadata, item)
+    )
+
+
+def _native_combined_key(
+    items: JsonObject, metadata: JsonObject, file: str, source: str
+) -> str:
+    """Reuse an isolated owner or choose an unoccupied deterministic file key."""
+    previous = items.get(metadata["content_key"], {})
+    if _isolated_native_path(previous, metadata, file):
+        return previous["content_key"]
+    key = "file:" + hashlib.sha256(source.encode()).hexdigest()
+    if key in items and not _isolated_native_path(items[key], metadata, file):
+        key = "file:" + hashlib.sha256(("combined:" + source).encode()).hexdigest()
+    if key in items and not _isolated_native_path(items[key], metadata, file):
+        message = "combined_native_identity_conflict"
+        raise ValueError(message)
+    return key
+
+
+def resolve_native_path_metadata(
+    metadata: JsonObject,
+    items: JsonObject,
+    file: str,
+    *,
+    resolve: Callable[[JsonObject], JsonObject],
+    combined: Callable[[str], bool],
+) -> tuple[JsonObject, str]:
+    """Keep a recognized multi-episode file outside singleton provider identity."""
+    previous = items.get(metadata["content_key"], {})
+    source = next(
+        (
+            asset["source_path"]
+            for asset in previous.get("assets", {}).values()
+            if asset_claims_path(asset, file)
+            and native_source_matches_path(asset, file)
+            and combined(asset["source_path"])
+        ),
+        file,
+    )
+    if not combined(source) or metadata["media_type"] != "series":
+        return resolve(metadata), file
+    metadata = dict(metadata)
+    metadata.update(
+        title=Path(source).stem,
+        provider_key=None,
+        provider_ids={},
+        season=None,
+        episode=None,
+        native_episode_identified=False,
+        ambiguous=True,
+        identity_basis="show_provider" if show_ids(metadata) else "normalized_title",
+    )
+
+    key = _native_combined_key(items, metadata, file, source)
+    metadata["content_key"] = key
+    metadata["content_aliases"] = [
+        alias
+        for alias in items.get(key, {}).get("content_aliases", [])
+        if alias.startswith("file:") and not content_ids({"content_key": alias})
+    ]
+    _canonical_show(metadata, items)
+    return metadata, source
+
+
+def native_file_asset(file: str) -> JsonObject:
+    """Build the unchanged legacy provenance for one native file."""
+    return {
+        "source_path": file,
+        "library_path": file,
+        "torrent_hash": "",
+        "torrent_name": "Kodi",
+        "file_index": 0,
+        "completed_at": 0,
+        "available": False,
+        "legacy": True,
+    }
 
 
 def _asset_matches_path(asset: JsonObject, path: str | Path) -> bool:

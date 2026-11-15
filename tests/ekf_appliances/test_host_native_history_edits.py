@@ -224,6 +224,116 @@ class NativeHistoryEditTests(baseline.NativeResumeClearTests):
     def test_unwatched_reset_follows_concurrent_playback(self) -> None:
         self._reset_with_concurrent_playback(reverse=True, position=450, unwatched=True)
 
+    @staticmethod
+    def _native_change(position: int, count: int, day: str) -> dict[str, Any]:
+        return {
+            "resume": {"position": position, "total": 1800},
+            "playcount": count,
+            "lastplayed": day + " 10:00:00" if day else "",
+        }
+
+    def _arbitrate_pair(
+        self,
+        changes: tuple[dict[str, Any], dict[str, Any]],
+        winner: int,
+        *,
+        reverse: bool,
+        initial_count: int = 0,
+    ) -> None:
+        for row in self.rows:
+            row["playcount"] = initial_count
+        self.controller.import_library(restore=False)
+        item = next(iter(self.catalog.state["items"].values()))
+        for row, change in zip(self.rows, changes, strict=True):
+            row.update(change)
+        expected = self.controller._native_progress(self.rows[winner])
+        winner_id = self.rows[winner]["movieid"]
+        if reverse:
+            self.rows.reverse()
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"], expected)
+        self.assertGreater(item["native_edit_at"], 0)
+        self.assertFalse(any(call["movieid"] == winner_id for call in self.setters))
+        for row in self.rows:
+            self.assertEqual(self.controller._native_progress(row), expected)
+        watermark = item["native_edit_at"]
+        item = self._reload_saved_catalogue()
+        self.setters.clear()
+        self.now.return_value += 30
+        self.controller.import_library(restore=True)
+        self.assertEqual(item["progress"], expected)
+        self.assertEqual(item["native_edit_at"], watermark)
+        self.assertEqual(self.setters, [])
+
+    def _competing_count_resets(self, *, reverse: bool) -> None:
+        self._arbitrate_pair(
+            (
+                self._native_change(125, 0, "2020-01-03"),
+                self._native_change(475, 1, "2020-01-04"),
+            ),
+            1,
+            reverse=reverse,
+            initial_count=2,
+        )
+
+    def test_newer_count_reset_wins_in_native_order(self) -> None:
+        self._competing_count_resets(reverse=False)
+
+    def test_newer_count_reset_wins_in_reverse_order(self) -> None:
+        self._competing_count_resets(reverse=True)
+
+    def _clear_and_count_reset(self, *, reverse: bool) -> None:
+        self._arbitrate_pair(
+            (
+                self._native_change(0, 2, "2020-01-03"),
+                self._native_change(200, 1, "2020-01-02"),
+            ),
+            0,
+            reverse=reverse,
+            initial_count=2,
+        )
+
+    def test_newer_clear_precedes_older_count_reset(self) -> None:
+        self._clear_and_count_reset(reverse=False)
+
+    def test_newer_clear_follows_older_count_reset(self) -> None:
+        self._clear_and_count_reset(reverse=True)
+
+    def _completion_and_playback(self, *, reverse: bool, flagged: bool = False) -> None:
+        completed = self._native_change(0, 1, "2020-01-03")
+        if flagged:
+            completed["_native_history_reset"] = True
+        self._arbitrate_pair(
+            (completed, self._native_change(450, 0, "2020-01-04")),
+            1,
+            reverse=reverse,
+        )
+
+    def test_completion_precedes_newer_playback(self) -> None:
+        self._completion_and_playback(reverse=False)
+
+    def test_completion_follows_newer_playback(self) -> None:
+        self._completion_and_playback(reverse=True)
+
+    def test_completion_cannot_claim_zero_count_history_reset(self) -> None:
+        self._completion_and_playback(reverse=True, flagged=True)
+
+    def _clear_and_completion(self, *, reverse: bool) -> None:
+        self._arbitrate_pair(
+            (
+                self._native_change(0, 0, "2020-01-01"),
+                self._native_change(0, 1, "2020-01-03"),
+            ),
+            0,
+            reverse=reverse,
+        )
+
+    def test_explicit_clear_precedes_ordinary_completion(self) -> None:
+        self._clear_and_completion(reverse=False)
+
+    def test_explicit_clear_follows_ordinary_completion(self) -> None:
+        self._clear_and_completion(reverse=True)
+
 
 if __name__ == "__main__":
     unittest.main()
