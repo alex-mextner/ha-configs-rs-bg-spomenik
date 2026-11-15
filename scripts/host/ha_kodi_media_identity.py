@@ -1323,13 +1323,19 @@ def native_path_labels(
         ):
             continue
         assets = item.get("assets", {})
+        previous = (
+            context["previous_paths"].get(item["content_key"], source)
+            if context is not None
+            else None
+        )
         for asset in assets.values():
             label = asset.get("library_path")
+            witness = _native_label_source(assets, asset, source, previous)
             if (
                 label
-                and _recorded_label_witness(assets, asset)
-                and native_source_matches_path(asset, source)
-                and native_source_matches_path(asset, label)
+                and witness is not None
+                and native_source_matches_path(witness, source)
+                and native_source_matches_path(witness, label)
             ):
                 labels.add(label)
     return labels
@@ -1494,9 +1500,7 @@ def _untyped_path_fallback(items: JsonObject, context: JsonObject) -> bool:
         and not show_ids(item)
         and _combined_path_continuity(item, context)
         and any(
-            asset.get("legacy")
-            and _current_path_witness(assets, asset)
-            and native_source_matches_path(asset, context["source"])
+            _legacy_movie_source(assets, asset, context["source"])
             for asset in assets.values()
         )
     )
@@ -1504,12 +1508,12 @@ def _untyped_path_fallback(items: JsonObject, context: JsonObject) -> bool:
 
 def _recorded_label_witness(assets: JsonObject, asset: JsonObject) -> bool:
     """Separate a recorded label's original asset from present path ownership."""
+    if "native_label_binding" in asset:
+        return _bound_label_current(assets, asset) is not None
     if not _current_path_witness(assets, asset):
         return False
     replacement = asset.get("superseded_asset_id")
     current = assets[replacement] if replacement else asset
-    if "native_label_binding" in asset:
-        return _renewed_label_witness(current, asset, asset["native_label_binding"])
     if not replacement:
         return True
     witnesses = assets.values() if asset.get("legacy") else (asset,)
@@ -1567,13 +1571,26 @@ def record_native_label(
     item: JsonObject,
     observation: JsonObject,
     instance: Callable[[JsonObject], JsonObject | None],
+    *,
+    pending: JsonObject | None = None,
 ) -> None:
-    """Bind an accepted renewed alias without rewriting original file history."""
-    file = observation["file"]
-    previous = observation["previous"]
-    if previous.get("file") == file and _positive_number(
-        observation["lastplayed"]
-    ) <= _positive_number(previous.get("progress", {}).get("lastplayed")):
+    """Publish renewed aliases only after accepted, final native progress."""
+    file, native = observation["file"], observation["native"]
+    previous = _native_label_previous(state, item, observation, pending)
+    if not observation["accepted"] or (
+        previous["had_history"]
+        and _positive_number(native["lastplayed"]) <= previous["lastplayed"]
+    ):
+        return
+    if pending is not None:
+        pending["pending"].append(
+            (item["content_key"], {**observation, "previous": previous})
+        )
+        return
+    if any(
+        native[field] != item.get("progress", {}).get(field, 0)
+        for field in ("position", "total", "playcount", "lastplayed")
+    ):
         return
     owner = _native_label_asset(state, item, file, instance)
     if owner is None:
@@ -1660,3 +1677,186 @@ def retired_alias_owners(items: JsonObject, path: str | Path) -> set[str]:
             and _recorded_label_witness(item["assets"], asset)
         )
     }
+
+
+def native_label_observation(item: JsonObject, file: str) -> JsonObject:
+    """Read retained file history independently of transient native row IDs."""
+    histories = [
+        item.get("progress") or {},
+        *(
+            row.get("progress") or {}
+            for row in item.get("native_observations", {}).values()
+            if row.get("file") == file
+        ),
+    ]
+    return {
+        "had_history": any(histories),
+        "lastplayed": max(
+            _positive_number(history.get("lastplayed")) for history in histories
+        ),
+    }
+
+
+def publish_native_labels(
+    state: JsonObject,
+    pending: JsonObject,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> None:
+    """Resolve queued label evidence after the whole native batch and restoration."""
+    for key, observation in pending["pending"]:
+        item = state["items"].get(canonical_key(state["items"], key))
+        if item is not None and item.get("media_type") == "series":
+            record_native_label(state, item, observation, instance)
+
+
+def _bound_label_current(assets: JsonObject, asset: JsonObject) -> JsonObject | None:
+    """Keep accepted label authority on its current proven torrent incarnation."""
+    current = assets.get(asset.get("superseded_asset_id"), asset)
+    if (
+        asset.get("superseded_by")
+        or current.get("superseded_by")
+        or current.get("superseded_asset_id")
+        or not _renewed_label_witness(current, asset, asset.get("native_label_binding"))
+    ):
+        return None
+    return current
+
+
+def _native_label_source(
+    assets: JsonObject, asset: JsonObject, source: str, previous: str | None
+) -> JsonObject | None:
+    """Project a proven label only onto current or verified relocation sources."""
+    if not _recorded_label_witness(assets, asset):
+        return None
+    if "native_label_binding" not in asset:
+        return asset
+    current = _bound_label_current(assets, asset)
+    if current is None or (
+        previous is not None and not native_source_matches_path(current, previous)
+    ):
+        return None
+    return {**asset, "source_path": source}
+
+
+def _legacy_movie_source(assets: JsonObject, asset: JsonObject, source: str) -> bool:
+    """Keep movie fallback provenance through exact-instance recorded relocations."""
+    if not asset.get("legacy") or asset.get("superseded_by"):
+        return False
+    current = assets.get(asset.get("superseded_asset_id"), asset)
+    if (
+        current.get("superseded_by")
+        or current.get("superseded_asset_id")
+        or not native_source_matches_path(current, source)
+    ):
+        return False
+    return any(
+        native_source_matches_path(asset, path)
+        for path in _retained_movie_paths(current)
+    )
+
+
+def native_label_batch(items: JsonObject) -> JsonObject:
+    """Retain exact-file evidence before the native snapshot prunes old IDs."""
+    return {
+        "history": [
+            (key, row["file"], _positive_number(row["progress"].get("lastplayed")))
+            for key, item in items.items()
+            for row in item.get("native_observations", {}).values()
+            if row.get("progress")
+        ],
+        "pending": [],
+    }
+
+
+def _native_label_previous(
+    state: JsonObject,
+    item: JsonObject,
+    observation: JsonObject,
+    batch: JsonObject | None,
+) -> JsonObject:
+    """Combine retained and current history without using native ID freshness."""
+    previous = observation["previous"]
+    if batch is None:
+        return previous
+    retained = [
+        lastplayed
+        for key, file, lastplayed in batch["history"]
+        if file == observation["file"]
+        and canonical_key(state["items"], key) == item["content_key"]
+    ]
+    if not retained:
+        return previous
+    return {
+        "had_history": True,
+        "lastplayed": max(previous["lastplayed"], *retained),
+    }
+
+
+def native_progress(
+    row: JsonObject,
+    number: Callable[[Any], int],
+    played_at: Callable[[Any], float],
+) -> JsonObject:
+    """Project native progress using the unchanged conversion functions."""
+    resume = row.get("resume") or {}
+    return {
+        "position": float(resume.get("position") or 0),
+        "total": float(resume.get("total") or 0),
+        "playcount": number(row.get("playcount")),
+        "lastplayed": played_at(row.get("lastplayed")),
+    }
+
+
+def retain_movie_path(
+    state: JsonObject,
+    metadata: JsonObject,
+    snapshot: tuple[JsonObject, int, Path],
+    authority: Any,
+) -> None:
+    """Retain proven movie identity when only relocated filename hints change."""
+    if (
+        metadata["media_type"] != "movies"
+        or not metadata.get("_filename_title")
+        or metadata.get("identity_basis") != "normalized_title"
+        or content_ids(metadata)
+    ):
+        return
+    items = state["items"]
+    key = canonical_key(items, metadata["content_key"])
+    item = items.get(key, {})
+    if item.get("media_type") != "movies" or show_ids(item):
+        return
+    torrent, index, path = snapshot
+    asset_key = str(torrent["hashString"]).lower() + ":" + str(index)
+    asset = item.get("assets", {}).get(asset_key)
+    if asset is None:
+        return
+    context = combined_path_context(items, str(path))
+    authority.prepare_path_identity(state, context, snapshot=(torrent, index))
+    if key not in context["owners"] or not _combined_path_continuity(item, context):
+        return
+    previous = context["previous_paths"].get(key, str(path))
+    paths = _retained_movie_paths(asset) | {str(path)}
+    if len(paths) <= 1 or not any(
+        _legacy_movie_source(item["assets"], row, previous)
+        for row in item["assets"].values()
+    ):
+        return
+    metadata["title"] = item["title"]
+    metadata["year"] = item.get("year", 0)
+
+
+def _retained_movie_paths(asset: JsonObject) -> set[str]:
+    """Retain only source paths proved by the existing incarnation receipt guard."""
+    paths = {asset["source_path"]}
+    for row in asset.get("retired_instances", []):
+        source = row.get("source_path")
+        historical = {
+            "source_path": source,
+            "torrent_instance": {
+                field: row.get(field) for field in ("id", "daemon_epoch", "added_at")
+            },
+        }
+        if isinstance(source, str) and _retained_split_observation(asset, historical):
+            paths.add(source)
+    return paths
