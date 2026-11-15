@@ -821,10 +821,12 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         combined = metadata.get("ambiguous") and _parsing.multiple_filename_episodes(
             path.name, EPISODE
         )
-        if not combined and (
-            previous.get("identity_basis") == "native_file"
-            or previous.get("ambiguous") is True
-            or asset_key in previous.get("assets", {})
+        if previous.get("identity_basis") == "native_file" or (
+            not combined
+            and (
+                previous.get("ambiguous") is True
+                or asset_key in previous.get("assets", {})
+            )
         ):
             metadata["content_key"] = legacy_key
             _identity.migrate_movie_title(
@@ -1681,12 +1683,16 @@ class MediaController(_torrent_module.TorrentOperations):
                 batches = (("movies", movies), ("series", episodes))
                 self._prune_native_observations(batches)
                 imported = []
-                for kind, rows in batches:
-                    for row in rows:
-                        key = self._import_row(
-                            row, kind, show_map, restore=False, counts=counts
-                        )
-                        imported.append((kind, row, key))
+                self._native_import_edits = {}
+                try:
+                    for kind, rows in batches:
+                        for row in rows:
+                            key = self._import_row(
+                                row, kind, show_map, restore=False, counts=counts
+                            )
+                            imported.append((kind, row, key))
+                finally:
+                    self._native_import_edits = None
                 if restore:
                     counts["restored"] = self._restore_imported_rows(imported)
                 self.catalog.save()
@@ -1832,6 +1838,10 @@ class MediaController(_torrent_module.TorrentOperations):
         existing_key, retired_alias = self.catalog.native_path_owner(file)
         if existing_key:
             metadata["content_key"] = existing_key
+            if not retired_alias:
+                _identity.normalize_migrated_native_title(
+                    metadata, self.catalog.state["items"][existing_key]
+                )
         metadata = self.catalog.resolve_identity(metadata)
         key = metadata["content_key"]
         if not retired_alias:
@@ -1884,17 +1894,7 @@ class MediaController(_torrent_module.TorrentOperations):
             },
         }
 
-    @staticmethod
-    def _native_observation_changed(
-        row: JsonObject, observed: JsonObject, native: JsonObject
-    ) -> bool:
-        return bool(
-            observed.get("file") == row.get("file")
-            and any(
-                native[field] != observed.get("progress", {}).get(field)
-                for field in ("position", "playcount", "lastplayed")
-            )
-        )
+    _native_observation_changed = staticmethod(_identity.native_observation_changed)
 
     def _native_edit_allowed(
         self,
@@ -1905,7 +1905,11 @@ class MediaController(_torrent_module.TorrentOperations):
     ) -> bool:
         edited = self._native_observation_changed(row, observed, native)
         reset = _identity.native_progress_reset(row, observed, native, edited=edited)
-        if reset or edited:
+        if (reset or edited) and _identity.native_edit_wins_batch(
+            getattr(self, "_native_import_edits", None),
+            item["content_key"],
+            native["lastplayed"],
+        ):
             item["native_edit_at"] = time.time()
             observed["edit_at"] = item["native_edit_at"]
             return True
@@ -1983,23 +1987,24 @@ class MediaController(_torrent_module.TorrentOperations):
         with self.catalog.lock:
             if self.catalog.find_path(saved["file"]) != saved["key"]:
                 return
-            native = details.get("resume") or {}
-            count, position = (
-                _number(details.get("playcount")),
-                float(native.get("position") or 0),
+            item = self.catalog.state["items"][saved["key"]]
+            observations = [
+                observed
+                for observed in item.get("native_observations", {}).values()
+                if _within(Path(saved["file"]), Path(observed["file"]))
+            ]
+            native = self._native_progress(details)
+            progress = _identity.native_final_progress(
+                saved,
+                native,
+                observations,
+                has_position="position" in (details.get("resume") or {}),
             )
-            valid_resume = "position" in native and float(native.get("total") or 0) > 0
-            if valid_resume or position > 0 or count > saved.get("playcount", 0):
-                item = self.catalog.state["items"][saved["key"]]
-                for observed in item.get("native_observations", {}).values():
-                    if _within(Path(saved["file"]), Path(observed["file"])):
-                        observed["progress"] = self._native_progress(details)
-                self.catalog.progress(
-                    saved["key"],
-                    position=position,
-                    total=float(native.get("total") or saved["total"]),
-                    playcount=count,
-                )
+            if progress is None:
+                return
+            for observed in observations:
+                observed["progress"] = dict(native)
+            self.catalog.progress(saved["key"], **progress)
 
     def _finalize(self) -> None:
         saved, self.active = self.active, None
@@ -2078,6 +2083,9 @@ class MediaController(_torrent_module.TorrentOperations):
                 "position": position,
                 "total": total,
                 "playcount": previous.get("playcount", 0),
+                "clock_confirmed": bool(
+                    position or total or (self.active or {}).get("clock_confirmed")
+                ),
             }
             if position == total == 0:
                 self.active["total"] = previous.get("total", 0)

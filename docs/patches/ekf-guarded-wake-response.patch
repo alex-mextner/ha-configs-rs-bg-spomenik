@@ -140,7 +140,7 @@ diff --git a/custom_components/ekf_appliances/paired_media.py b/custom_component
 diff --git a/custom_components/ekf_appliances/media_player.py b/custom_components/ekf_appliances/media_player.py
 --- a/custom_components/ekf_appliances/media_player.py
 +++ b/custom_components/ekf_appliances/media_player.py
-@@ -109,8 +109,39 @@
+@@ -109,8 +109,42 @@
          else:
              await self.runtime.async_projector_power(target)
 
@@ -164,12 +164,15 @@ diff --git a/custom_components/ekf_appliances/media_player.py b/custom_component
 +        self, expected_revision: str, *, route_focus: bool = False
 +    ) -> dict[str, str]:
 +        """Focus this accepted projector wake before waiting for its player."""
++        context = self._context
++
 +        async def focus() -> None:
 +            await self.hass.services.async_call(
 +                "script",
 +                "remote_mode_select_pair",
-+                {"pair": "projector"},
++                {"pair": "projector", "lease_seconds": 300},
 +                blocking=True,
++                context=context,
 +            )
 +
 +        revision = await async_guarded_wake(
@@ -185,13 +188,19 @@ diff --git a/custom_components/ekf_appliances/media_player.py b/custom_component
 diff --git a/custom_components/ekf_appliances/samsung_tv.py b/custom_components/ekf_appliances/samsung_tv.py
 --- a/custom_components/ekf_appliances/samsung_tv.py
 +++ b/custom_components/ekf_appliances/samsung_tv.py
-@@ -256,8 +256,11 @@
+@@ -256,8 +256,17 @@
          else:
              await self._async_power(target)
 
 -    async def async_wake_if_current(self, expected_revision: str) -> None:
 -        await async_guarded_wake(self.runtime, self.runtime.tv_power_pair, expected_revision)
-+    async def async_wake_if_current(self, expected_revision: str) -> dict[str, str]:
++    async def async_wake_if_current(
++        self, expected_revision: str, *, route_focus: bool = False
++    ) -> dict[str, str]:
++        """Keep projector-only routing separate from TV wake acceptance."""
++        if route_focus:
++            message = "Remote focus routing is supported only for the projector"
++            raise HomeAssistantError(message)
 +        revision = await async_guarded_wake(
 +            self.runtime, self.runtime.tv_power_pair, expected_revision
 +        )
@@ -726,7 +735,7 @@ diff --git a/tests/ekf_appliances/test_host_accepted_wake_focus.py b/tests/ekf_a
 new file mode 100644
 --- /dev/null
 +++ b/tests/ekf_appliances/test_host_accepted_wake_focus.py
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,503 @@
 +"""Keep POWER routed to an accepted projector wake while Kodi is pending."""
 +
 +# Preserve nonpackage discovery and concrete unittest assertion contexts.
@@ -737,18 +746,22 @@ new file mode 100644
 +import runpy
 +import types
 +import unittest
++from datetime import UTC, datetime, timedelta
 +from pathlib import Path
-+from unittest.mock import patch
++from unittest.mock import AsyncMock, patch
 +
 +import yaml
 +from homeassistant.core import Context, SupportsResponse
-+from homeassistant.exceptions import HomeAssistantError
++from homeassistant.exceptions import HomeAssistantError, Unauthorized
 +from homeassistant.helpers import config_validation as cv
++from homeassistant.helpers.entity_platform import DATA_DOMAIN_PLATFORM_ENTITIES
 +from homeassistant.helpers.script import Script, script_stack_cv
 +
++from custom_components import ekf_appliances as integration
 +from custom_components.ekf_appliances import power_pair as power_module
 +from custom_components.ekf_appliances.media_player import ProjectorMediaPlayer
 +from custom_components.ekf_appliances.power_pair import PowerEndpoint, PowerPair
++from custom_components.ekf_appliances.samsung_tv import SamsungTvMediaPlayer
 +
 +ROOT = Path(__file__).resolve().parents[2]
 +remote = types.SimpleNamespace(
@@ -1038,6 +1051,190 @@ new file mode 100644
 +        self.assertEqual(
 +            self.played[0]["expected_power_intent_revision"], self.pair.intent_revision
 +        )
++
++    async def install_native_dispatch(self) -> SamsungTvMediaPlayer:
++        """Register the unchanged production schema and native entity dispatcher."""
++        self.projector.entity_id = "media_player.projector"
++        self.projector._attr_should_poll = False
++        television = object.__new__(SamsungTvMediaPlayer)
++        television.hass = self.hass
++        television.runtime = self.runtime
++        television.entity_id = remote.TV
++        television._attr_should_poll = False
++        self.runtime.tv_power_pair = self.pair
++        self.hass.data.setdefault(DATA_DOMAIN_PLATFORM_ENTITIES, {})[
++            ("media_player", "ekf_appliances")
++        ] = {
++            self.projector.entity_id: self.projector,
++            television.entity_id: television,
++        }
++        with (
++            patch.object(integration, "async_register_commands"),
++            patch.object(integration, "resolved_host_config", return_value={}),
++        ):
++            await integration.async_setup(self.hass, {})
++        return television
++
++    async def native_wake(self, entity_id, options, *, context=None) -> dict:
++        """Cross actual HA schema, target, permissions and entity-call handling."""
++        return await self.hass.services.async_call(
++            "ekf_appliances",
++            "wake_if_current",
++            {
++                "entity_id": entity_id,
++                "expected_revision": self.pair.intent_revision,
++                **options,
++            },
++            blocking=True,
++            return_response=True,
++            context=context,
++        )
++
++    async def test_native_samsung_dispatch_handles_optional_projector_flag(
++        self,
++    ) -> None:
++        """False and absent keep TV behavior; true refuses before any intent."""
++        television = await self.install_native_dispatch()
++        original = self.pair.intent_revision
++        (refused,) = await asyncio.gather(
++            self.native_wake(television.entity_id, {"route_focus": True}),
++            return_exceptions=True,
++        )
++        with self.subTest(route_focus=True):
++            self.assertIsInstance(refused, HomeAssistantError)
++            self.assertIn("projector", str(refused).lower())
++        self.assertEqual(self.pair.intent_revision, original)
++        self.assertIsNone(self.pair.last_intent)
++        self.assertEqual(self.commands, [])
++        self.assertFalse(self.route_entered.is_set())
++        self.values.update(display=True, player=True)
++        for options in ({"route_focus": False}, {}):
++            with self.subTest(options=options):
++                (response,) = await asyncio.gather(
++                    self.native_wake(television.entity_id, options),
++                    return_exceptions=True,
++                )
++                self.assertIsInstance(response, dict)
++                self.assertEqual(
++                    response[television.entity_id]["accepted_revision"],
++                    self.pair.intent_revision,
++                )
++                self.assertFalse(self.route_entered.is_set())
++                self.assertEqual(self.commands, [])
++
++    async def test_slow_current_wake_keeps_focus_after_native_target_clears(
++        self,
++    ) -> None:
++        """A virtual 75-second startup cannot expire the accepted wake's focus."""
++        clock = [datetime(2026, 11, 15, 13, tzinfo=UTC)]
++        with (
++            patch.object(remote.dt_util, "now", side_effect=lambda: clock[0]),
++            patch.object(remote.dt_util, "utcnow", side_effect=lambda: clock[0]),
++        ):
++            playback = self.start_media()
++            await asyncio.wait_for(self.wake_waiting.wait(), 2)
++            await asyncio.wait_for(self.kodi_entered.wait(), 2)
++            self.assertIs(self.pair.target, expr2=True)
++            clock[0] += timedelta(seconds=75)
++            self.kodi_release.set()
++            await asyncio.wait_for(playback, 2)
++            self.assertIsNone(self.pair.target)
++            self.assertEqual(len(self.played), 1)
++            route = await self.remote.prepare_mode("power_state")
++            self.assertEqual(route["pair"], "projector")
++            self.assertEqual(
++                self.hass.states.get("input_text.universal_remote_focus_seconds").state,
++                "300",
++            )
++            self.remote.calls.clear()
++            await self.remote.run_automation("universal_remote_dispatcher", "up")
++            self.assertEqual(
++                self.remote.appliance_calls(),
++                [
++                    (
++                        "kodi.call_method",
++                        {"entity_id": "media_player.home", "method": "Input.Up"},
++                    )
++                ],
++            )
++            self.assertEqual(self.hass.states.get(remote.TV).state, "on")
++
++    async def test_dispatch_captures_context_before_acceptance_publishes(
++        self,
++    ) -> None:
++        """Publishing another entity context cannot replace the caller's context."""
++        await self.install_native_dispatch()
++        original = Context(user_id="allowed-caller")
++        replacement = Context(user_id="later-owner")
++        calls = []
++        user = types.SimpleNamespace(is_admin=True)
++        auth = types.SimpleNamespace(async_get_user=AsyncMock(return_value=user))
++
++        def changed() -> None:
++            self.publish()
++            if self.pair.target is True:
++                self.projector.async_set_context(replacement)
++
++        async def route(call) -> dict | None:
++            calls.append(call.context)
++            return await self.route(call)
++
++        self.pair.changed = changed
++        self.hass.services.async_register("script", "remote_mode_select_pair", route)
++        self.kodi_release.set()
++        with patch.object(self.hass, "auth", auth, create=True):
++            response = await self.native_wake(
++                self.projector.entity_id, {"route_focus": True}, context=original
++            )
++        self.assertEqual(
++            response[self.projector.entity_id]["accepted_revision"],
++            self.pair.intent_revision,
++        )
++        self.assertEqual(len(calls), 1)
++        self.assertIs(calls[0], original)
++        self.assertIs(self.projector._context, replacement)
++
++    async def test_nested_route_retains_restricted_caller_context(self) -> None:
++        """An offline script permission stub cannot receive a system context."""
++        await self.install_native_dispatch()
++        context = Context(user_id="restricted-caller")
++        calls = []
++        checked = []
++
++        def may_control(entity_id, permission) -> bool:
++            checked.append((entity_id, permission))
++            return entity_id == self.projector.entity_id
++
++        async def protected_route(call) -> None:
++            calls.append(call.context)
++            if call.context.user_id == context.user_id:
++                raise Unauthorized(context=call.context)
++            await self.route(call)
++
++        user = types.SimpleNamespace(
++            is_admin=False,
++            permissions=types.SimpleNamespace(check_entity=may_control),
++        )
++        auth = types.SimpleNamespace(async_get_user=AsyncMock(return_value=user))
++        self.hass.services.async_register(
++            "script", "remote_mode_select_pair", protected_route
++        )
++        self.kodi_release.set()
++        with (
++            patch.object(self.hass, "auth", auth, create=True),
++            self.assertRaises(Unauthorized),
++        ):
++            await self.native_wake(
++                self.projector.entity_id, {"route_focus": True}, context=context
++            )
++        self.assertEqual(len(calls), 1)
++        self.assertIs(calls[0], context)
++        self.assertEqual(checked, [(self.projector.entity_id, "control")])
++        self.assertFalse(self.route_entered.is_set())
++        self.assertEqual(
++            self.hass.states.get("input_select.universal_remote_pair").state, "tv"
++        )
++        self.assertEqual(self.played, [])
 +
 +
 +if __name__ == "__main__":
