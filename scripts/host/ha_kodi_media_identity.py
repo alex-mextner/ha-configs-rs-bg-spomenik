@@ -1737,13 +1737,20 @@ def resolve_native_path_metadata(
     """Resolve both ingress paths before retiring or moving any current asset."""
     state, batch = request["state"], request["pending"]
     items = state["items"]
+    historical = _native_retired_history_only(
+        metadata, path, request, torrents.asset_instance
+    )
+    if historical:
+        batch = None
     bound = _guard_planned_native_alias(state, batch, path, torrents.asset_instance)
     rejected = _rejected_native_plan_item(state, batch, path)
     if rejected is not None:
         return file_history_metadata(str(path), rejected), bound["canonical_source"]
     filename_fallback = metadata.pop("_filename_type_fallback", False)
-    retained, source, frozen = _native_bound_source(
-        metadata, path, request, torrents, bound
+    retained, source, frozen = (
+        (None, str(path), str(path))
+        if historical
+        else _native_bound_source(metadata, path, request, torrents, bound)
     )
     if (request["retired"] and retained is None) or (
         metadata["media_type"] != "series" and not filename_fallback
@@ -1776,6 +1783,26 @@ def resolve_native_path_metadata(
     if recovered is None:
         return request["resolve_identity"](metadata), frozen
     return _promote_native_path(state, recovered, context, batch, torrents), frozen
+
+
+def _native_retired_history_only(
+    metadata: JsonObject,
+    path: str | Path,
+    request: JsonObject,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> bool:
+    """Keep a unique compatible retired alias independent of current asset claims."""
+    if not request["retired"] or metadata["media_type"] != "series":
+        return False
+    items = request["state"]["items"]
+    retained = items.get(canonical_key(items, metadata["content_key"]))
+    return (
+        retained is not None
+        and retired_alias_owners(items, path) == {retained["content_key"]}
+        and _previous_matches(metadata, retained)
+        and _retired_native_label_source(request["state"], metadata, path, instance)
+        is None
+    )
 
 
 def _retired_native_label_source(
@@ -1924,21 +1951,19 @@ def _native_label_plan(
     """Freeze a mapped alias before admitting or refusing its observed identity."""
     items = state["items"]
     owners = current_path_owners(items, file)
-    if (
-        len(owners) != 1
-        or native_alias_unverified(items, file)
-        or not Path(file).is_file()
-    ):
+    if len(owners) != 1 or native_alias_unverified(items, file):
         return None
     item = items[next(iter(owners))]
     witness = _native_label_asset(state, item, file, torrents.asset_instance)
     if witness is None or file == witness[1]["source_path"]:
         return None
     asset_key, asset = witness
-    if not _numbered_series_episode(item) and not any(
-        _bound_label_current(item["assets"], row) is asset
+    continuing = {
+        row["library_path"]
         for row in item["assets"].values()
-    ):
+        if _bound_label_current(item["assets"], row) is asset
+    }
+    if not _numbered_series_episode(item) and not continuing:
         return None
     source = asset["source_path"]
     canonical_source = str(Path(source).resolve())
@@ -1960,6 +1985,7 @@ def _native_label_plan(
         "file_index": asset["file_index"],
         "torrent_instance": dict(asset["torrent_instance"]),
         "aliases": set(),
+        "continuing": continuing,
         "files": set(),
         "approved": set(),
         "claims": set(),
@@ -1993,6 +2019,54 @@ def _native_plan_rows(
     return [] if plan["conflict"] else selected
 
 
+def _native_plan_candidates(
+    state: JsonObject,
+    rows: list[JsonObject],
+    batch: JsonObject,
+    plan: JsonObject,
+    services: JsonObject,
+) -> list[JsonObject]:
+    """Assess each identity against the immutable initial history and edit state."""
+    candidates = {
+        "history": [
+            (plan["target"], file, played)
+            if key == plan["origin"]
+            else (key, file, played)
+            for key, file, played in batch["history"]
+        ],
+        "pending": [],
+    }
+    previous_edits = dict(services["edits"])
+    try:
+        for row in rows:
+            if row["file"] not in plan["aliases"]:
+                continue
+            probe = copy.deepcopy(plan["probe"])
+            metadata, native = services["metadata"](row), services["native"](row)
+            observation = {
+                "file": row["file"],
+                "previous": native_label_observation(probe, row["file"]),
+                "native": native,
+                "show_ids": show_ids(metadata),
+                "claim": _parsing.native_row_claim(row, metadata, native),
+                "reset_rank": _parsing.native_row_reset(row, probe, native),
+            }
+            services["edits"].clear()
+            _restored, observation["accepted"] = services["apply"](
+                row, "series", probe, native, restore=False
+            )
+            if _parsing.native_label_continuation(plan, row["file"], native):
+                candidates["pending"].append((probe["content_key"], observation))
+            else:
+                record_native_label(
+                    state, probe, observation, batch["instance"], pending=candidates
+                )
+    finally:
+        services["edits"].clear()
+        services["edits"].update(previous_edits)
+    return [observation for _key, observation in candidates["pending"]]
+
+
 def _arbitrate_native_plan(
     state: JsonObject,
     rows: list[JsonObject],
@@ -2000,39 +2074,13 @@ def _arbitrate_native_plan(
     plan: JsonObject,
     services: JsonObject,
 ) -> None:
-    """Run the existing progress transition on an isolated, source-local copy."""
+    """Settle batch progress separately from immutable identity eligibility."""
+    observations = _native_plan_candidates(state, rows, batch, plan, services)
     probe = copy.deepcopy(plan["probe"])
-    history = [
-        (plan["target"], file, played) if key == plan["origin"] else (key, file, played)
-        for key, file, played in batch["history"]
-    ]
-    candidates = {"history": history, "pending": []}
     for row in rows:
-        native = services["native"](row)
-        reset_rank = _parsing.native_row_reset(row, probe, native)
-        previous = native_label_observation(probe, row["file"])
-        _restored, accepted = services["apply"](
-            row, "series", probe, native, restore=False
-        )
-        if row["file"] in plan["aliases"]:
-            metadata = services["metadata"](row)
-            record_native_label(
-                state,
-                probe,
-                {
-                    "file": row["file"],
-                    "previous": previous,
-                    "native": native,
-                    "accepted": accepted,
-                    "show_ids": show_ids(metadata),
-                    "claim": _parsing.native_row_claim(row, metadata, native),
-                    "reset_rank": reset_rank,
-                },
-                batch["instance"],
-                pending=candidates,
-            )
+        services["apply"](row, "series", probe, services["native"](row), restore=False)
     approved, conflict = _parsing.native_label_approval(
-        [observation for _key, observation in candidates["pending"]],
+        observations,
         probe.get("progress", {}),
         reset_rank=services["edits"].get(plan["target"], (False, 0))[0],
     )
@@ -2185,7 +2233,17 @@ def native_planned_owner(
     owner: tuple[str | None, bool],
     pending: JsonObject | None,
 ) -> tuple[str | None, bool]:
-    """Keep a settled alias on its proved source or on retained ordinary history."""
+    """Keep retained ownership subject to the existing metadata acknowledgement."""
+    if (
+        owner[1]
+        and owner[0] is not None
+        and any(
+            path in plan["files"]
+            and (pending or {}).get("observation") in plan["refused"]
+            for plan in (pending or {}).get("plans", {}).values()
+        )
+    ):
+        return owner
     rejected = _rejected_native_plan_item(state, pending, path)
     if rejected is not None:
         return rejected["content_key"], True
@@ -2257,20 +2315,17 @@ def _guard_planned_native_alias(
     for plan in (pending or {}).get("plans", {}).values():
         if str(path) not in plan["files"]:
             continue
-        refused = not _parsing.native_plan_target(plan, path)
+        refused = (
+            not _parsing.native_plan_target(plan, path)
+            or (pending or {}).get("observation") in plan["refused"]
+        )
         if str(path) in plan["aliases"]:
-            refused |= (
-                plan["conflict"]
-                or (pending or {}).get("observation") in plan["refused"]
-                or bool(
-                    plan["approved"]
-                    and (
-                        (pending or {}).get("observation") not in plan["claims"]
-                        or _approved_native_plan(
-                            state, pending, plan["source"], instance
-                        )
-                        is None
-                    )
+            refused |= plan["conflict"] or bool(
+                plan["approved"]
+                and (
+                    (pending or {}).get("observation") not in plan["claims"]
+                    or _approved_native_plan(state, pending, plan["source"], instance)
+                    is None
                 )
             )
         if refused:

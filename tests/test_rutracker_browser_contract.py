@@ -385,6 +385,9 @@ class AuthenticationSessionTests(unittest.IsolatedAsyncioTestCase):
         for content in (
             "bb_session=legacy\n",
             "# Netscape\nrutracker.org\tTRUE\t/\tFALSE\t0\tbb_session\tlegacy\n",
+            " \nbb_session=legacy\n",
+            "  # Netscape\nrutracker.org\tTRUE\t/\tFALSE\t0\tbb_session\tlegacy\n",
+            "# Netscape\nrutracker.org\tTRUE\t/\tFALSE\t0\tbb_session\tlegacy\n \t \n",
         ):
             with self.subTest(content=content):
                 self.path.write_text(content)
@@ -418,6 +421,11 @@ class AuthenticationSessionTests(unittest.IsolatedAsyncioTestCase):
             (
                 "# Netscape\nrutracker.org\tTRUE\t/\tFALSE\t0\tbb_session\tlegacy\n"
                 "rutracker.org\tTRUE\t/\tFALSE\t0\tother\t\n",
+                "bb_session=legacy; other=",
+            ),
+            (
+                " \n  # Netscape\nrutracker.org\tTRUE\t/\tFALSE\t0\tbb_session\tlegacy\n"
+                "rutracker.org\tTRUE\t/\tFALSE\t0\tother\t\n \t \n",
                 "bb_session=legacy; other=",
             ),
         ):

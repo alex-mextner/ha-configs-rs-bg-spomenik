@@ -1016,3 +1016,12 @@ def native_row_reset(row: JsonObject, item: JsonObject, native: JsonObject) -> b
     observed = item.get("native_observations", {}).get(key, {})
     edited = native_observation_changed(row, observed, native)
     return native_progress_reset(row, observed, native, edited=edited)
+
+
+def native_label_continuation(plan: JsonObject, file: str, native: JsonObject) -> bool:
+    """Admit existing receipt evidence only at its unchanged frozen progress."""
+    progress = plan["initial_history"].get("progress", {})
+    return file in plan["continuing"] and all(
+        native[field] == progress.get(field, 0)
+        for field in ("position", "total", "playcount", "lastplayed")
+    )

@@ -72,14 +72,14 @@ def _legacy_cookie_header(content: str) -> str:
     """Read only supported legacy header and Netscape cookie-file formats."""
     if not content.strip():
         return ""
-    header = content.replace("\n", "; ").strip()
+    header = content.strip().replace("\n", "; ").strip()
     if _legacy_header_pairs(header):
         return header
-    if "\t" in content or content.startswith("#"):
+    if "\t" in content or content.lstrip().startswith("#"):
         return "; ".join(
             _netscape_cookie_pair(line)
             for line in content.splitlines()
-            if line and not line.startswith("#")
+            if line.strip() and not line.lstrip().startswith("#")
         )
     message = "stored_tracker_session_invalid"
     raise SessionReadError(message)

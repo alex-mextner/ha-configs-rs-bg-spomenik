@@ -390,3 +390,198 @@ class NativeIdentityClaimTests(unittest.TestCase):
                 self.assertEqual(
                     self._assert_winner(case, torrent, source, winning), key
                 )
+
+    def _assert_anchored_combined_owner(
+        self, case: Any, torrent: dict, source: Path, observed: dict
+    ) -> str:
+        """Require the admitted show and full progress to own the physical source."""
+        item = case.rows(torrent)[0]
+        key = item["content_key"]
+        self.assertTrue(item["ambiguous"])
+        self.assertEqual((item["season"], item["episode"]), (None, None))
+        self.assertEqual(case.media._identity.show_ids(item), {"tvdb": "10"})
+        self.assertEqual(
+            item["progress"],
+            {
+                **observed["resume"],
+                "playcount": observed["playcount"],
+                "lastplayed": case.media._played_at(observed["lastplayed"]),
+            },
+        )
+        self.assertEqual(case.catalog.find_path(source), key)
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], {"0": key})
+        self.assertEqual(item["assets"][FIRST + ":0"]["source_path"], str(source))
+        self.assertTrue(
+            any(
+                asset.get("library_path") == observed["file"]
+                and asset.get("native_label_binding")
+                for asset in item["assets"].values()
+            )
+        )
+        return key
+
+    def test_refused_raw_claim_cannot_borrow_approved_alias_evidence(self) -> None:
+        """Refuse an incompatible raw observation before it can promote the alias."""
+        cases = ((False, False), (False, True), (True, False), (True, True))
+        for ordinary_alias, reverse in cases:
+            with self.subTest(ordinary_alias=ordinary_alias, reverse=reverse):
+                case = self._new_case()
+                source, torrent, seed = self._seed(case)
+                _alias, admitted = case._projection_alias(source)
+                admitted.update(tvshowid=10, lastplayed="2026-01-03 12:00:00")
+                refused_path = source
+                if ordinary_alias:
+                    refused_path = Path(admitted["file"]).with_name(source.name)
+                    refused_path.symlink_to(source)
+                refused = copy.deepcopy(seed)
+                refused.update(
+                    file=str(refused_path),
+                    episodeid=64,
+                    tvshowid=20,
+                    lastplayed="2026-01-04 12:00:00",
+                )
+                refused["resume"]["position"] = 700
+                shows = [
+                    *self._shows(),
+                    {"tvshowid": 20, "title": "Show", "uniqueid": {"tvdb": "20"}},
+                ]
+                rows = [admitted, refused] if reverse else [refused, admitted]
+                case._import_alias_case(
+                    {"tvshows": shows, "episodes": rows}, accepted=1
+                )
+                key = self._assert_anchored_combined_owner(
+                    case, torrent, source, admitted
+                )
+                self.assertFalse(
+                    any(
+                        case.media._identity.show_ids(item).get("tvdb") == "20"
+                        for item in case.catalog.state["items"].values()
+                    )
+                )
+                self.assertFalse(
+                    any(
+                        "series:64" in item.get("native_observations", {})
+                        for item in case.catalog.state["items"].values()
+                    )
+                )
+                before = self._history_state(case)
+                case._reload()
+                self.assertEqual(self._history_state(case), before)
+                self.assertEqual(
+                    self._assert_anchored_combined_owner(
+                        case, torrent, source, admitted
+                    ),
+                    key,
+                )
+
+    def test_broken_new_alias_preserves_numbered_identity_and_history(self) -> None:
+        """Import stale history without promoting a missing target's new label."""
+        case = self._new_case()
+        source, torrent, seed = self._seed(case)
+        seed.update(episodeid=69, lastplayed="2026-01-02 12:00:00")
+        case._import_alias_case(
+            {"tvshows": self._shows(), "episodes": [seed]}, accepted=1
+        )
+        alias, stale = case._projection_alias(source)
+        stale.update(tvshowid=10, lastplayed="2026-01-01 12:00:00")
+        key = case.rows(torrent)[0]["content_key"]
+        self.assertEqual(case.rows(torrent)[0].get("native_edit_at", 0), 0)
+        before = self._history_state(case)
+        mapping = copy.deepcopy(case.catalog.state["torrents"][FIRST]["file_keys"])
+        source.unlink()
+        self.assertTrue(alias.is_symlink())
+        self.assertFalse(alias.exists())
+        self.assertFalse(source.exists())
+        case._import_alias_case(
+            {"tvshows": self._shows(), "episodes": [stale]}, accepted=1
+        )
+        self.assertEqual(self._history_state(case), before)
+        item = case.rows(torrent)[0]
+        self.assertFalse(item["ambiguous"])
+        self.assertEqual((item["season"], item["episode"]), (1, 1))
+        self.assertEqual(case.media._identity.show_ids(item), {"tvdb": "10"})
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], mapping)
+        self.assertEqual(case.catalog.find_path(source), key)
+        case._assert_projection_alias_unpublished(alias)
+        case._reload()
+        self.assertEqual(self._history_state(case), before)
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], mapping)
+        self.assertEqual(case.catalog.find_path(source), key)
+        self.assertEqual(
+            case.media._identity.show_ids(case.rows(torrent)[0]), {"tvdb": "10"}
+        )
+        case._assert_projection_alias_unpublished(alias)
+
+    def test_retained_observation_cannot_hide_equal_rank_identity_conflict(
+        self,
+    ) -> None:
+        """Arbitrate equal-time identities independently of sequential edit state."""
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                case = self._new_case()
+                source, torrent, seed = self._seed(case)
+                seed.update(episodeid=68, lastplayed="2026-01-03 12:00:00")
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": [seed]}, accepted=1
+                )
+                first, second = self._observations(case, source, same_path=False)
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": [first]}, accepted=1
+                )
+                item = case.rows(torrent)[0]
+                self.assertEqual(item.get("native_edit_at", 0), 0)
+                self.assertEqual(
+                    item["native_observations"]["series:63"]["progress"]["lastplayed"],
+                    case.media._played_at("2026-01-02 12:00:00"),
+                )
+                case._assert_ordinary_alias_owner(torrent, source, {"tvdb": "10"}, seed)
+                for row in (first, second):
+                    row["lastplayed"] = "2026-01-04 12:00:00"
+                    row["resume"]["position"] = 456
+                before = self._history_state(case)
+                rows = [second, first] if reverse else [first, second]
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": rows}, accepted=0
+                )
+                self.assertEqual(self._history_state(case), before)
+                case._reload()
+                self.assertEqual(self._history_state(case), before)
+                case._assert_ordinary_alias_owner(torrent, source, {"tvdb": "10"}, seed)
+                for row in rows:
+                    case._assert_projection_alias_unpublished(Path(row["file"]))
+
+    def test_same_progress_receipt_cannot_admit_conflicting_show_ids(self) -> None:
+        """Require compatible identity even when an exact accepted label continues."""
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                case = self._new_case()
+                source, torrent, _seed = self._seed(case)
+                alias, accepted = case._projection_alias(source)
+                accepted["tvshowid"] = 10
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": [accepted]}, accepted=1
+                )
+                key = self._assert_anchored_combined_owner(
+                    case, torrent, source, accepted
+                )
+                first, second = copy.deepcopy(accepted), copy.deepcopy(accepted)
+                first["tvshowid"] = 61
+                second.update(tvshowid=62, episodeid=64)
+                self.assertEqual(first["file"], second["file"])
+                self.assertEqual(first["resume"], second["resume"])
+                self.assertEqual(first["lastplayed"], second["lastplayed"])
+                before = self._history_state(case)
+                rows = [second, first] if reverse else [first, second]
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": rows}, accepted=0
+                )
+                self.assertEqual(self._history_state(case), before)
+                self.assertEqual(case.catalog.find_path(alias), key)
+                case._reload()
+                self.assertEqual(self._history_state(case), before)
+                self.assertEqual(
+                    self._assert_anchored_combined_owner(
+                        case, torrent, source, accepted
+                    ),
+                    key,
+                )
