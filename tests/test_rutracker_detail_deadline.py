@@ -43,7 +43,9 @@ class DetailDeadlineTests(unittest.IsolatedAsyncioTestCase):
                 "min_seeders": 1,
             }
         )
-        self.subject._async_read_cookie_header = AsyncMock(return_value="present")
+        self.subject.async_read_request_session = AsyncMock(
+            side_effect=lambda _hass, cfg: (dict(cfg), "present")
+        )
         self.subject._publish_progress = Mock()
         self.subject._transmission_rpc = AsyncMock()
         self.started = asyncio.Event()
