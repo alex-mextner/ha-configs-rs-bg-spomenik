@@ -38,6 +38,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.typing import ConfigType
 
+from .authentication import (
+    SessionReadError,
+    async_read_request_session,
+    valid_cookie_header,
+    valid_user_agent,
+    write_auth_session,
+)
 from .const import (
     DEFAULT_COOKIES_FILE,
     DEFAULT_FEED_URL,
@@ -406,7 +413,10 @@ async def _handle_search(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
         hass, query, "running", "Ищу раздачи...", results=[], alternatives=[], notes=[]
     )
 
-    cookie_header = await _async_read_cookie_header(hass, cfg)
+    try:
+        cfg, cookie_header = await async_read_request_session(hass, cfg)
+    except SessionReadError:
+        return _search_error_response(query, TrackerRequestError("login_required"))
     if not cookie_header:
         return _response(
             query,
@@ -777,7 +787,12 @@ async def _fetch_add_selection(
     hass: HomeAssistant, session: aiohttp.ClientSession, selection: dict[str, str]
 ) -> None:
     """Fetch a direct topic's title and magnet, preserving unknown media types."""
-    cfg = hass.data[DOMAIN]["config"]
+    try:
+        cfg, cookie_header = await async_read_request_session(
+            hass, hass.data[DOMAIN]["config"]
+        )
+    except SessionReadError:
+        raise TrackerRequestError("login_required") from None
     topic_id = selection["topic_id"]
     candidate = Candidate(
         topic_id=topic_id,
@@ -790,7 +805,7 @@ async def _fetch_add_selection(
         [candidate],
         min_seeders=0,
         notes=[],
-        cookie_header=await _async_read_cookie_header(hass, cfg),
+        cookie_header=cookie_header,
     )
     selection.update(magnet=candidate.magnet, title=candidate.title)
     selection["media_type"] = _candidate_media_type(candidate)
@@ -1338,25 +1353,33 @@ async def _store_login_cookies(
     result: dict[str, Any],
     attempts: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    cookie_header = str(result.get("cookie_header") or "")
-    if not cookie_header:
+    cookie_header = result.get("cookie_header")
+    user_agent = result.get("user_agent")
+    if not valid_cookie_header(cookie_header) or not valid_user_agent(user_agent):
         return {
             "ok": False,
             "method": result.get("method", "unknown"),
-            "error": "Login did not return a cookie header",
+            "error": "Login did not return valid cookies and User-Agent; saved session preserved",
             "attempts": attempts,
         }
 
     path = cfg.get(CONF_COOKIES_FILE, DEFAULT_COOKIES_FILE)
-    await hass.async_add_executor_job(_write_cookie_header, path, cookie_header)
-    return {
+    durable = await hass.async_add_executor_job(
+        write_auth_session, path, cookie_header, user_agent
+    )
+    response = {
         "ok": True,
+        "session_committed": True,
+        "durability_confirmed": durable,
         "method": result.get("method", "unknown"),
         "message": result.get("message", "RuTracker.org cookies saved"),
         "cookies_count": _count_cookies(cookie_header),
         "stored_path": path,
         "attempts": attempts,
     }
+    if not durable:
+        response["warning"] = "session_committed_directory_sync_unconfirmed"
+    return response
 
 
 def _sanitize_login_attempt(result: dict[str, Any]) -> dict[str, Any]:
@@ -1436,6 +1459,7 @@ async def _login_http(
         "ok": True,
         "method": "http",
         "cookie_header": cookie_header,
+        "user_agent": headers["User-Agent"],
         "cookies_count": _count_cookies(cookie_header),
         "message": "HTTP login saved RuTracker.org cookies",
     }
@@ -1515,12 +1539,13 @@ async def _login_with_host_browser(
             "method": "browser",
             "error": "The browser did not confirm an authenticated RuTracker session. Saved credentials were preserved.",
         }
-    cookie_header = str(data.get("cookie_header") or "")
-    if not cookie_header:
+    cookie_header = data.get("cookie_header")
+    user_agent = data.get("user_agent")
+    if not valid_cookie_header(cookie_header) or not valid_user_agent(user_agent):
         return {
             "ok": False,
             "method": "browser",
-            "error": "agent-browser did not return cookies",
+            "error": "agent-browser did not return valid cookies and User-Agent; saved session preserved",
             "url": data.get("url"),
             "title": data.get("title"),
         }
@@ -1529,6 +1554,7 @@ async def _login_with_host_browser(
         "ok": True,
         "method": "browser",
         "cookie_header": cookie_header,
+        "user_agent": user_agent,
         "cookies_count": _count_cookies(cookie_header),
         "message": data.get(
             "message", "agent-browser login saved RuTracker.org cookies"
@@ -2017,30 +2043,6 @@ def _strip_tags(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
-async def _async_read_cookie_header(hass: HomeAssistant, cfg: dict[str, Any]) -> str:
-    path = cfg.get(CONF_COOKIES_FILE, DEFAULT_COOKIES_FILE)
-    return await hass.async_add_executor_job(_read_cookie_header, path)
-
-
-def _read_cookie_header(path: str) -> str:
-    try:
-        content = open(path, encoding="utf-8").read().strip()
-    except OSError:
-        return ""
-    if not content:
-        return ""
-    if "\t" not in content and "=" in content:
-        return content.replace("\n", "; ")
-    parts = []
-    for line in content.splitlines():
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) >= 7:
-            parts.append(f"{fields[5]}={fields[6]}")
-    return "; ".join(parts)
-
-
 def _read_env_values(path: str) -> dict[str, str]:
     try:
         content = Path(path).read_text(encoding="utf-8")
@@ -2090,16 +2092,6 @@ def _summarize_failures(label: str, failures: list[str]) -> str:
     preview = "; ".join(failures[:3])
     suffix = "" if len(failures) <= 3 else f"; +{len(failures) - 3} more"
     return f"{label} failed for {len(failures)} forum(s); using fallback. {preview}{suffix}"
-
-
-def _write_cookie_header(path: str, cookie_header: str) -> None:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(cookie_header.strip() + "\n", encoding="utf-8")
-    try:
-        target.chmod(0o600)
-    except OSError:
-        pass
 
 
 def _count_cookies(cookie_header: str) -> int:

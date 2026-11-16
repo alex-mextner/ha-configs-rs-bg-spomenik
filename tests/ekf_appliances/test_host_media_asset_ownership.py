@@ -1474,6 +1474,457 @@ class NativeReconciliationBoundaryTests(unittest.TestCase):
         self.assertEqual(state, self.catalog.state)
         self.assertEqual(unrelated_scans, 0)
 
+    def _projection_alias(
+        self, source: Path, *, episode: int = -1
+    ) -> tuple[Path, dict[str, Any]]:
+        """Create a distinct unbound alias whose history loses to January 4."""
+        alias = self.root / "native-library" / "Show.S01E01-E03.mkv"
+        alias.parent.mkdir(exist_ok=True)
+        alias.symlink_to(source)
+        row = self._migration_episode(
+            alias, "Show", native_id=63, position=123, count=0
+        )
+        row.update(
+            season=1 if episode >= 0 else -1,
+            episode=episode,
+            lastplayed="2026-01-02 12:00:00",
+        )
+        return alias, row
+
+    def _projection_raw(
+        self,
+        source: Path,
+        providers: dict[str, str],
+        **overrides: Any,
+    ) -> dict[str, Any]:
+        """Supply ordinary numbering and provider evidence at the real ingress."""
+        native_id = overrides.pop("native_id", 64)
+        episode = overrides.pop("episode", 1)
+        position = overrides.pop("position", 500)
+        count = overrides.pop("count", 2)
+        lastplayed = overrides.pop("lastplayed", "2026-01-04 12:00:00")
+        if overrides:
+            message = "Unknown projection keyword"
+            raise TypeError(message)
+        row = self._migration_episode(
+            source, "Show", native_id=native_id, position=position, count=count
+        )
+        row.update(
+            season=1,
+            episode=episode,
+            uniqueid=providers,
+            lastplayed=lastplayed,
+        )
+        return row
+
+    def _assert_projection_winner(
+        self,
+        torrent: dict[str, Any],
+        key: str,
+        source: Path,
+        providers: dict[str, str],
+        **overrides: Any,
+    ) -> bytes:
+        """Check immediate persisted identity, selection, progress and full NFO fields."""
+        position = overrides.pop("position", 500)
+        lastplayed = overrides.pop("lastplayed", "2026-01-04 12:00:00")
+        if overrides:
+            message = "Unknown projection keyword"
+            raise TypeError(message)
+        item = self.catalog.state["items"][key]
+        digest = torrent["hashString"]
+        self.assertEqual(self.rows(torrent)[0]["content_key"], key)
+        self.assertEqual(
+            self.catalog.state["torrents"][digest]["file_keys"], {"0": key}
+        )
+        self.assertEqual(self.catalog.find_path(source), key)
+        self.assertFalse(item["ambiguous"])
+        self.assertEqual((item["season"], item["episode"]), (1, 1))
+        self.assertEqual(self.media._identity.content_ids(item), providers)
+        self.assertEqual(
+            item["progress"],
+            {
+                "position": float(position),
+                "total": 2400.0,
+                "playcount": 2,
+                "lastplayed": self.media._played_at(lastplayed),
+            },
+        )
+        selected = self.catalog.select("series", torrent_hash=digest, root=source)
+        self.assertEqual(selected["content_key"], key)
+        self.assertEqual(selected["torrent_hash"], digest)
+        self.assertEqual(selected["resume"], item["progress"])
+        asset = item["assets"][digest + ":0"]
+        self.assertEqual(asset["source_path"], str(source))
+        self.assertFalse(asset.get("superseded_by"))
+        self.assertFalse(asset.get("superseded_asset_id"))
+        data = Path(asset["library_path"]).with_suffix(".nfo").read_bytes()
+        nfo = self.media.parse_nfo(data)
+        self.assertEqual(nfo.findtext("title"), item["title"])
+        self.assertEqual((nfo.findtext("season"), nfo.findtext("episode")), ("1", "1"))
+        self.assertEqual(
+            {
+                node.get("type"): node.text
+                for node in nfo.findall("uniqueid")
+                if node.get("type") in self.media.PROVIDERS
+            },
+            providers,
+        )
+        self.assertEqual(nfo.findtext("playcount"), "2")
+        self.assertEqual(float(nfo.findtext("resume/position")), float(position))
+        self.assertEqual(float(nfo.findtext("resume/total")), 2400.0)
+        self.assertEqual(nfo.findtext("lastplayed"), lastplayed)
+        return data
+
+    def _assert_projection_alias_unpublished(self, alias: Path) -> None:
+        """Keep losing alias observations without publishing an asset or label witness."""
+        self.assertFalse(
+            any(
+                asset.get("library_path") == str(alias)
+                for item in self.catalog.state["items"].values()
+                for asset in item["assets"].values()
+            )
+        )
+
+    def test_losing_alias_preserves_partial_provider_union_and_final_nfo(self) -> None:
+        """Providerless and partial raw rows keep a distinct provider-10 history."""
+        cases = [
+            (providers, restore, raw_first)
+            for providers in ({}, {"imdb": "tt20"})
+            for restore in (False, True)
+            for raw_first in (False, True)
+        ]
+        for index, (providers, restore, raw_first) in enumerate(cases):
+            with self.subTest(
+                providers=providers, restore=restore, raw_first=raw_first
+            ):
+                if index:
+                    self.setUp()
+                self._case_losing_alias_provider_union(
+                    providers, restore=restore, raw_first=raw_first
+                )
+
+    def test_losing_numbered_alias_cannot_replace_winning_raw_episode(self) -> None:
+        """A stale alias's episode 2 cannot overwrite the raw episode 1 winner."""
+        cases = [
+            (restore, raw_first)
+            for restore in (False, True)
+            for raw_first in (False, True)
+        ]
+        for index, (restore, raw_first) in enumerate(cases):
+            with self.subTest(restore=restore, raw_first=raw_first):
+                if index:
+                    self.setUp()
+                source, torrent, _observed = self._replacement_with_observed_alias()
+                key = self.rows(torrent)[0]["content_key"]
+                alias, stale = self._projection_alias(source, episode=2)
+                raw = self._projection_raw(source, {})
+                self._import_migration_rows(
+                    {"episodes": [raw, stale] if raw_first else [stale, raw]},
+                    restore=restore,
+                )
+                data = self._assert_projection_winner(torrent, key, source, {})
+                self._assert_projection_alias_unpublished(alias)
+                self._reload()
+                self.assertEqual(
+                    self._assert_projection_winner(torrent, key, source, {}), data
+                )
+                self._assert_projection_alias_unpublished(alias)
+
+    def test_conflicting_numbered_raw_rows_keep_separate_episode_histories(
+        self,
+    ) -> None:
+        """Stale episode 2 has its own identity and cannot inherit episode 1 progress."""
+        for index, restore in enumerate((False, True)):
+            with self.subTest(restore=restore):
+                if index:
+                    self.setUp()
+                self._case_conflicting_numbered_rows(restore=restore)
+
+    def test_losing_alias_keeps_episode_origin_owner_and_mapping(self) -> None:
+        """A rejected promotion leaves the original episode key and no legacy alias."""
+        cases = [
+            (restore, raw_first)
+            for restore in (False, True)
+            for raw_first in (False, True)
+        ]
+        for index, (restore, raw_first) in enumerate(cases):
+            with self.subTest(restore=restore, raw_first=raw_first):
+                if index:
+                    self.setUp()
+                name = "Show.S01E01.mkv"
+                torrent = self.torrent(SECOND, "Show", [name])
+                self._migration_instance(torrent, 8)
+                source = self.download / name
+                self._isolation_episode_nfo(source, 20)
+                self.assertEqual(self.catalog.ingest([torrent], now=103)["errors"], [])
+                key = self.rows(torrent)[0]["content_key"]
+                self.assertTrue(key.startswith("episode:"))
+                seed = self._projection_raw(
+                    source,
+                    {"tvdb": "20"},
+                    native_id=60,
+                    position=100,
+                    count=1,
+                    lastplayed="2026-01-01 12:00:00",
+                )
+                self._import_migration_rows({"episodes": [seed]}, restore=False)
+                keys_before = set(self.catalog.state["items"])
+                asset_keys = set(self.catalog.state["items"][key]["assets"])
+                alias, stale = self._projection_alias(source)
+                raw = self._projection_raw(source, {"tvdb": "20"})
+                self._import_migration_rows(
+                    {"episodes": [raw, stale] if raw_first else [stale, raw]},
+                    restore=restore,
+                )
+                data = self._assert_projection_winner(
+                    torrent, key, source, {"tvdb": "20"}
+                )
+                for reloaded in (False, True):
+                    if reloaded:
+                        self._reload()
+                    self.assertEqual(set(self.catalog.state["items"]), keys_before)
+                    self.assertEqual(
+                        set(self.catalog.state["items"][key]["assets"]), asset_keys
+                    )
+                    self.assertEqual(
+                        self._assert_projection_winner(
+                            torrent, key, source, {"tvdb": "20"}
+                        ),
+                        data,
+                    )
+                    self._assert_projection_alias_unpublished(alias)
+
+    def test_losing_alias_uses_normal_provider_conflict_reconciliation(self) -> None:
+        """A valid correction reuses provider 10 without exposing provider 20's asset."""
+        cases = [
+            (restore, raw_first)
+            for restore in (False, True)
+            for raw_first in (False, True)
+        ]
+        for index, (restore, raw_first) in enumerate(cases):
+            with self.subTest(restore=restore, raw_first=raw_first):
+                if index:
+                    self.setUp()
+                self._case_losing_alias_reconciliation(
+                    restore=restore, raw_first=raw_first
+                )
+
+    def _case_losing_alias_provider_union(
+        self, providers: dict[str, str], *, restore: bool, raw_first: bool
+    ) -> None:
+        """Verify one provider union scenario without changing its test parameters."""
+        current = self._provider_numbered_replacement()
+        source, torrent, key = (
+            current["moved_source"],
+            current["torrent"],
+            current["canonical"],
+        )
+        seed = self._projection_raw(
+            source,
+            {"tvdb": "20", "imdb": "tt20"},
+            native_id=60,
+            position=731,
+            lastplayed="2026-01-01 12:00:00",
+        )
+        self._import_migration_rows({"episodes": [seed]}, restore=False)
+        competing = self._competing_numbered_episode(torrent)
+        other_key = competing["canonical"]
+        other = self.catalog.state["items"][other_key]
+        other_progress = copy.deepcopy(other["progress"])
+        other_assets = copy.deepcopy(other["assets"])
+        instance = copy.deepcopy(
+            self.catalog.state["items"][key]["assets"][SECOND + ":0"][
+                "torrent_instance"
+            ]
+        )
+        alias, stale = self._projection_alias(source)
+        raw = self._projection_raw(source, providers)
+        rows = [raw, stale] if raw_first else [stale, raw]
+        self._import_migration_rows({"episodes": rows}, restore=restore)
+        for reloaded in (False, True):
+            if reloaded:
+                self._reload()
+            data = self._assert_projection_winner(
+                torrent, key, source, {"tvdb": "20", "imdb": "tt20"}
+            )
+            if not reloaded:
+                final_nfo = data
+            self.assertEqual(data, final_nfo)
+            self.assertEqual(
+                self.catalog.state["items"][key]["assets"][SECOND + ":0"][
+                    "torrent_instance"
+                ],
+                instance,
+            )
+            self.assertEqual(
+                self.catalog.state["items"][other_key]["progress"],
+                other_progress,
+            )
+            self.assertEqual(
+                self.catalog.state["items"][other_key]["assets"], other_assets
+            )
+            self.assertEqual(
+                self.media._identity.content_ids(
+                    self.catalog.state["items"][other_key]
+                ),
+                {"tvdb": "10"},
+            )
+            self.assertEqual(
+                self.catalog.state["torrents"]["c" * 40]["file_keys"],
+                {"0": other_key},
+            )
+            self._assert_projection_alias_unpublished(alias)
+        followup = self._projection_raw(
+            source,
+            providers,
+            native_id=65,
+            position=600,
+            lastplayed="2026-01-05 12:00:00",
+        )
+        self._import_migration_rows({"episodes": [followup]}, restore=restore)
+        self._reload()
+        self._assert_projection_winner(
+            torrent,
+            key,
+            source,
+            {"tvdb": "20", "imdb": "tt20"},
+            position=600,
+            lastplayed="2026-01-05 12:00:00",
+        )
+        self.assertEqual(
+            self.catalog.state["items"][other_key]["progress"], other_progress
+        )
+        self.assertEqual(
+            {
+                item["content_key"]
+                for item in self.catalog.state["items"].values()
+                if self.media._identity.content_ids(item).get("tvdb") == "10"
+            },
+            {other_key},
+        )
+
+    def _case_conflicting_numbered_rows(self, *, restore: bool) -> None:
+        """Verify one restoration mode keeps conflicting episode histories separate."""
+        source, _torrent, _observed = self._replacement_with_observed_alias()
+        alias, provisional = self._projection_alias(source)
+        fresh = self._projection_raw(source, {"tvdb": "10"})
+        stale = self._projection_raw(
+            source,
+            {"tvdb": "20"},
+            native_id=66,
+            episode=2,
+            position=222,
+            count=0,
+            lastplayed="2026-01-03 12:00:00",
+        )
+        writes = self._import_migration_rows(
+            {"episodes": [provisional, fresh, stale]}, restore=restore
+        )
+        keys = {}
+        for reloaded in (False, True):
+            if reloaded:
+                self._reload()
+            for provider, episode, position, count, lastplayed in (
+                ("10", 1, 500, 2, "2026-01-04 12:00:00"),
+                ("20", 2, 222, 0, "2026-01-03 12:00:00"),
+            ):
+                item = self._assert_numbered_raw_history(
+                    provider, episode, position, count, lastplayed
+                )
+                if reloaded:
+                    self.assertEqual(item["content_key"], keys[provider])
+                else:
+                    keys[provider] = item["content_key"]
+            self.assertNotEqual(keys["10"], keys["20"])
+            self._assert_projection_alias_unpublished(alias)
+        self.assertFalse(
+            any(
+                params.get("episodeid") == 66
+                and params.get("resume", {}).get("position") == 500
+                for _method, params in writes
+            )
+        )
+
+    def _case_losing_alias_reconciliation(
+        self, *, restore: bool, raw_first: bool
+    ) -> None:
+        """Verify one provider correction preserves current asset ownership."""
+        current = self._provider_numbered_replacement()
+        source, torrent, old_key = (
+            current["moved_source"],
+            current["torrent"],
+            current["canonical"],
+        )
+        competing = self._competing_numbered_episode(
+            torrent, lastplayed="2026-01-03 12:00:00"
+        )
+        expected_key = competing["canonical"]
+        alias, stale = self._projection_alias(source)
+        raw = self._projection_raw(source, {"tvdb": "10"})
+        self._import_migration_rows(
+            {"episodes": [raw, stale] if raw_first else [stale, raw]},
+            restore=restore,
+        )
+        for reloaded in (False, True):
+            if reloaded:
+                self._reload()
+            matches = [
+                item
+                for item in self.catalog.state["items"].values()
+                if self.media._identity.content_ids(item).get("tvdb") == "10"
+            ]
+            self.assertEqual(len(matches), 1)
+            corrected = matches[0]
+            self.assertEqual(corrected["content_key"], expected_key)
+            self.assertEqual(
+                self.media._identity.content_ids(self.catalog.state["items"][old_key]),
+                {"tvdb": "20"},
+            )
+            self._assert_migration_progress(expected_key, 500, 2)
+            self.assertEqual(
+                self.catalog.state["torrents"]["c" * 40]["file_keys"],
+                {"0": expected_key},
+            )
+            self.assertEqual(
+                self.catalog.state["torrents"][SECOND]["file_keys"],
+                {"0": old_key},
+            )
+            self.assertNotIn(SECOND + ":0", corrected["assets"])
+            selected = self.catalog.select(
+                "series", torrent_hash="c" * 40, root=competing["source"]
+            )
+            self.assertEqual(selected["content_key"], expected_key)
+            self.assertEqual(selected["source_path"], str(competing["source"]))
+            self.assertEqual(selected["resume"]["position"], 500)
+            with self.assertRaisesRegex(self.media.MediaError, "no_completed_media"):
+                self.catalog.select("series", torrent_hash=SECOND, root=source)
+            self._assert_projection_alias_unpublished(alias)
+
+    def _assert_numbered_raw_history(
+        self, provider: str, episode: int, position: int, count: int, lastplayed: str
+    ) -> dict[str, Any]:
+        """Return the unique provider item after its unchanged history assertions."""
+        matches = [
+            item
+            for item in self.catalog.state["items"].values()
+            if self.media._identity.content_ids(item).get("tvdb") == provider
+        ]
+        self.assertEqual(len(matches), 1)
+        item = matches[0]
+        self.assertFalse(item["ambiguous"])
+        self.assertEqual((item["season"], item["episode"]), (1, episode))
+        self.assertEqual(
+            item["progress"],
+            {
+                "position": float(position),
+                "total": 2400.0,
+                "playcount": count,
+                "lastplayed": self.media._played_at(lastplayed),
+            },
+        )
+        return item
+
 
 if __name__ == "__main__":
     unittest.main()

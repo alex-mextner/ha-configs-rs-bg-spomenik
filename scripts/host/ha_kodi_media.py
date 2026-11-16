@@ -1624,31 +1624,14 @@ class MediaController(_torrent_module.TorrentOperations):
             if not page or start >= result.get("limits", {}).get("total", start):
                 return rows
 
-    @staticmethod
-    def _native_key(row: JsonObject, kind: str) -> str:
-        identifier = row.get("movieid" if kind == "movies" else "episodeid")
-        if type(identifier) is int:
-            return f"{kind}:{identifier}"
-        file = row.get("file")
-        return (
-            "file:" + _digest(file)
-            if isinstance(file, str) and file.startswith("/")
-            else ""
-        )
+    _native_key = staticmethod(_parsing.native_key)
 
-    def _prune_native_observations(self, batches: Any) -> None:
-        seen = {
-            self._native_key(row, kind): row.get("file")
-            for kind, rows in batches
-            for row in rows
-        }
-        for item in self.catalog.state["items"].values():
-            if "native_observations" in item:
-                item["native_observations"] = {
-                    key: value
-                    for key, value in item["native_observations"].items()
-                    if key.startswith("file:") or seen.get(key) == value["file"]
-                }
+    def _prune_native_observations(
+        self, batches: tuple[tuple[str, list[JsonObject]], ...]
+    ) -> None:
+        _identity.prune_native_observations(
+            self.catalog.state["items"], batches, self._native_key
+        )
 
     def import_library(self, *, restore: bool = False) -> JsonObject:
         """Read existing state, including missing files; no cleanup or SQL access."""
@@ -1701,22 +1684,44 @@ class MediaController(_torrent_module.TorrentOperations):
                 self._prune_native_observations(batches)
                 imported = []
                 self._native_import_edits = {}
+                self._native_import_time = time.time()
                 self._native_label_candidates = labels
                 try:
+                    _identity.prepare_native_label_plans(
+                        self.catalog.state,
+                        episodes,
+                        labels,
+                        _torrent_module,
+                        {
+                            "metadata": lambda row: self._native_metadata(
+                                row, "series", show_map
+                            ),
+                            "native": self._native_progress,
+                            "apply": self._import_progress,
+                            "edits": self._native_import_edits,
+                            "combined_name": lambda name: (
+                                _parsing.multiple_filename_episodes(name, EPISODE)
+                            ),
+                        },
+                    )
                     for kind, rows in batches:
                         for row in rows:
                             key = self._import_row(
                                 row, kind, show_map, restore=False, counts=counts
                             )
                             imported.append((kind, row, key))
+                    self._native_import_edits = None
+                    self._native_import_time = None
+                    if restore:
+                        counts["restored"] = self._restore_imported_rows(imported)
+                    _identity.publish_native_labels(
+                        self.catalog.state, labels, _torrent_module.asset_instance
+                    )
+                    _identity.sync_native_metadata(self.catalog, imported)
                 finally:
                     self._native_import_edits = None
                     self._native_label_candidates = None
-                if restore:
-                    counts["restored"] = self._restore_imported_rows(imported)
-                _identity.publish_native_labels(
-                    self.catalog.state, labels, _torrent_module.asset_instance
-                )
+                    self._native_import_time = None
                 self.catalog.save()
                 self.import_counts = counts
                 self.audit("media_import", **counts)
@@ -1725,19 +1730,9 @@ class MediaController(_torrent_module.TorrentOperations):
     def _restore_imported_rows(
         self, rows: list[tuple[str, JsonObject, str | None]]
     ) -> int:
-        restored = 0
-        for kind, row, resolved in rows:
-            key = _identity.canonical_key(self.catalog.state["items"], resolved)
-            if key in self.catalog.state["items"]:
-                row_restored, _ = self._import_progress(
-                    row,
-                    kind,
-                    self.catalog.state["items"][key],
-                    self._native_progress(row),
-                    restore=True,
-                )
-                restored += row_restored
-        return restored
+        return _identity.restore_native_rows(
+            self.catalog.state, rows, self._native_progress, self._import_progress
+        )
 
     def _file_history_metadata(self, file: str) -> JsonObject:
         key, _retired = self.catalog.native_path_owner(file)
@@ -1768,11 +1763,11 @@ class MediaController(_torrent_module.TorrentOperations):
     def _native_metadata(
         row: JsonObject, kind: str, show_map: dict[int, JsonObject]
     ) -> JsonObject:
-        return _identity.native_metadata(row, kind, show_map, _number)
+        return _parsing.native_metadata(row, kind, show_map, _number, _identity)
 
     @staticmethod
     def _native_progress(row: JsonObject) -> JsonObject:
-        return _identity.native_progress(row, _number, _played_at)
+        return _parsing.native_progress(row, _number, _played_at)
 
     def _import_row(
         self,
@@ -1802,8 +1797,12 @@ class MediaController(_torrent_module.TorrentOperations):
         if _identity.native_alias_unverified(self.catalog.state["items"], file):
             return None
         kind = metadata["media_type"]
+        pending = getattr(self, "_native_label_candidates", None)
+        owner = _identity.native_planned_owner(
+            self.catalog.state, file, self.catalog.native_path_owner(file), pending
+        )
         existing_key, retired_alias = _identity.native_metadata_owner(
-            self.catalog.state, file, metadata, self.catalog.native_path_owner(file)
+            self.catalog.state, file, metadata, owner
         )
         if existing_key:
             metadata["content_key"] = existing_key
@@ -1813,25 +1812,20 @@ class MediaController(_torrent_module.TorrentOperations):
                 )
         try:
             metadata, native_file = self.catalog.resolve_path_metadata(
-                metadata,
-                file,
-                retired=retired_alias,
-                pending=getattr(self, "_native_label_candidates", None),
+                metadata, file, retired=retired_alias, pending=pending
             )
         except (MediaError, ValueError) as error:
             if _identity.native_path_refusal(error):
                 return None
             raise
-        key = metadata["content_key"]
-        if not retired_alias:
-            _identity.reconcile_native_path(self.catalog.state["items"], file, key)
-        item = self.catalog.state["items"].setdefault(
-            key, {**metadata, "assets": {}, "progress": {}}
+        item = _identity.native_import_item(
+            self.catalog.state,
+            metadata,
+            (native_file, file),
+            (existing_key, retired_alias),
+            pending,
         )
-        item.update(metadata)
-        if key != existing_key and not retired_alias:
-            asset = _identity.native_file_asset(native_file, library_path=file)
-            item["assets"].setdefault("legacy:" + _digest(native_file), asset)
+        key = item["content_key"]
         native = self._native_progress(row)
         observed = _identity.native_label_observation(item, file)
         restored, accepted = self._import_progress(
@@ -1865,10 +1859,11 @@ class MediaController(_torrent_module.TorrentOperations):
         self, item: JsonObject, native: JsonObject, observed: JsonObject
     ) -> JsonObject | None:
         previous = item.get("progress") or {}
-        active = (
-            self.active
-            and _identity.canonical_key(self.catalog.state["items"], self.active["key"])
-            == item["content_key"]
+        active = _identity.native_import_active(
+            self.catalog.state,
+            self.active,
+            item["content_key"],
+            getattr(self, "_native_label_candidates", None),
         )
         if (
             observed
@@ -1885,7 +1880,7 @@ class MediaController(_torrent_module.TorrentOperations):
             },
         }
 
-    _native_observation_changed = staticmethod(_identity.native_observation_changed)
+    _native_observation_changed = staticmethod(_parsing.native_observation_changed)
 
     def _native_edit_allowed(
         self,
@@ -1895,17 +1890,26 @@ class MediaController(_torrent_module.TorrentOperations):
         native: JsonObject,
     ) -> bool:
         edited = self._native_observation_changed(row, observed, native)
-        reset = _identity.native_progress_reset(row, observed, native, edited=edited)
+        reset = _parsing.native_progress_reset(row, observed, native, edited=edited)
         if (reset or edited) and _identity.native_edit_wins_batch(
             getattr(self, "_native_import_edits", None),
             item["content_key"],
             native["lastplayed"],
             reset=reset,
         ):
-            item["native_edit_at"] = time.time()
+            item["native_edit_at"] = (
+                getattr(self, "_native_import_time", None) or time.time()
+            )
             observed["edit_at"] = item["native_edit_at"]
             return True
         return False
+
+    def _write_import_progress(self, item: JsonObject, values: JsonObject) -> None:
+        """Defer NFO writes until a native batch has settled its final identity."""
+        if getattr(self, "_native_label_candidates", None) is not None:
+            item.setdefault("progress", {}).update(values)
+        else:
+            self.catalog.update_progress(item["content_key"], values)
 
     def _import_progress(
         self,
@@ -1925,10 +1929,11 @@ class MediaController(_torrent_module.TorrentOperations):
             previous.get(field, 0) != native[field]
             for field in ("position", "playcount")
         )
-        active = (
-            self.active
-            and _identity.canonical_key(self.catalog.state["items"], self.active["key"])
-            == item["content_key"]
+        active = _identity.native_import_active(
+            self.catalog.state,
+            self.active,
+            item["content_key"],
+            getattr(self, "_native_label_candidates", None),
         )
         restored = False
         newer = native["lastplayed"] > max(
@@ -1937,9 +1942,7 @@ class MediaController(_torrent_module.TorrentOperations):
         initial = self._initial_native_progress(item, native, observed)
         accepted = not previous or newer or edited or initial is not None
         if accepted:
-            self.catalog.update_progress(
-                item["content_key"], native if initial is None else initial
-            )
+            self._write_import_progress(item, native if initial is None else initial)
         elif restore and different and not active:
             self._restore_native(row, kind, previous)
             restored = True

@@ -15,6 +15,8 @@ from xml.parsers import expat
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+JsonObject = dict[str, Any]
+
 MAX_JSON_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_METAINFO_DEPTH = 40
 MAX_NFO_DEPTH = 32
@@ -583,3 +585,132 @@ def video_candidates(root: Path, suffixes: set[str], minimum_size: int) -> list[
             continue
         candidates.append(path)
     return candidates
+
+
+def native_episode_metadata(metadata: JsonObject, row: JsonObject) -> JsonObject:
+    """Use file identity until native episode numbering or provider evidence exists."""
+    numbers = {
+        field: row[field] if type(row.get(field)) is int and row[field] >= 0 else None
+        for field in ("season", "episode")
+    }
+    identified = all(value is not None for value in numbers.values())
+    metadata.update(
+        numbers, ambiguous=not identified, native_episode_identified=identified
+    )
+    provider = metadata.get("provider_key")
+    if provider or identified:
+        identity = (
+            provider
+            or f"{metadata['show_key']}:"
+            f"s{numbers['season']:02d}e{numbers['episode']:03d}"
+        )
+        metadata["content_key"] = "episode:" + identity
+    else:
+        metadata["content_key"] = (
+            "file:" + hashlib.sha256(row["file"].encode()).hexdigest()
+        )
+    return metadata
+
+
+def native_metadata(
+    row: JsonObject,
+    kind: str,
+    show_map: dict[int, JsonObject],
+    number: Callable[[Any], int],
+    identity: Any,
+) -> JsonObject:
+    """Project native rows with the existing catalogue metadata semantics."""
+    aliases = identity.provider_ids(row.get("uniqueid"))
+    provider = identity.preferred_id(aliases)
+    metadata = {
+        "media_type": kind,
+        "title": row.get("title") or Path(row["file"]).stem,
+        "provider_key": provider,
+        "provider_ids": aliases,
+        "identity_basis": "provider" if provider else "normalized_title",
+    }
+    if kind == "movies":
+        metadata["year"] = number(row.get("year"))
+        metadata["content_key"] = "movie:" + (
+            provider or identity.movie_key(metadata["title"], metadata["year"])
+        )
+        return metadata
+    show = show_map.get(row.get("tvshowid"), {})
+    show_title = show.get("title") or row.get("showtitle") or "Unknown show"
+    show_key = identity.preferred_id(
+        show.get("uniqueid") or {}
+    ) or "title:" + identity.normal(show_title)
+    if not provider and not show_key.startswith("title:"):
+        metadata["identity_basis"] = "show_provider"
+    metadata.update(
+        show_key=show_key,
+        show_provider_ids=identity.provider_ids(show.get("uniqueid")),
+        show_title=show_title,
+        aired=row.get("firstaired") or "",
+    )
+    return native_episode_metadata(metadata, row)
+
+
+def native_progress(
+    row: JsonObject,
+    number: Callable[[Any], int],
+    played_at: Callable[[Any], float],
+) -> JsonObject:
+    """Project native progress using the unchanged conversion functions."""
+    resume = row.get("resume") or {}
+    return {
+        "position": float(resume.get("position") or 0),
+        "total": float(resume.get("total") or 0),
+        "playcount": number(row.get("playcount")),
+        "lastplayed": played_at(row.get("lastplayed")),
+    }
+
+
+def native_key(row: JsonObject, kind: str) -> str:
+    """Preserve the exact native ID or fallback file-observation key."""
+    identifier = row.get("movieid" if kind == "movies" else "episodeid")
+    if type(identifier) is int:
+        return f"{kind}:{identifier}"
+    file = row.get("file")
+    return (
+        "file:" + hashlib.sha256(file.encode("utf-8")).hexdigest()[:24]
+        if isinstance(file, str) and file.startswith("/")
+        else ""
+    )
+
+
+def native_observation_changed(
+    row: JsonObject, observed: JsonObject, native: JsonObject
+) -> bool:
+    """Recognize a changed observation only for the same native file."""
+    return bool(
+        observed.get("file") == row.get("file")
+        and any(
+            native[field] != observed.get("progress", {}).get(field)
+            for field in ("position", "playcount", "lastplayed")
+        )
+    )
+
+
+def native_progress_reset(
+    row: JsonObject,
+    observed: JsonObject,
+    native: JsonObject,
+    *,
+    edited: bool,
+) -> bool:
+    """Recognize an observed count decrease or explicit bookmark clear."""
+    if (
+        row.get("_native_history_reset") is True
+        and native["playcount"] == 0
+        and native["position"] == 0
+        and (not observed or edited)
+    ):
+        return True
+    if not edited:
+        return False
+    previous = observed.get("progress", {})
+    return native["playcount"] < previous.get("playcount", 0) or (
+        native["position"] == 0 < previous.get("position", 0)
+        and native["playcount"] <= previous.get("playcount", 0)
+    )

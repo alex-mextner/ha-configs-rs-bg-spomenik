@@ -148,6 +148,7 @@ def load_subject() -> Any:
     subject = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = subject
     sys.modules.pop("rutracker_behavior_subject.transmission_snapshot", None)
+    sys.modules.pop("rutracker_behavior_subject.authentication", None)
     with (
         patch.dict(sys.modules, modules),
         patch.object(sys, "dont_write_bytecode", new=True),
@@ -179,7 +180,9 @@ class SearchBehaviorTests(unittest.IsolatedAsyncioTestCase):
                 "min_seeders": 1,
             }
         )
-        self.m._async_read_cookie_header = AsyncMock(return_value="session-present")
+        self.m.async_read_request_session = AsyncMock(
+            side_effect=lambda _hass, cfg: (dict(cfg), "session-present")
+        )
         self.publish_progress = self.m._publish_progress
         self.m._publish_progress = Mock()
         self.m._search_tracker_page = AsyncMock(return_value=[])
@@ -196,7 +199,7 @@ class SearchBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["error_code"], "verification_mode_disabled")
         self.assertIn("quick", response["message"])
         self.m.async_get_clientsession.assert_not_called()
-        self.m._async_read_cookie_header.assert_not_awaited()
+        self.m.async_read_request_session.assert_not_awaited()
         self.m._search_tracker_page.assert_not_awaited()
         self.m._fetch_topic_details.assert_not_awaited()
         self.m._transmission_rpc.assert_not_awaited()
@@ -335,7 +338,10 @@ class SearchBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.m._search_feed.assert_not_awaited()
 
     async def test_missing_session_is_not_empty_success(self) -> None:
-        self.m._async_read_cookie_header.return_value = ""
+        self.m.async_read_request_session.side_effect = lambda _hass, cfg: (
+            dict(cfg),
+            "",
+        )
         response = await self.m._handle_search(self.hass, self.call)
         self.assertEqual(response["status"], "error")
         self.assertEqual(response["error_code"], "login_required")
@@ -452,8 +458,8 @@ for(const status of ["error","running"]){
                         }
                     }
                 )
-                subject._async_read_cookie_header = AsyncMock(
-                    return_value="session-present"
+                subject.async_read_request_session = AsyncMock(
+                    side_effect=lambda _hass, cfg: (dict(cfg), "session-present")
                 )
                 subject._publish_progress = Mock()
                 ready = subject.Candidate(
