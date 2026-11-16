@@ -418,21 +418,7 @@ def season_number(path: Path) -> int | None:
 
 
 def video_candidates(root: Path) -> list[Path]:
-    files = [root] if root.is_file() else list(root.rglob("*"))
-    candidates: list[Path] = []
-    for path in files:
-        if not path.is_file():
-            continue
-        name = path.name.lower()
-        if name.endswith(".part") or path.suffix.lower() not in VIDEO_SUFFIXES:
-            continue
-        try:
-            if path.stat().st_size < MIN_VIDEO_SIZE:
-                continue
-        except OSError:
-            continue
-        candidates.append(path)
-    return candidates
+    return _media_module.parsing.video_candidates(root, VIDEO_SUFFIXES, MIN_VIDEO_SIZE)
 
 
 def choose_video_file_from_candidates(candidates: list[Path], media_type: str) -> Path:
@@ -931,17 +917,11 @@ def kodi_media_play(
 
 
 def _legacy_play_candidates(payload: dict[str, Any], root: Path):
-    try:
-        completed, matched, _ = completed_video_files_for_payload(
-            payload, root, timeout=2
-        )
-    except (OSError, ValueError, RuntimeError):
-        completed, matched = [], None
-    candidates = completed if matched is not None else video_candidates(root)
-    if not candidates:
-        raise MediaError("no_completed_media")
-    kind = detect_media_type(root, candidates, payload, matched)
-    return choose_video_file_from_candidates(candidates, kind), kind
+    services = _media_module.torrents.LegacyPathServices(
+        completed_video_files_for_payload, video_candidates, detect_media_type,
+        choose_video_file_from_candidates,
+    )
+    return _media_module.torrents.legacy_play_candidates(payload, root, services)
 
 
 def _playing_file_matches(path: Path, deadline: float) -> bool:
@@ -985,37 +965,13 @@ def _manual_path_selection(
     *,
     deadline: float,
 ) -> tuple[dict[str, Any], bool]:
-    """Select or register a manual scope without unbounded catalogue waits."""
-    catalog = controller.catalog
-    read = _media_module.catalog_read
-    kind = str(payload.get("media_type") or "auto")
-    try:
-        return read(
-            catalog, "select", kind, root=root, torrent_hash=digest, deadline=deadline
-        ), False
-    except MediaError as error:
-        if _media_module.manual_replay_allowed(error, payload, root):
-            return read(
-                catalog,
-                "select_series_replay",
-                root,
-                digest,
-                choose_video_file_from_candidates,
-                deadline=deadline,
-            ), False
-        if str(error) != "no_completed_media" or digest:
-            raise
-        if root.is_file() and read(catalog, "known_under", root, deadline=deadline):
-            return read(catalog, "select_manual_file", root, deadline=deadline), True
-    candidates = read(
-        catalog, "new_local_paths", video_candidates(root), deadline, deadline=deadline
+    return _media_module.torrents.manual_path_selection(
+        controller, payload, root, digest,
+        services=_media_module.torrents.ManualPathServices(
+            _media_module.catalog_read, _media_module.manual_replay_allowed, deadline,
+            choose_video_file_from_candidates, video_candidates, detect_media_type,
+        ),
     )
-    kind = detect_media_type(root, candidates, payload)
-    candidates.sort(key=lambda file: (file.stat().st_size, str(file)), reverse=True)
-    controller.add_local(candidates, kind, deadline=deadline)
-    if root.is_file():
-        return read(catalog, "select_manual_file", root, deadline=deadline), True
-    return read(catalog, "select", kind, root=root, deadline=deadline), False
 
 
 def kodi_play_path(payload: dict[str, Any]) -> dict[str, Any]:

@@ -2299,3 +2299,85 @@ def _mapped_identity_keys(state: JsonObject) -> set[str]:
         for row in state["torrents"].values()
         for key in row.get("file_keys", {}).values()
     }
+
+
+class ManualPathServices(NamedTuple):
+    """Existing catalogue reads and explicit manual-selection callbacks."""
+
+    read: Callable[..., Any]
+    replay_allowed: Callable[..., bool]
+    deadline: float
+    chooser: Callable[..., Path]
+    candidates: Callable[..., list[Path]]
+    detect_type: Callable[..., str]
+
+
+class LegacyPathServices(NamedTuple):
+    """Existing completed-file, discovery and choice callbacks."""
+
+    completed: Callable[..., Any]
+    candidates: Callable[..., list[Path]]
+    detect_type: Callable[..., str]
+    chooser: Callable[..., Path]
+
+
+def manual_path_selection(
+    controller: Any,
+    payload: dict[str, Any],
+    root: Path,
+    digest: str | None,
+    *,
+    services: ManualPathServices,
+) -> tuple[dict[str, Any], bool]:
+    """Select or register a manual scope without unbounded catalogue waits."""
+    deadline = services.deadline
+    catalog = controller.catalog
+    read = services.read
+    kind = str(payload.get("media_type") or "auto")
+    try:
+        return read(
+            catalog, "select", kind, root=root, torrent_hash=digest, deadline=deadline
+        ), False
+    except MediaError as error:
+        if services.replay_allowed(error, payload, root):
+            return read(
+                catalog,
+                "select_series_replay",
+                root,
+                digest,
+                services.chooser,
+                deadline=deadline,
+            ), False
+        if str(error) != "no_completed_media" or digest:
+            raise
+        if root.is_file() and read(catalog, "known_under", root, deadline=deadline):
+            return read(catalog, "select_manual_file", root, deadline=deadline), True
+    candidates = read(
+        catalog,
+        "new_local_paths",
+        services.candidates(root),
+        deadline,
+        deadline=deadline,
+    )
+    kind = services.detect_type(root, candidates, payload)
+    candidates.sort(key=lambda file: (file.stat().st_size, str(file)), reverse=True)
+    controller.add_local(candidates, kind, deadline=deadline)
+    if root.is_file():
+        return read(catalog, "select_manual_file", root, deadline=deadline), True
+    return read(catalog, "select", kind, root=root, deadline=deadline), False
+
+
+def legacy_play_candidates(
+    payload: JsonObject, root: Path, services: LegacyPathServices
+) -> tuple[Path, str]:
+    """Choose from the existing completed or explicit local scope."""
+    try:
+        completed, matched, _ = services.completed(payload, root, timeout=2)
+    except (OSError, ValueError, RuntimeError):
+        completed, matched = [], None
+    candidates = completed if matched is not None else services.candidates(root)
+    if not candidates:
+        message = "no_completed_media"
+        raise MediaError(message)
+    kind = services.detect_type(root, candidates, payload, matched)
+    return services.chooser(candidates, kind), kind

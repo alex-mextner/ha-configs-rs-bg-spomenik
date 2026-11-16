@@ -1347,7 +1347,10 @@ def native_path_labels(
                 label
                 and witness is not None
                 and native_source_matches_path(witness, source)
-                and native_source_matches_path(witness, label)
+                and (
+                    "native_label_binding" in asset
+                    or native_source_matches_path(witness, label)
+                )
             ):
                 labels.add(label)
     return labels
@@ -1573,6 +1576,7 @@ def _native_label_asset(
         or asset.get("torrent_instance") != proof
         or canonical_key(state["items"], mapped) != item["content_key"]
         or key != f"{asset['torrent_hash']}:{asset['file_index']}"
+        or not _split_assets_isolated(item, asset["source_path"], asset)
     ):
         return None
     return key, asset
@@ -1767,7 +1771,9 @@ def _native_label_source(
         return asset
     current = _bound_label_current(assets, asset)
     if current is None or (
-        previous is not None and not native_source_matches_path(current, previous)
+        not native_source_matches_path(
+            current, previous if previous is not None else source
+        )
     ):
         return None
     return {**asset, "source_path": source}
@@ -1895,3 +1901,119 @@ def _retained_movie_paths(asset: JsonObject) -> set[str]:
         if isinstance(source, str) and _retained_split_observation(asset, historical):
             paths.add(source)
     return paths
+
+
+def resolve_native_path_metadata(
+    metadata: JsonObject,
+    path: str | Path,
+    request: JsonObject,
+    torrents: Any,
+    combined_name: Callable[[str], bool],
+) -> tuple[JsonObject, str]:
+    """Resolve both ingress paths before retiring or moving any current asset."""
+    state = request["state"]
+    items = state["items"]
+    filename_fallback = metadata.pop("_filename_type_fallback", False)
+    retained = (
+        _retired_native_label_source(state, metadata, path, torrents.asset_instance)
+        if request["retired"]
+        else None
+    )
+    source = retained or (
+        str(path) if request["retired"] else native_path_source(items, path)
+    )
+    if (request["retired"] and retained is None) or (
+        metadata["media_type"] != "series" and not filename_fallback
+    ):
+        return request["resolve_identity"](metadata), source
+    pending = _pending_native_path_labels(
+        state, source, request["pending"], torrents.asset_instance
+    )
+    relocated = _relocated_native_path_labels(
+        items, source, request["snapshot"], torrents
+    )
+    labels = {
+        value
+        for value in native_path_labels(items, path, source) | pending | relocated
+        if combined_name(Path(value).name)
+    }
+    if not labels:
+        return request["resolve_identity"](metadata), source
+    context = combined_path_context(items, source)
+    torrents.prepare_path_identity(state, context, snapshot=request["snapshot"])
+    if not labels & (native_path_labels(items, path, source, context) | pending):
+        return request["resolve_identity"](metadata), source
+    recovered = recorded_series_metadata(metadata, items, context)
+    if recovered is None:
+        return request["resolve_identity"](metadata), source
+    metadata = resolve_combined_path_metadata(recovered, items, context)
+    torrents.transfer_path_identity(state, metadata, context)
+    metadata = reconcile_combined_path(metadata, state, context)
+    return metadata, source
+
+
+def _retired_native_label_source(
+    state: JsonObject,
+    metadata: JsonObject,
+    path: str | Path,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> str | None:
+    """Route a retained accepted alias through its current isolated asset."""
+    items = state["items"]
+    item = items.get(canonical_key(items, metadata.get("content_key")), {})
+    if item.get("media_type") != "series":
+        return None
+    sources = set()
+    for asset in item.get("assets", {}).values():
+        if asset.get("library_path") != str(path):
+            continue
+        current = _bound_label_current(item["assets"], asset)
+        if current is None:
+            continue
+        owner = _native_label_asset(state, item, current["source_path"], instance)
+        if owner is not None and owner[1] is current:
+            sources.add(current["source_path"])
+    return next(iter(sources)) if len(sources) == 1 else None
+
+
+def _pending_native_path_labels(
+    state: JsonObject,
+    source: str,
+    batch: JsonObject | None,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> set[str]:
+    """Keep accepted batch labels source-local before final receipt publication."""
+    labels = set()
+    for key, observation in (batch or {}).get("pending", []):
+        item = state["items"].get(canonical_key(state["items"], key))
+        if item is None or not observation["accepted"]:
+            continue
+        owner = _native_label_asset(state, item, observation["file"], instance)
+        if owner is not None and native_source_matches_path(owner[1], source):
+            labels.add(observation["file"])
+    return labels
+
+
+def _relocated_native_path_labels(
+    items: JsonObject,
+    source: str,
+    snapshot: tuple[JsonObject, int] | None,
+    torrents: Any,
+) -> set[str]:
+    """Offer receipt labels for a move only through existing relocation proof."""
+    if snapshot is None:
+        return set()
+    torrent, index = snapshot
+    digest = str(torrent["hashString"]).lower()
+    labels = set()
+    for item in items.values():
+        for asset in item.get("assets", {}).values():
+            current = _bound_label_current(item["assets"], asset)
+            if (
+                current is not None
+                and current.get("torrent_hash") == digest
+                and current.get("file_index") == index
+                and torrents.verified_asset_relocation(current, torrent, Path(source))
+            ):
+                labels.add(asset["library_path"])
+    return labels

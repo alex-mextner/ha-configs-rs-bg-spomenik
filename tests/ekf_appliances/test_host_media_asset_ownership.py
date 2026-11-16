@@ -1085,6 +1085,232 @@ class NativeReconciliationBoundaryTests(unittest.TestCase):
             self.assertFalse(alias.exists())
         return row
 
+    @staticmethod
+    def _isolation_episode_nfo(path: Path, provider: int) -> None:
+        path.with_suffix(".nfo").write_text(
+            "<episodedetails><title>Pilot</title><season>1</season><episode>1</episode>"
+            f'<uniqueid type="tvdb">{provider}</uniqueid></episodedetails>'
+        )
+
+    def _competing_numbered_episode(
+        self,
+        current: dict[str, Any],
+        *,
+        lastplayed: str = "2026-01-04 12:00:00",
+    ) -> dict[str, Any]:
+        relative = "competing/Show.S01E01.mkv"
+        torrent = self.torrent("c" * 40, "Show", [relative])
+        self._migration_instance(torrent, 9)
+        source = self.download / relative
+        self._isolation_episode_nfo(source, 10)
+        self.assertEqual(self.catalog.ingest([current, torrent], now=106)["errors"], [])
+        canonical = self.rows(torrent)[0]["content_key"]
+        row = self._migration_episode(
+            source, "Show", native_id=50, position=555, count=0
+        )
+        row.update(season=1, episode=1, uniqueid={"tvdb": "10"}, lastplayed=lastplayed)
+        self.assertEqual(self._import_migration_rows({"episodes": [row]}), [])
+        self.assertEqual(self.rows(torrent)[0]["content_key"], canonical)
+        self._assert_migration_progress(canonical, 555, 0)
+        self.assertEqual(
+            self.catalog.select("series", torrent_hash="c" * 40, root=source)[
+                "content_key"
+            ],
+            canonical,
+        )
+        return {"torrent": torrent, "source": source, "canonical": canonical}
+
+    def _assert_competing_episode_isolated(
+        self,
+        combined: dict[str, Any],
+        competing: dict[str, Any],
+        position: int,
+        count: int,
+    ) -> None:
+        canonical = combined["canonical"]
+        numbered_key = competing["canonical"]
+        self.assertNotEqual(canonical, numbered_key)
+        self._assert_current_combined(combined["torrent"], canonical, position, count)
+        numbered = self.rows(competing["torrent"])[0]
+        self.assertEqual(numbered["content_key"], numbered_key)
+        self.assertFalse(numbered["ambiguous"])
+        self.assertEqual((numbered["season"], numbered["episode"]), (1, 1))
+        self.assertEqual(self.media._identity.content_ids(numbered), {"tvdb": "10"})
+        self._assert_migration_progress(numbered_key, 555, 0)
+        self.assertEqual(
+            self.catalog.state["torrents"]["c" * 40]["file_keys"],
+            {"0": numbered_key},
+        )
+        self.assertEqual(self.catalog.find_path(competing["source"]), numbered_key)
+        selected = self.catalog.select(
+            "series", torrent_hash="c" * 40, root=competing["source"]
+        )
+        self.assertEqual(selected["content_key"], numbered_key)
+        self.assertEqual(selected["torrent_hash"], "c" * 40)
+        self.assertEqual(selected["resume"]["position"], 555)
+        manual = self.catalog.select_manual_file(combined["moved_source"])
+        self.assertEqual(manual["content_key"], canonical)
+        self.assertEqual(manual["resume"]["position"], position)
+        self.assertEqual(manual["resume"]["playcount"], count)
+        self.assertNotIn(
+            "c" * 40 + ":0", self.catalog.state["items"][canonical]["assets"]
+        )
+
+    def test_relocated_alias_preserves_competing_numbered_episode(self) -> None:
+        for index, alias_state in enumerate(("moved", "deleted", "dangling")):
+            with self.subTest(alias_state=alias_state):
+                if index:
+                    self.setUp()
+                moved = self._move_accepted_label(distinct_alias=True)
+                latest = self._save_latest_moved_history(moved)
+                competing = self._competing_numbered_episode(moved["torrent"])
+                self.assertNotEqual(moved["canonical"], competing["canonical"])
+                row = copy.deepcopy(moved["fresh"])
+                row.update(episodeid=17, season=1, episode=1, uniqueid={"tvdb": "10"})
+                alias = moved["alias"]
+                if alias_state != "moved":
+                    alias.unlink()
+                    if alias_state == "dangling":
+                        alias.symlink_to(moved["source"])
+                    self.assertFalse(alias.exists())
+                self._reload()
+                writes = self._import_migration_rows({"episodes": [row]}, restore=True)
+                self.assertEqual(
+                    writes,
+                    [
+                        (
+                            "VideoLibrary.SetEpisodeDetails",
+                            {
+                                "episodeid": 17,
+                                "playcount": latest["playcount"],
+                                "resume": latest["resume"],
+                                "lastplayed": latest["lastplayed"],
+                            },
+                        )
+                    ],
+                )
+                self.assertEqual(
+                    self.catalog.native_path_owner(alias)[0], moved["canonical"]
+                )
+                self._assert_competing_episode_isolated(moved, competing, 999, 2)
+                self._reload()
+                self.assertEqual(
+                    self.catalog.ingest(
+                        [moved["torrent"], competing["torrent"]], now=107
+                    )["errors"],
+                    [],
+                )
+                self._assert_competing_episode_isolated(moved, competing, 999, 2)
+
+    def test_retargeted_alias_refresh_cannot_absorb_numbered_episode(self) -> None:
+        for index, ingress in enumerate(("native", "torrent")):
+            with self.subTest(ingress=ingress):
+                if index:
+                    self.setUp()
+                moved = self._move_accepted_label(distinct_alias=True)
+                latest = self._save_latest_moved_history(moved)
+                competing = self._competing_numbered_episode(moved["torrent"])
+                unrelated = self.root / "unrelated-video.mkv"
+                unrelated.write_bytes(b"unrelated-video")
+                alias = moved["alias"]
+                alias.unlink()
+                alias.symlink_to(unrelated)
+                self.assertNotEqual(alias.resolve(), moved["moved_source"])
+                if ingress == "native":
+                    raw = self._migration_episode(
+                        moved["moved_source"],
+                        "Show",
+                        native_id=20,
+                        position=999,
+                        count=2,
+                    )
+                    raw.update(
+                        season=1,
+                        episode=1,
+                        uniqueid={"tvdb": "10"},
+                        lastplayed=latest["lastplayed"],
+                    )
+                    self._import_migration_rows({"episodes": [raw]}, restore=False)
+                else:
+                    self._isolation_episode_nfo(moved["moved_source"], 10)
+                    self.assertEqual(
+                        self.catalog.ingest(
+                            [moved["torrent"], competing["torrent"]], now=107
+                        )["errors"],
+                        [],
+                    )
+                self.assertEqual(self._import_migration_rows({}), [])
+                self._assert_competing_episode_isolated(moved, competing, 999, 2)
+                self._reload()
+                self.assertEqual(
+                    self.catalog.ingest(
+                        [moved["torrent"], competing["torrent"]], now=108
+                    )["errors"],
+                    [],
+                )
+                self.assertEqual(self._import_migration_rows({}), [])
+                self._assert_competing_episode_isolated(moved, competing, 999, 2)
+
+    def _provider_numbered_replacement(self) -> dict[str, Any]:
+        name = "Show.S01E01.mkv"
+        first = self.torrent(FIRST, "Show", [name])
+        self._migration_instance(first, 7)
+        source = self.download / name
+        original_alias = self.root / "native-library" / "Show.S01E01-E02.mkv"
+        original_alias.parent.mkdir()
+        original_alias.symlink_to(source)
+        old = self._migration_episode(original_alias, "Show", position=731, count=2)
+        self.assertEqual(self._import_migration_rows({"episodes": [old]}), [])
+        self.assertEqual(self.catalog.ingest([first], now=102)["errors"], [])
+        self.assertTrue(self.rows(first)[0]["ambiguous"])
+        self._isolation_episode_nfo(source, 20)
+        replacement = self.torrent(SECOND, "Show", [name])
+        self._migration_instance(replacement, 8)
+        replacement["addedDate"] = 20
+        self.assertEqual(self.catalog.ingest([replacement], now=103)["errors"], [])
+        item = self.rows(replacement)[0]
+        self.assertTrue(item["content_key"].startswith("file:"))
+        self.assertFalse(item["ambiguous"])
+        self.assertEqual(self.media._identity.content_ids(item), {"tvdb": "20"})
+        return {
+            "torrent": replacement,
+            "moved_source": source,
+            "canonical": item["content_key"],
+            "alias": original_alias,
+        }
+
+    def test_fresh_alias_provider_conflict_preserves_numbered_episode(self) -> None:
+        combined = self._provider_numbered_replacement()
+        competing = self._competing_numbered_episode(
+            combined["torrent"], lastplayed="2026-01-01 12:00:00"
+        )
+        before = self.rows(combined["torrent"])[0]
+        self.assertEqual(before["content_key"], combined["canonical"])
+        self.assertEqual(self.media._identity.content_ids(before), {"tvdb": "20"})
+        fresh_alias = combined["alias"].with_name("Show.S01E01-E03.mkv")
+        fresh_alias.symlink_to(combined["moved_source"])
+        fresh = self._migration_episode(
+            fresh_alias, "Show", native_id=3, position=123, count=0
+        )
+        fresh["lastplayed"] = "2026-01-02 12:00:00"
+        raw = self._migration_episode(
+            combined["moved_source"], "Show", native_id=4, position=731, count=2
+        )
+        raw.update(season=1, episode=1, uniqueid={"tvdb": "10"})
+        self.assertEqual(
+            self._import_migration_rows({"episodes": [fresh, raw]}, restore=False),
+            [],
+        )
+        self._assert_competing_episode_isolated(combined, competing, 123, 0)
+        self._reload()
+        self.assertEqual(
+            self.catalog.ingest([combined["torrent"], competing["torrent"]], now=107)[
+                "errors"
+            ],
+            [],
+        )
+        self._assert_competing_episode_isolated(combined, competing, 123, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
