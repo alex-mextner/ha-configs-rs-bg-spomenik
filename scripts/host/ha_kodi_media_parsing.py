@@ -916,6 +916,20 @@ def native_label_batch(items: JsonObject) -> JsonObject:
     }
 
 
+def native_label_candidate_batch(batch: JsonObject, plan: JsonObject) -> JsonObject:
+    """Keep frozen observation evidence separate from eligible label candidates."""
+    return {
+        "history": [
+            (plan["target"], file, played)
+            if key == plan["origin"]
+            else (key, file, played)
+            for key, file, played in batch["history"]
+        ],
+        "pending": [],
+        "evidence": [],
+    }
+
+
 def _native_plan_history(item: JsonObject) -> JsonObject:
     """Copy file history without sharing any mutable observation with a probe."""
     return {
@@ -1002,17 +1016,34 @@ def _native_label_provider_conflict(observations: list[JsonObject]) -> bool:
     return False
 
 
-def native_label_approval(
+def _native_label_rank(
     observations: list[JsonObject], progress: JsonObject, *, reset_rank: bool
-) -> tuple[list[JsonObject], bool]:
-    """Refuse contradictory equal-rank labels before choosing exact winners."""
+) -> tuple[list[JsonObject], list[JsonObject]]:
+    """Select the existing final timestamp and frozen reset class."""
     same_time = [
         row
         for row in observations
         if row["native"]["lastplayed"] == progress.get("lastplayed", 0)
     ]
     eligible = [row for row in same_time if row["reset_rank"] == reset_rank]
-    if _native_label_duplicate_progress(eligible or same_time):
+    return eligible, same_time
+
+
+def native_label_approval(
+    observations: list[JsonObject],
+    progress: JsonObject,
+    *,
+    reset_rank: bool,
+    duplicate_evidence: list[JsonObject],
+) -> tuple[list[JsonObject], bool]:
+    """Refuse raw duplicate ambiguity before approving eligible label winners."""
+    eligible, _same_time = _native_label_rank(
+        observations, progress, reset_rank=reset_rank
+    )
+    duplicate_eligible, duplicate_time = _native_label_rank(
+        duplicate_evidence, progress, reset_rank=reset_rank
+    )
+    if _native_label_duplicate_progress(duplicate_eligible or duplicate_time):
         return [], True
     if _native_label_provider_conflict(eligible):
         return [], True
@@ -1029,9 +1060,21 @@ def native_label_approval(
 def native_plan_target(plan: JsonObject, file: str | Path) -> bool:
     """Compare both paths against the target frozen before any row is imported."""
     target = Path(plan["canonical_source"])
+    probe = Path(file)
     try:
-        return (
-            Path(plan["source"]).resolve() == target and Path(file).resolve() == target
+        owned = plan["owned_link"]
+        owned_alias = (
+            str(file) == plan["library_path"]
+            and isinstance(owned, dict)
+            and owned.get("target") == plan["source"]
+        )
+        retained = (
+            (str(file) in plan["continuing"] or owned_alias)
+            and not probe.exists()
+            and not probe.is_symlink()
+        )
+        return Path(plan["source"]).resolve() == target and (
+            probe.resolve() == target or retained
         )
     except (OSError, RuntimeError):
         return False

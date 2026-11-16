@@ -1949,8 +1949,6 @@ def _native_label_plan(
     state: JsonObject, metadata: JsonObject, file: str, torrents: Any
 ) -> JsonObject | None:
     """Freeze a mapped alias before admitting or refusing its observed identity."""
-    if not Path(file).exists() and not Path(file).is_symlink():
-        return None
     items = state["items"]
     owners = current_path_owners(items, file)
     if len(owners) != 1 or native_alias_unverified(items, file):
@@ -1982,6 +1980,8 @@ def _native_label_plan(
         "target": target["content_key"],
         "source": source,
         "canonical_source": canonical_source,
+        "library_path": asset.get("library_path"),
+        "owned_link": copy.deepcopy(asset.get("owned_link")),
         "asset_key": asset_key,
         "torrent_hash": asset["torrent_hash"],
         "file_index": asset["file_index"],
@@ -2027,17 +2027,9 @@ def _native_plan_candidates(
     batch: JsonObject,
     plan: JsonObject,
     services: JsonObject,
-) -> list[JsonObject]:
+) -> tuple[list[JsonObject], list[JsonObject]]:
     """Assess each identity against the immutable initial history and edit state."""
-    candidates = {
-        "history": [
-            (plan["target"], file, played)
-            if key == plan["origin"]
-            else (key, file, played)
-            for key, file, played in batch["history"]
-        ],
-        "pending": [],
-    }
+    candidates = _parsing.native_label_candidate_batch(batch, plan)
     previous_edits = dict(services["edits"])
     try:
         for row in rows:
@@ -2054,6 +2046,7 @@ def _native_plan_candidates(
                 "claim": _parsing.native_row_claim(row, metadata, native),
                 "reset_rank": _parsing.native_row_reset(row, probe, native),
             }
+            candidates["evidence"].append(copy.deepcopy(observation))
             services["edits"].clear()
             _restored, observation["accepted"] = services["apply"](
                 row, "series", probe, native, restore=False
@@ -2067,7 +2060,10 @@ def _native_plan_candidates(
     finally:
         services["edits"].clear()
         services["edits"].update(previous_edits)
-    return [observation for _key, observation in candidates["pending"]]
+    return (
+        [observation for _key, observation in candidates["pending"]],
+        candidates["evidence"],
+    )
 
 
 def _arbitrate_native_plan(
@@ -2078,7 +2074,7 @@ def _arbitrate_native_plan(
     services: JsonObject,
 ) -> None:
     """Settle batch progress separately from immutable identity eligibility."""
-    observations = _native_plan_candidates(state, rows, batch, plan, services)
+    observations, evidence = _native_plan_candidates(state, rows, batch, plan, services)
     probe = copy.deepcopy(plan["probe"])
     for row in rows:
         services["apply"](row, "series", probe, services["native"](row), restore=False)
@@ -2086,6 +2082,7 @@ def _arbitrate_native_plan(
         observations,
         probe.get("progress", {}),
         reset_rank=services["edits"].get(plan["target"], (False, 0))[0],
+        duplicate_evidence=evidence,
     )
     plan["conflict"] |= conflict
     plan["approved"] = {observation["file"] for observation in approved}
