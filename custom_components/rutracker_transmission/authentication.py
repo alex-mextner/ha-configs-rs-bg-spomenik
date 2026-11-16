@@ -12,6 +12,8 @@ from typing import Any
 from .const import DEFAULT_COOKIES_FILE
 
 MAX_SESSION_BYTES = 128 * 1024
+_COOKIE_PAIR_PATTERN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+=[\x20-\x3a\x3c-\x7e]*"
+_NETSCAPE_FIELD_COUNT = 7
 
 
 class SessionReadError(RuntimeError):
@@ -37,20 +39,47 @@ def valid_cookie_header(value: Any) -> bool:
     )
 
 
+def _legacy_header_pairs(header: str) -> bool:
+    """Recognize printable cookie pairs without treating JSON as a header."""
+    body = header.rstrip("; ")
+    return bool(body) and all(
+        re.fullmatch(_COOKIE_PAIR_PATTERN, piece.strip(" ")) is not None
+        for piece in body.split(";")
+    )
+
+
+def _netscape_cookie_pair(line: str) -> str:
+    """Read one supported tabular cookie row without accepting header controls."""
+    fields = line.split("\t")
+    if not (
+        len(fields) == _NETSCAPE_FIELD_COUNT
+        and fields[0]
+        and fields[1] in {"TRUE", "FALSE"}
+        and fields[2].startswith("/")
+        and fields[3] in {"TRUE", "FALSE"}
+        and re.fullmatch(r"-?[0-9]+", fields[4]) is not None
+        and re.fullmatch(_COOKIE_PAIR_PATTERN, f"{fields[5]}={fields[6]}") is not None
+    ):
+        message = "stored_tracker_session_invalid"
+        raise SessionReadError(message)
+    return f"{fields[5]}={fields[6]}"
+
+
 def _legacy_cookie_header(content: str) -> str:
-    """Retain the previous plain-header and Netscape cookie-file behavior."""
+    """Read only supported legacy header and Netscape cookie-file formats."""
     if not content:
         return ""
-    if "\t" not in content and "=" in content:
-        return content.replace("\n", "; ")
-    parts = []
-    for line in content.splitlines():
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) >= 7:
-            parts.append(f"{fields[5]}={fields[6]}")
-    return "; ".join(parts)
+    if "\t" in content or content.startswith("#"):
+        return "; ".join(
+            _netscape_cookie_pair(line)
+            for line in content.splitlines()
+            if line and not line.startswith("#")
+        )
+    header = content.replace("\n", "; ")
+    if not _legacy_header_pairs(header):
+        message = "stored_tracker_session_invalid"
+        raise SessionReadError(message)
+    return header
 
 
 def read_auth_session(path: str) -> tuple[str, str | None]:
@@ -67,11 +96,11 @@ def read_auth_session(path: str) -> tuple[str, str | None]:
         message = "stored_tracker_session_too_large"
         raise SessionReadError(message)
     try:
-        content = raw.decode("utf-8").strip()
+        content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").strip()
         if not content.startswith("{"):
             return _legacy_cookie_header(content), None
         record = json.loads(content)
-    except ValueError:
+    except (ValueError, RecursionError):
         message = "stored_tracker_session_invalid"
         raise SessionReadError(message) from None
     if (

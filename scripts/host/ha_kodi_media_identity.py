@@ -1378,12 +1378,15 @@ def _native_movie_acknowledgement(
         for name in acknowledged.keys() & current_ids.keys()
     )
     if (
-        current.get("media_type") == "movies"
-        and conflicting
-        and _native_only_movie_alias(previous, current, path)
+        current.get("media_type") != "movies"
+        or not conflicting
+        or not _native_only_movie_alias(previous, current, path)
     ):
-        return previous["content_key"], False
-    return owner
+        return owner
+    if _compatible_ids(incoming, current_ids):
+        message = "combined_native_identity_conflict"
+        raise ValueError(message)
+    return previous["content_key"], False
 
 
 def native_metadata_owner(
@@ -1869,6 +1872,9 @@ def resolve_native_path_metadata(
     """Resolve both ingress paths before retiring or moving any current asset."""
     state = request["state"]
     items = state["items"]
+    _guard_planned_native_alias(
+        state, request["pending"], path, torrents.asset_instance
+    )
     rejected = _rejected_native_plan_item(state, request["pending"], path)
     if rejected is not None:
         return file_history_metadata(str(path), rejected), str(Path(path).resolve())
@@ -1885,9 +1891,6 @@ def resolve_native_path_metadata(
         metadata["media_type"] != "series" and not filename_fallback
     ):
         return request["resolve_identity"](metadata), source
-    _guard_planned_native_alias(
-        state, request["pending"], path, source, torrents.asset_instance
-    )
     pending = _pending_native_path_labels(
         state, source, request["pending"], torrents.asset_instance
     )
@@ -2105,15 +2108,21 @@ def _native_plan_rows(
     metadata: Callable[[JsonObject], JsonObject],
 ) -> list[JsonObject]:
     """Use only the frozen source and refuse a contradictory show projection."""
-    owner = state["items"][plan["origin"]]
+    owner = dict(state["items"][plan["origin"]])
+    anchor = show_ids(owner)
+    owner["show_provider_ids"] = anchor or show_ids(plan["probe"])
     asset = owner["assets"][plan["asset_key"]]
     selected = []
     for row in rows:
         file = row.get("file")
         if not isinstance(file, str) or not native_source_matches_path(asset, file):
             continue
-        if not _combined_show_compatible(metadata(row), owner, plan["context"]):
+        observed = metadata(row)
+        if not _combined_show_compatible(observed, owner, plan["context"]):
+            plan["conflict"] = True
             return []
+        if not anchor:
+            owner["show_provider_ids"].update(show_ids(observed))
         selected.append(row)
     return selected
 
@@ -2259,8 +2268,7 @@ def native_import_item(
     item = state["items"].setdefault(key, {**metadata, "assets": {}, "progress": {}})
     item.update(metadata)
     planned_alias = any(
-        file in plan["aliases"] and plan["approved"]
-        for plan in (pending or {}).get("plans", {}).values()
+        file in plan["approved"] for plan in (pending or {}).get("plans", {}).values()
     )
     if key != existing_key and not retired_alias and not planned_alias:
         asset = native_file_asset(native_file, library_path=file)
@@ -2302,7 +2310,7 @@ def native_planned_owner(
     if rejected is not None:
         return rejected["content_key"], True
     for plan in (pending or {}).get("plans", {}).values():
-        if path not in plan["aliases"] or not plan["approved"]:
+        if path not in plan["approved"]:
             continue
         current = _native_plan_owner(state, plan, pending["instance"])
         if current is not None:
@@ -2337,7 +2345,12 @@ def _promote_native_path(
     source, items = context["source"], state["items"]
     plan = _begin_native_plan(state, pending, source, torrents)
     metadata = resolve_combined_path_metadata(recovered, items, context)
-    if plan is not None and metadata["content_key"] != plan["target"]:
+    unproven = context["snapshot"] is None and any(
+        _numbered_series_episode(items[key])
+        and not _split_assets_isolated(items[key], source, {"source_path": source})
+        for key in context["owners"]
+    )
+    if unproven or (plan is not None and metadata["content_key"] != plan["target"]):
         message = "combined_native_identity_conflict"
         raise ValueError(message)
     torrents.transfer_path_identity(state, metadata, context)
@@ -2355,19 +2368,22 @@ def _guard_planned_native_alias(
     state: JsonObject,
     pending: JsonObject | None,
     path: str | Path,
-    source: str,
     instance: Callable[[JsonObject], JsonObject | None],
 ) -> None:
-    """Refuse a planned alias whose source proof changed before its actual row."""
-    plan = (pending or {}).get("plans", {}).get(source)
-    if (
-        plan is not None
-        and plan["approved"]
-        and str(path) in plan["aliases"]
-        and _approved_native_plan(state, pending, source, instance) is None
-    ):
-        message = "combined_native_identity_conflict"
-        raise ValueError(message)
+    """Refuse unapproved aliases and changes to their frozen source proof."""
+    for source, plan in (pending or {}).get("plans", {}).items():
+        if str(path) not in plan["aliases"]:
+            continue
+        changed = plan.get("conflict") or Path(path).resolve() != Path(source)
+        if changed or (
+            plan["approved"]
+            and (
+                str(path) not in plan["approved"]
+                or _approved_native_plan(state, pending, source, instance) is None
+            )
+        ):
+            message = "combined_native_identity_conflict"
+            raise ValueError(message)
 
 
 def sync_native_metadata(

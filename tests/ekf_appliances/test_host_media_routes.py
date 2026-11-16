@@ -147,6 +147,7 @@ class HostMediaRoutesTests(unittest.TestCase):
                             "result": {
                                 "authenticated": authenticated,
                                 "challenge": challenge,
+                                "user_agent": "FixtureBrowser/1.0",
                             }
                         },
                     }

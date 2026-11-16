@@ -68,8 +68,12 @@ Transmission integration. Its captured Git baseline SHA-256 is
 verify it against the live file before replacement. The helper must be absent
 before its create-only publication. Also deploy `const.py`, whose observed live SHA-256 is
 `979df6d3491e2c5c04e9be49a7bb5dcb660f1f18df2a321d68a9369d47d85dc2`.
-Its animation categories include the series-specific SD/DVD forums. These are
-ten complete search files in total.
+Its animation categories include the series-specific SD/DVD forums. Also deploy
+`custom_components/rutracker_transmission/authentication.py` before the matching
+`__init__.py`; the consumer imports it to read and atomically store each cookie
+and User-Agent pair. Verify its absence immediately before create-only publication,
+or reconcile an existing copy against its recorded installed fingerprint. These
+are eleven complete search files in total.
 
 `configuration.yaml` deliberately has no whole-file replacement. Apply only the
 three reviewed edits: remove the `title: Transmission` line inside
@@ -95,7 +99,8 @@ confirm that each deployed file matches the reviewed source hash.
 Deploy the matching host bridge and controller before exercising the series
 handoff: the component requires authenticated `/transmission/instance` and
 `/kodi/media-source` endpoints and a positively verified
-`authenticated` login flag. Enable the controller only after its documented
+`authenticated` login flag together with a valid `cookie_header` and
+`user_agent` from the same browser session. Enable the controller only after its documented
 Kodi history import. Coordinate one reload through `scripts/ha_safe_reload.sh`;
 do not replace that validation path with an unconditional container restart.
 
@@ -113,12 +118,14 @@ fingerprint still matches a file this operation successfully published. A failed
 create-only operation never owns an intervening file, even if its bytes match the
 candidate. Preserve later content, metadata, or inode changes for review.
 
-Restore each eligible prior file from its private backup, or remove an eligible
-new file that this operation created. Reverse the three configuration edits as
+Restore each eligible prior file from its private backup, including the matching
+`__init__.py` and `authentication.py`, or remove an eligible new helper only when
+this operation created it and still owns its exact installed fingerprint. Reverse
+the three configuration edits as
 narrow patches, validate YAML again, and coordinate the safe reload. Restore the
 matching bridge/controller version according to its own runbook. Keep downloads,
 Kodi history, credentials, and unrelated production changes intact.
 
 ## Separate PC login producer
 
-The configured browser-login endpoint runs on the PC. Apply the narrowly scoped producer update described in [PC login producer update](pc-rutracker-login-deployment.md), with its exact baseline manifest, before claiming the new authenticated-login contract is installed. The Odroid bridge update does not update this separate service. Live provider verification remains blocked.
+The configured browser-login endpoint runs on the PC. Apply the narrowly scoped producer update described in [PC login producer update](pc-rutracker-login-deployment.md), with its exact baseline manifest, before claiming the authenticated cookie/User-Agent contract is installed. The Odroid bridge update does not update this separate service. Live provider verification remains blocked.

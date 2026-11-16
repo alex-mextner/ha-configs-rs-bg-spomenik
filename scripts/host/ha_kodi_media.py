@@ -1798,19 +1798,19 @@ class MediaController(_torrent_module.TorrentOperations):
             return None
         kind = metadata["media_type"]
         pending = getattr(self, "_native_label_candidates", None)
-        owner = _identity.native_planned_owner(
-            self.catalog.state, file, self.catalog.native_path_owner(file), pending
-        )
-        existing_key, retired_alias = _identity.native_metadata_owner(
-            self.catalog.state, file, metadata, owner
-        )
-        if existing_key:
-            metadata["content_key"] = existing_key
-            if not retired_alias:
-                _identity.normalize_migrated_native_title(
-                    metadata, self.catalog.state["items"][existing_key]
-                )
         try:
+            owner = _identity.native_planned_owner(
+                self.catalog.state, file, self.catalog.native_path_owner(file), pending
+            )
+            existing_key, retired_alias = _identity.native_metadata_owner(
+                self.catalog.state, file, metadata, owner
+            )
+            if existing_key:
+                metadata["content_key"] = existing_key
+                if not retired_alias:
+                    _identity.normalize_migrated_native_title(
+                        metadata, self.catalog.state["items"][existing_key]
+                    )
             metadata, native_file = self.catalog.resolve_path_metadata(
                 metadata, file, retired=retired_alias, pending=pending
             )
