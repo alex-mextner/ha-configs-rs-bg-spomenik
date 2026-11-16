@@ -1,6 +1,31 @@
+diff --git a/ubuntu/machines/ubuntu-pc/files/.local/bin/ha-host-actions.py b/ubuntu/machines/ubuntu-pc/files/.local/bin/ha-host-actions.py
+index defcfafa10254d48cb8c5e3956b62f219556f579..4d8dc1bc8eb934ce8774c7f174597fa494ff44be 100755
 --- a/ubuntu/machines/ubuntu-pc/files/.local/bin/ha-host-actions.py
 +++ b/ubuntu/machines/ubuntu-pc/files/.local/bin/ha-host-actions.py
-@@ -159,20 +159,18 @@
+@@ -4,6 +4,7 @@
+ from __future__ import annotations
+
+ import hmac
++import importlib.util
+ import ipaddress
+ import json
+ import os
+@@ -21,6 +22,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+ from typing import Any
+
++_browser_auth_spec = importlib.util.spec_from_file_location(
++    "ha_rutracker_browser_auth", Path(__file__).resolve().with_name("ha_rutracker_browser_auth.py")
++)
++_browser_auth_module = importlib.util.module_from_spec(_browser_auth_spec)
++_browser_auth_spec.loader.exec_module(_browser_auth_module)
++_browser_login_script = _browser_auth_module._browser_login_script
++_valid_browser_user_agent = _browser_auth_module.valid_user_agent
++
+
+ CONFIG_DIR = Path.home() / ".config" / "ha-host-actions"
+ TOKEN_FILE = CONFIG_DIR / "token"
+@@ -159,20 +168,18 @@ def browser_cookie_header(stdout: str) -> str:
          payload = json.loads(stdout)
      except json.JSONDecodeError:
          return ""
@@ -23,29 +48,11 @@
              continue
          name = str(cookie.get("name") or "").strip()
          value = str(cookie.get("value") or "")
-@@ -183,104 +181,180 @@
+@@ -183,106 +190,114 @@ def browser_cookie_header(stdout: str) -> str:
      return "; ".join(parts)
 
 
 -def rutracker_browser_login(payload: dict[str, Any]) -> dict[str, Any]:
--    username = str(payload.get("username") or "").strip()
--    password = str(payload.get("password") or "")
--    if not username or not password:
--        return {"ok": False, "error": "username_and_password_required"}
--
--    opened = agent_browser(["open", RUTRACKER_LOGIN_URL], timeout=45)
--    if opened.returncode != 0:
--        return {
--            "ok": False,
--            "error": "agent_browser_open_failed",
--            "stderr": opened.stderr.strip()[-500:],
--        }
--
--    script = f"""
--(() => {{
--  const username = {json.dumps(username)};
--  const password = {json.dumps(password)};
--  const pick = (selectors) => selectors.map((selector) => document.querySelector(selector)).find(Boolean);
 +def browser_login_evidence(stdout: str) -> dict[str, Any]:
 +    try:
 +        parsed = json.loads(stdout)
@@ -71,58 +78,70 @@
 +    return agent_browser(args, timeout=timeout, input_data=script)
 +
 +
-+def _browser_login_script(username: str, password: str | None = None) -> str:
-+    prefix = f"""(() => {{
-+  const q = (selector, root = document) => [...document.querySelectorAll(selector)]
-+    .find(element => root === document || element.form === root);
-+  const expected = {json.dumps(username)};
-+  const account = q('#logged-in-username');
-+  const pass = q('input[name="login_password"]') ||
-+    q('input[name="password"]') || q('input[type="password"]');
-+  const matches = account?.textContent.trim().toLowerCase() === expected.toLowerCase();
-+  const trustedHost = /(^|\\.)rutracker\\.org$/.test(location.hostname);
-+  const acceptedUrl = !location.pathname.endsWith("/login.php");
-+  const challenge = /Just a moment|Attention Required|Verify you are human/i
-+    .test(document.title);
-+"""
-+    if password is None:
-+        action = """  const logout = q('a[href*="logout"], form[action*="logout"]');
-+  return {
-+    authenticated: trustedHost && acceptedUrl && !pass &&
-+      !!(matches || (!account && logout)),
-+    wrong_account: !!account && !matches,
-+    challenge,
-+    url: location.href,
-+    title: document.title
-+  };"""
-+    else:
-+        action = f"""  if (!trustedHost) return {{ ok: false, reason: "unexpected_host" }};
-+  if (challenge) return {{ ok: false, reason: "challenge_required" }};
-+  if (account && !matches) return {{ ok: false, reason: "different_account_active" }};
-+  if (!pass && matches) return {{ ok: true, existing: true }};
-+  let form = pass?.form;
-+  const user = q('input[name="login_username"]', form) ||
-+    q('input[name="username"]', form) || q('input[name="user"]', form) ||
-+    q('input[type="email"]', form) || q('input[type="text"]', form);
-+  if (!user || !pass || !form || user.form !== form) {{
-+    return {{ ok: false, reason: "login_form_not_found" }};
-+  }};
-   const setValue = (element, value) => {{
-     element.focus();
++def _browser_login_status(username: str, deadline: float) -> dict[str, Any]:
++    script = _browser_login_script(username)
++    deadline = min(deadline, time.monotonic() + 25)
++    error = "login_status_unavailable"
++    while deadline - time.monotonic() >= 1:
++        try:
++            result = _browser_login_call(
++                ["--json", "eval", "--stdin"], deadline, script
++            )
++            state = (
++                browser_login_evidence(result.stdout) if result.returncode == 0 else {}
++            )
++        except (TimeoutError, subprocess.TimeoutExpired):
++            state = {}
++        if state.get("challenge") is True:
++            return {"error": "challenge_required"}
++        if state.get("wrong_account") is True:
++            return {"error": "different_account_active"}
++        if time.monotonic() >= deadline:
++            break
++        if state.get("authenticated") is True:
++            return state
++        if state:
++            error = "login_not_confirmed"
++        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
++    return {"error": error}
++
++
++def _browser_login_session(payload: dict[str, Any]) -> dict[str, Any]:
+     username = str(payload.get("username") or "").strip()
+     password = str(payload.get("password") or "")
+     if not username or not password:
+-        return {"ok": False, "error": "username_and_password_required"}
+-
+-    opened = agent_browser(["open", RUTRACKER_LOGIN_URL], timeout=45)
++        return {"error": "username_and_password_required"}
++    deadline = time.monotonic() + 90
++    opened = _browser_login_call(["open", RUTRACKER_LOGIN_URL], deadline)
+     if opened.returncode != 0:
+         return {
+-            "ok": False,
+-            "error": "agent_browser_open_failed",
+-            "stderr": opened.stderr.strip()[-500:],
++            "error": "agent_browser_unavailable"
++            if opened.returncode == 127
++            else "agent_browser_open_failed"
+         }
+-
+-    script = f"""
+-(() => {{
+-  const username = {json.dumps(username)};
+-  const password = {json.dumps(password)};
+-  const pick = (selectors) => selectors.map((selector) => document.querySelector(selector)).find(Boolean);
+-  const setValue = (element, value) => {{
+-    element.focus();
 -    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-+    const descriptor = Object.getOwnPropertyDescriptor(
-+      HTMLInputElement.prototype, "value");
-     if (descriptor && descriptor.set) {{
-       descriptor.set.call(element, value);
-     }} else {{
-       element.value = value;
-     }}
+-    if (descriptor && descriptor.set) {{
+-      descriptor.set.call(element, value);
+-    }} else {{
+-      element.value = value;
+-    }}
 -    element.dispatchEvent(new Event("input", {{ bubbles: true }}));
 -    element.dispatchEvent(new Event("change", {{ bubbles: true }}));
-+    for (const type of ["input", "change"]) {{
-+      element.dispatchEvent(new Event(type, {{ bubbles: true }}));
-+    }}
-   }};
+-  }};
 -
 -  const user = pick([
 -    'input[name="login_username"]',
@@ -162,6 +181,146 @@
 -"""
 -    submitted = agent_browser(["--json", "eval", "--stdin"], timeout=15, input_data=script)
 -    if submitted.returncode != 0:
+-        return {
+-            "ok": False,
+-            "error": "agent_browser_submit_failed",
+-            "stderr": submitted.stderr.strip()[-500:],
+-        }
+-
+-    agent_browser(["wait", "6000"], timeout=10)
+-    cookies = agent_browser(["--json", "cookies", "get"], timeout=15)
+-    cookie_header = browser_cookie_header(cookies.stdout)
+-    current_url = agent_browser(["get", "url"], timeout=10)
+-    title = agent_browser(["get", "title"], timeout=10)
+-
++    script = _browser_login_script(username, password)
++    submitted = _browser_login_call(["--json", "eval", "--stdin"], deadline, script)
++    submission = browser_login_evidence(submitted.stdout)
++    if submitted.returncode != 0 or submission.get("ok") is not True:
++        return {"error": submission.get("reason") or "login_submit_not_confirmed"}
++    state = _browser_login_status(username, deadline)
++    if state.get("authenticated") is not True:
++        return state
++    if not _valid_browser_user_agent(state.get("user_agent")):
++        return {"error": "user_agent_invalid"}
++    cookies = _browser_login_call(["--json", "cookies", "get"], deadline)
++    cookie_header = (
++        browser_cookie_header(cookies.stdout) if cookies.returncode == 0 else ""
++    )
+     if not cookie_header:
+-        return {
+-            "ok": False,
+-            "error": "no_rutracker_cookies_returned",
+-            "url": current_url.stdout.strip(),
+-            "title": title.stdout.strip(),
+-        }
+-
++        return {"error": "no_rutracker_cookies_returned"}
+     return {
+         "ok": True,
++        "authenticated": True,
+         "method": "agent-browser",
+         "cookie_header": cookie_header,
++        "user_agent": state["user_agent"],
+         "cookies_count": cookie_header.count("="),
+-        "url": current_url.stdout.strip(),
+-        "title": title.stdout.strip(),
+-        "message": "agent-browser login produced RuTracker.org cookies",
++        "url": state.get("url", ""),
++        "title": state.get("title", ""),
++        "message": "Authenticated RuTracker.org session confirmed",
+     }
+
+
++def rutracker_browser_login(payload: dict[str, Any]) -> dict[str, Any]:
++    if not _RUTRACKER_LOGIN_LOCK.acquire(blocking=False):
++        return {"ok": False, "authenticated": False, "error": "login_in_progress"}
++    try:
++        result = _browser_login_session(payload)
++    except (TimeoutError, subprocess.TimeoutExpired):
++        result = {"error": "login_timeout"}
++    finally:
++        _RUTRACKER_LOGIN_LOCK.release()
++    return {"ok": False, "authenticated": False, **result}
++
++
++
+ def health() -> dict[str, Any]:
+     active = dbus_call(
+         [
+diff --git a/ubuntu/machines/ubuntu-pc/files/.local/bin/ha_rutracker_browser_auth.py b/ubuntu/machines/ubuntu-pc/files/.local/bin/ha_rutracker_browser_auth.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc1cca919bcd748fc098f4a6afb1a1cfdd978474
+--- /dev/null
++++ b/ubuntu/machines/ubuntu-pc/files/.local/bin/ha_rutracker_browser_auth.py
+@@ -0,0 +1,87 @@
++"""Pure RuTracker browser-login script and authenticated User-Agent validation."""
++
++from __future__ import annotations
++
++import json
++import re
++
++
++def valid_user_agent(value: object) -> bool:
++    """Accept a bounded nonempty header without controls or leading/trailing space."""
++    return (
++        isinstance(value, str)
++        and value == value.strip()
++        and re.fullmatch(r"[\x20-\x7e]{1,1024}", value) is not None
++    )
++
++
++def _browser_login_script(username: str, password: str | None = None) -> str:
++    prefix = f"""(() => {{
++  const q = (selector, root = document) => [...document.querySelectorAll(selector)]
++    .find(element => root === document || element.form === root);
++  const expected = {json.dumps(username)};
++  const account = q('#logged-in-username');
++  const pass = q('input[name="login_password"]') ||
++    q('input[name="password"]') || q('input[type="password"]');
++  const matches = account?.textContent.trim().toLowerCase() === expected.toLowerCase();
++  const trustedHost = /(^|\\.)rutracker\\.org$/.test(location.hostname);
++  const acceptedUrl = !location.pathname.endsWith("/login.php");
++  const challenge = /Just a moment|Attention Required|Verify you are human/i
++    .test(document.title);
++"""
++    if password is None:
++        action = """  const logout = q('a[href*="logout"], form[action*="logout"]');
++  return {
++    authenticated: trustedHost && acceptedUrl && !pass &&
++      !!(matches || (!account && logout)),
++    wrong_account: !!account && !matches,
++    challenge,
++    user_agent: navigator.userAgent,
++    url: location.href,
++    title: document.title
++  };"""
++    else:
++        action = f"""  if (!trustedHost) return {{ ok: false, reason: "unexpected_host" }};
++  if (challenge) return {{ ok: false, reason: "challenge_required" }};
++  if (account && !matches) return {{ ok: false, reason: "different_account_active" }};
++  if (!pass && matches) return {{ ok: true, existing: true }};
++  let form = pass?.form;
++  const user = q('input[name="login_username"]', form) ||
++    q('input[name="username"]', form) || q('input[name="user"]', form) ||
++    q('input[type="email"]', form) || q('input[type="text"]', form);
++  if (!user || !pass || !form || user.form !== form) {{
++    return {{ ok: false, reason: "login_form_not_found" }};
++  }};
++  const setValue = (element, value) => {{
++    element.focus();
++    const descriptor = Object.getOwnPropertyDescriptor(
++      HTMLInputElement.prototype, "value");
++    if (descriptor && descriptor.set) {{
++      descriptor.set.call(element, value);
++    }} else {{
++      element.value = value;
++    }}
++    for (const type of ["input", "change"]) {{
++      element.dispatchEvent(new Event(type, {{ bubbles: true }}));
++    }}
++  }};
 +  setValue(user, expected);
 +  setValue(pass, {json.dumps(password)});
 +  form = user.form === pass.form && pass.form;
@@ -182,106 +341,3 @@
 +  }}));
 +  return {{ ok: true, existing: false }};"""
 +    return prefix + action + "\n})()"
-+
-+
-+def _browser_login_status(username: str, deadline: float) -> dict[str, Any]:
-+    script = _browser_login_script(username)
-+    deadline = min(deadline, time.monotonic() + 25)
-+    error = "login_status_unavailable"
-+    while deadline - time.monotonic() >= 1:
-+        try:
-+            result = _browser_login_call(
-+                ["--json", "eval", "--stdin"], deadline, script
-+            )
-+            state = (
-+                browser_login_evidence(result.stdout) if result.returncode == 0 else {}
-+            )
-+        except (TimeoutError, subprocess.TimeoutExpired):
-+            state = {}
-+        if state.get("challenge") is True:
-+            return {"error": "challenge_required"}
-+        if state.get("wrong_account") is True:
-+            return {"error": "different_account_active"}
-+        if time.monotonic() >= deadline:
-+            break
-+        if state.get("authenticated") is True:
-+            return state
-+        if state:
-+            error = "login_not_confirmed"
-+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
-+    return {"error": error}
-+
-+
-+def _browser_login_session(payload: dict[str, Any]) -> dict[str, Any]:
-+    username = str(payload.get("username") or "").strip()
-+    password = str(payload.get("password") or "")
-+    if not username or not password:
-+        return {"error": "username_and_password_required"}
-+    deadline = time.monotonic() + 90
-+    opened = _browser_login_call(["open", RUTRACKER_LOGIN_URL], deadline)
-+    if opened.returncode != 0:
-         return {
--            "ok": False,
--            "error": "agent_browser_submit_failed",
--            "stderr": submitted.stderr.strip()[-500:],
-+            "error": "agent_browser_unavailable"
-+            if opened.returncode == 127
-+            else "agent_browser_open_failed"
-         }
--
--    agent_browser(["wait", "6000"], timeout=10)
--    cookies = agent_browser(["--json", "cookies", "get"], timeout=15)
--    cookie_header = browser_cookie_header(cookies.stdout)
--    current_url = agent_browser(["get", "url"], timeout=10)
--    title = agent_browser(["get", "title"], timeout=10)
--
-+    script = _browser_login_script(username, password)
-+    submitted = _browser_login_call(["--json", "eval", "--stdin"], deadline, script)
-+    submission = browser_login_evidence(submitted.stdout)
-+    if submitted.returncode != 0 or submission.get("ok") is not True:
-+        return {"error": submission.get("reason") or "login_submit_not_confirmed"}
-+    state = _browser_login_status(username, deadline)
-+    if state.get("authenticated") is not True:
-+        return state
-+    cookies = _browser_login_call(["--json", "cookies", "get"], deadline)
-+    cookie_header = (
-+        browser_cookie_header(cookies.stdout) if cookies.returncode == 0 else ""
-+    )
-     if not cookie_header:
--        return {
--            "ok": False,
--            "error": "no_rutracker_cookies_returned",
--            "url": current_url.stdout.strip(),
--            "title": title.stdout.strip(),
--        }
--
-+        return {"error": "no_rutracker_cookies_returned"}
-     return {
-         "ok": True,
-+        "authenticated": True,
-         "method": "agent-browser",
-         "cookie_header": cookie_header,
-         "cookies_count": cookie_header.count("="),
--        "url": current_url.stdout.strip(),
--        "title": title.stdout.strip(),
--        "message": "agent-browser login produced RuTracker.org cookies",
-+        "url": state.get("url", ""),
-+        "title": state.get("title", ""),
-+        "message": "Authenticated RuTracker.org session confirmed",
-     }
-+
-+
-+def rutracker_browser_login(payload: dict[str, Any]) -> dict[str, Any]:
-+    if not _RUTRACKER_LOGIN_LOCK.acquire(blocking=False):
-+        return {"ok": False, "authenticated": False, "error": "login_in_progress"}
-+    try:
-+        result = _browser_login_session(payload)
-+    except (TimeoutError, subprocess.TimeoutExpired):
-+        result = {"error": "login_timeout"}
-+    finally:
-+        _RUTRACKER_LOGIN_LOCK.release()
-+    return {"ok": False, "authenticated": False, **result}
-+
-
-
- def health() -> dict[str, Any]:

@@ -159,3 +159,69 @@ class MovieProviderAcknowledgementTests(unittest.TestCase):
         self.assertEqual(
             reloaded.state["items"][replacement_key]["progress"], replacement_progress
         )
+
+    def test_shared_partial_provider_cannot_reclaim_or_change_either_history(
+        self,
+    ) -> None:
+        """An ID shared by both movies cannot distinguish the retired owner."""
+        file = self.download / "Reset.Movie.2000.mkv"
+        file.write_bytes(b"fixture video")
+        self.catalog.add_local([file], "movies")
+        selected = self.catalog.select("movies")
+        original_key = selected["content_key"]
+        native = {
+            "movieid": 12,
+            "title": "Reset Movie",
+            "year": 2000,
+            "file": selected["library_path"],
+            "uniqueid": {"tmdb": "10", "imdb": "tt10"},
+            "playcount": 1,
+            "lastplayed": "2026-01-01 12:00:00",
+            "resume": {"position": 731, "total": 6000},
+        }
+        controller, writes = self.controller(native)
+        self.addCleanup(controller.close)
+        controller.import_library(restore=False)
+        original = self.catalog.state["items"][original_key]
+        original_progress = copy.deepcopy(original["progress"])
+        native.update(
+            movieid=13,
+            title="Replacement Movie",
+            uniqueid={"tmdb": "20", "imdb": "tt10"},
+            playcount=0,
+            lastplayed="2026-01-02 12:00:00",
+            resume={"position": 222, "total": 3000},
+        )
+        controller.import_library(restore=False)
+        replacement_key = self.catalog.find_path(native["file"])
+        self.assertNotEqual(replacement_key, original_key)
+        replacement = self.catalog.state["items"][replacement_key]
+        replacement_progress = copy.deepcopy(replacement["progress"])
+        retained = {
+            key: copy.deepcopy(self.catalog.state["items"][key])
+            for key in (original_key, replacement_key)
+        }
+        native.update(
+            movieid=14,
+            title="Reset Movie",
+            uniqueid={"imdb": "tt10"},
+            lastplayed="2026-01-03 12:00:00",
+            resume={"position": 999, "total": 3000},
+        )
+        result = controller.import_library(restore=False)
+        self.assertEqual(result["movies"], 0)
+        self.assertEqual(writes, [])
+        self.assertEqual(self.catalog.find_path(native["file"]), replacement_key)
+        self.assertEqual(original["progress"], original_progress)
+        self.assertEqual(replacement["progress"], replacement_progress)
+        reloaded = self.media.MediaCatalog(
+            self.base / "state", self.base / "library", self.archive, minimum_size=1
+        )
+        self.assertEqual(reloaded.find_path(native["file"]), replacement_key)
+        self.assertEqual(set(reloaded.state["items"]), set(retained))
+        for key, previous in retained.items():
+            # Import may prune obsolete native row IDs, but not movie evidence.
+            previous.pop("native_observations", None)
+            current = copy.deepcopy(reloaded.state["items"][key])
+            current.pop("native_observations", None)
+            self.assertEqual(current, previous)

@@ -17,6 +17,7 @@ the observer, durable history or automatic batches.
 | `scripts/host/ha_kodi_media_torrents.py` | Native Transmission transport, metadata acquisition and series queue, required by the controller |
 | `scripts/host/ha_kodi_media_parsing.py` | Adjacent bounded NFO and torrent-metadata parsers required by the controller |
 | `scripts/host/ha-host-actions.py` | Existing authenticated HTTP bridge, Kodi and Transmission RPC adapters, background observer |
+| `scripts/host/ha_rutracker_browser_auth.py` | Adjacent browser-login script and User-Agent validation required when the bridge imports its login helpers |
 | `scripts/host/ha_media_power_guard.py` | Read-only loopback HA intent checks before starting and opening the exact selected file |
 | `packages/kodi_media.yaml` | Movie/series scripts, resolve-before-power sequence, Yandex Smart Home entity configuration |
 | Alice scenario provisioning helper | Exact voice phrases targeting installation-bound HA button aliases; see [Alice deployment](kodi-media-alice.md) |
@@ -324,7 +325,10 @@ and must not replace the live bridge wholesale.
    Reconcile concurrent owner edits before changing a file. Keep each owner's
    private backup and manifest under
    /home/ultra/.local/state/ha-torrent-media-20261114; record files that were
-   absent. Never put private environment or secret values in Git.
+   absent. Include all nine files listed in step 4. The adjacent
+   `ha_rutracker_browser_auth.py` requires a fresh absence check for create-only
+   publication, or reconciliation of an existing installed copy. Never put private
+   environment or secret values in Git.
 3. Stage the reviewed modules before enabling the worker. Import native history
    while the existing Kodi API is ready, using the same private environment:
 
@@ -361,12 +365,13 @@ and must not replace the live bridge wholesale.
    EnvironmentFile rules: unquoted interior spaces, both full-line comment
    markers, quoted multiline values and backslash continuation are supported.
    Shell variables and command substitutions are never evaluated.
-4. Install the reviewed live bridge, ha_kodi_media.py,
-   ha_kodi_media_torrents.py, ha_kodi_media_parsing.py, ha_kodi_media_identity.py,
-   ha_kodi_media_lock.py,
-   ha_media_power_guard.py and the history helper
-   atomically in /home/ultra/.local/bin/, preserving the existing fireplace
-   helper. Publish the adjacent modules before the bridge; keep the observer
+4. Install these nine reviewed files atomically in /home/ultra/.local/bin/:
+   ha-host-actions.py, ha_kodi_media.py, ha_kodi_media_torrents.py,
+   ha_kodi_media_parsing.py, ha_kodi_media_identity.py, ha_kodi_media_lock.py,
+   ha_kodi_media_history.py, ha_media_power_guard.py and
+   ha_rutracker_browser_auth.py. Preserve the existing fireplace helpers.
+   Publish the adjacent modules before the bridge; its browser-login import
+   resolves ha_rutracker_browser_auth.py beside the bridge source. Keep the observer
    disabled until the accepted history receipt and all final source pins match.
    Add KODI_MEDIA_ENABLED=1 to the existing private environment only after
    the history checkpoint is recorded. Optional overrides are:
@@ -500,9 +505,12 @@ Those remain separate authorized runtime acceptance steps.
 
 To roll back, stop the new bridge cleanly so an active metadata acquisition can
 pause and restore its prior speed settings. Inspect pending cleanup receipts if
-Transmission is unavailable. Restore the saved bridge/environment and scoped HA
-package changes, then restart only the affected service through the coordinated
-deployment procedure. Preserve `ha-kodi-media`, its torrent archive and existing
+Transmission is unavailable. Restore the saved bridge and its eight adjacent
+modules listed in step 4, the environment and scoped HA package changes, including
+the matching search `__init__.py` and `authentication.py`. Remove a newly created
+module only if it was absent before publication and its full installed fingerprint
+still matches this operation's receipt; preserve later owner changes. Then restart
+only the affected service through the coordinated deployment procedure. Preserve `ha-kodi-media`, its torrent archive and existing
 Kodi history. Keep a private copy of any temporary rate receipt until restoration
 is verified. Remove only the Alice scenarios whose exact IDs were created by
 this deployment, after verifying their definitions; preserve every older

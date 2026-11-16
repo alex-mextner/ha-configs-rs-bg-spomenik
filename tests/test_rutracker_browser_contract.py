@@ -396,6 +396,18 @@ class AuthenticationSessionTests(unittest.IsolatedAsyncioTestCase):
                     request_cfg["user_agent"], "StaleConfiguredBrowser/1.0"
                 )
                 self.assertEqual(request_cfg["unrelated_preference"], "keep")
+        for newline in ("\n", "\r\n", "\r"):
+            with self.subTest(newline=repr(newline)):
+                content = f"bb_session=one{newline}other=two{newline}"
+                self.path.write_bytes(content.encode())
+                request_cfg, cookie = await self.consumer.async_read_request_session(
+                    self.hass, self.cfg
+                )
+                self.assertEqual(cookie, "bb_session=one; other=two")
+                self.assertEqual(
+                    request_cfg["user_agent"], "StaleConfiguredBrowser/1.0"
+                )
+                self.assertEqual(request_cfg["unrelated_preference"], "keep")
 
     def test_failed_atomic_publication_preserves_the_previous_complete_record(
         self,
@@ -466,6 +478,15 @@ class AuthenticationSessionTests(unittest.IsolatedAsyncioTestCase):
         for content in (
             b'{"version": 1, "cookie_header": "bb_session=synthetic-private-session-marker"}',
             b'{"version": invalid-json-synthetic-private-session-marker',
+            b'{"n":' * 1100 + b'"synthetic-private-session-marker"' + b"}" * 1100,
+            (
+                b'[{"version":1,"cookie_header":'
+                b'"bb_session=synthetic-private-session-marker",'
+                b'"user_agent":"Browser/1"}]'
+            ),
+            b'"bb_session=synthetic-private-session-marker"',
+            b"true",
+            b"bb_session=synthetic-private-session-marker\x00",
         ):
             with self.subTest(content=content):
                 self.path.write_bytes(content)

@@ -1925,6 +1925,267 @@ class NativeReconciliationBoundaryTests(unittest.TestCase):
         )
         return item
 
+    def _numbered_alias_fixture(self) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+        """Create one mapped source before any combined alias exists."""
+        name = "Show.S01E01.mkv"
+        torrent = self.torrent(FIRST, "Show", [name])
+        self._migration_instance(torrent, 7)
+        self.assertEqual(self.catalog.ingest([torrent], now=100)["errors"], [])
+        source = self.download / name
+        raw = self._migration_episode(source, "Show", native_id=60, position=300)
+        raw.update(season=1, episode=1, lastplayed="2026-01-01 12:00:00")
+        return source, torrent, raw
+
+    def _import_alias_case(self, rows: dict[str, Any], *, accepted: int) -> None:
+        """Import only mocked native rows and account for refused aliases."""
+        controller, writes = self._controller(rows)
+        try:
+            result = controller.import_library(restore=False)
+        finally:
+            controller.close()
+        self.assertEqual(result["episodes"], accepted)
+        self.assertEqual(writes, [])
+
+    def _assert_ordinary_alias_owner(
+        self,
+        torrent: dict[str, Any],
+        source: Path,
+        providers: dict[str, str],
+        raw: dict[str, Any],
+    ) -> None:
+        """Require numbered selection, source ownership and the raw row's history."""
+        item = self.rows(torrent)[0]
+        key = item["content_key"]
+        self.assertFalse(item["ambiguous"])
+        self.assertEqual((item["season"], item["episode"]), (1, 1))
+        self.assertEqual(self.media._identity.show_ids(item), providers)
+        self.assertEqual(
+            item["progress"],
+            {
+                **raw["resume"],
+                "playcount": raw["playcount"],
+                "lastplayed": self.media._played_at(raw["lastplayed"]),
+            },
+        )
+        digest = torrent["hashString"]
+        self.assertEqual(
+            self.catalog.state["torrents"][digest]["file_keys"], {"0": key}
+        )
+        self.assertEqual(self.catalog.find_path(source), key)
+        selected = self.catalog.select("series", torrent_hash=digest, root=source)
+        self.assertEqual(selected["content_key"], key)
+        self.assertEqual(selected["source_path"], str(source))
+        self.assertEqual(selected["resume"]["position"], raw["resume"]["position"])
+
+    def test_only_approved_alias_enriches_established_show(self) -> None:
+        """A losing alias cannot add provider IDs before the winning alias imports."""
+        for index, reverse in enumerate((False, True)):
+            with self.subTest(reverse=reverse):
+                if index:
+                    self.setUp()
+                self._case_approved_alias_provider(reverse=reverse)
+
+    def _case_approved_alias_provider(self, *, reverse: bool) -> None:
+        """Keep the newest alias's identity and history in either row order."""
+        source, torrent, seed = self._numbered_alias_fixture()
+        seed["tvshowid"] = 60
+        shows = [{"tvshowid": 60, "title": "Show", "uniqueid": {"tvdb": "10"}}]
+        self._import_alias_case({"tvshows": shows, "episodes": [seed]}, accepted=1)
+        losing_alias, losing = self._projection_alias(source)
+        winning_alias = losing_alias.with_name("Show.S01E01-E04.mkv")
+        winning_alias.symlink_to(source)
+        losing["tvshowid"] = 61
+        winning = self._migration_episode(
+            winning_alias, "Show", native_id=64, position=456
+        )
+        winning.update(tvshowid=62, lastplayed="2026-01-03 12:00:00")
+        shows.extend(
+            [
+                {
+                    "tvshowid": 61,
+                    "title": "Show",
+                    "uniqueid": {"tvdb": "10", "imdb": "ttA"},
+                },
+                {
+                    "tvshowid": 62,
+                    "title": "Show",
+                    "uniqueid": {"tvdb": "10", "imdb": "ttB"},
+                },
+            ]
+        )
+        ordered = [winning, losing] if reverse else [losing, winning]
+        self._import_alias_case({"tvshows": shows, "episodes": ordered}, accepted=1)
+        key = self.rows(torrent)[0]["content_key"]
+        for reloaded in (False, True):
+            if reloaded:
+                self._reload()
+            item = self.rows(torrent)[0]
+            self.assertEqual(item["content_key"], key)
+            self.assertTrue(item["ambiguous"])
+            self.assertEqual((item["season"], item["episode"]), (None, None))
+            self.assertEqual(
+                self.media._identity.show_ids(item), {"tvdb": "10", "imdb": "ttB"}
+            )
+            self.assertEqual(
+                item["progress"],
+                {
+                    "position": 456.0,
+                    "total": 2400.0,
+                    "playcount": 0,
+                    "lastplayed": self.media._played_at(winning["lastplayed"]),
+                },
+            )
+            self.assertEqual(
+                self.catalog.state["torrents"][FIRST]["file_keys"], {"0": key}
+            )
+            self.assertEqual(self.catalog.find_path(source), key)
+            self.assertFalse(
+                any(
+                    self.media._identity.show_ids(row).get("imdb") == "ttA"
+                    for row in self.catalog.state["items"].values()
+                )
+            )
+            self._assert_projection_alias_unpublished(losing_alias)
+            self.assertTrue(
+                any(
+                    asset.get("library_path") == str(winning_alias)
+                    and asset.get("native_label_binding")
+                    for asset in item["assets"].values()
+                )
+            )
+
+    def test_retargeted_planned_alias_preserves_both_sources(self) -> None:
+        """A link retarget after planning cannot carry A's row into B's history."""
+        source, first, seed = self._numbered_alias_fixture()
+        second = self.torrent(SECOND, "Show", ["Show.S01E02.mkv"])
+        self._migration_instance(second, 8)
+        self.assertEqual(self.catalog.ingest([first, second], now=101)["errors"], [])
+        other = self.download / "Show.S01E02.mkv"
+        other_row = self._migration_episode(other, "Show", native_id=61, position=222)
+        other_row.update(season=1, episode=2, lastplayed="2026-01-01 12:00:00")
+        self._import_alias_case({"episodes": [seed, other_row]}, accepted=2)
+        alias, observed = self._projection_alias(source)
+        before = copy.deepcopy(self.catalog.state["items"])
+        mappings = {
+            digest: copy.deepcopy(self.catalog.state["torrents"][digest]["file_keys"])
+            for digest in (FIRST, SECOND)
+        }
+        planner = self.media._identity.prepare_native_label_plans
+
+        def retarget(
+            state: dict[str, Any],
+            rows: list[dict[str, Any]],
+            batch: dict[str, Any],
+            torrents: Any,
+            services: dict[str, Any],
+        ) -> None:
+            planner(state, rows, batch, torrents, services)
+            self.assertEqual(set(batch["plans"]), {str(source)})
+            plan = batch["plans"][str(source)]
+            self.assertEqual(plan["aliases"], {str(alias)})
+            self.assertEqual(plan["approved"], {str(alias)})
+            alias.unlink()
+            alias.symlink_to(other)
+
+        with patch.object(
+            self.media._identity, "prepare_native_label_plans", side_effect=retarget
+        ) as intercepted:
+            self._import_alias_case({"episodes": [observed]}, accepted=0)
+        intercepted.assert_called_once()
+        self.assertEqual(alias.resolve(), other.resolve())
+        self._reload()
+        self.assertEqual(set(self.catalog.state["items"]), set(before))
+        for key, previous in before.items():
+            # The normal batch prunes stale native row IDs before planning.
+            previous.pop("native_observations", None)
+            current = copy.deepcopy(self.catalog.state["items"][key])
+            current.pop("native_observations", None)
+            self.assertEqual(current, previous)
+        for digest, path in ((FIRST, source), (SECOND, other)):
+            key = mappings[digest]["0"]
+            self.assertEqual(
+                self.catalog.state["torrents"][digest]["file_keys"], mappings[digest]
+            )
+            self.assertEqual(self.catalog.find_path(path), key)
+            self.assertEqual(
+                self.catalog.select("series", torrent_hash=digest, root=path)[
+                    "content_key"
+                ],
+                key,
+            )
+        self._assert_projection_alias_unpublished(alias)
+
+    def test_conflicting_providerless_plan_preserves_numbered_raw_history(self) -> None:
+        """A newer alias for another show must not overwrite the valid raw row."""
+        for index, reverse in enumerate((False, True)):
+            with self.subTest(reverse=reverse):
+                if index:
+                    self.setUp()
+                self._case_conflicting_providerless_plan(reverse=reverse)
+
+    def _case_conflicting_providerless_plan(self, *, reverse: bool) -> None:
+        """Refuse show42 while retaining show43 selection and raw history."""
+        source, torrent, seed = self._numbered_alias_fixture()
+        self._import_alias_case({"episodes": [seed]}, accepted=1)
+        self.assertEqual(self.media._identity.show_ids(self.rows(torrent)[0]), {})
+        alias, conflicting = self._projection_alias(source)
+        conflicting.update(tvshowid=42, lastplayed="2026-01-05 12:00:00")
+        raw = self._projection_raw(source, {})
+        raw["tvshowid"] = 43
+        shows = [
+            {"tvshowid": number, "title": "Show", "uniqueid": {"tvdb": str(number)}}
+            for number in (42, 43)
+        ]
+        ordered = [raw, conflicting] if reverse else [conflicting, raw]
+        self._import_alias_case({"tvshows": shows, "episodes": ordered}, accepted=1)
+        for reloaded in (False, True):
+            if reloaded:
+                self._reload()
+            self._assert_ordinary_alias_owner(torrent, source, {"tvdb": "43"}, raw)
+            self._assert_projection_alias_unpublished(alias)
+            self.assertFalse(
+                any(
+                    self.media._identity.show_ids(item).get("tvdb") == "42"
+                    for item in self.catalog.state["items"].values()
+                )
+            )
+
+    def test_unplanned_multi_asset_alias_cannot_promote(self) -> None:
+        """Two physical copies cannot bypass source-local label arbitration."""
+        for index, reverse in enumerate((False, True)):
+            with self.subTest(reverse=reverse):
+                if index:
+                    self.setUp()
+                self._case_unplanned_multi_asset_alias(reverse=reverse)
+
+    def _case_unplanned_multi_asset_alias(self, *, reverse: bool) -> None:
+        """Keep both copies numbered and preserve the newest raw history."""
+        source, first, seed = self._numbered_alias_fixture()
+        second = self.torrent(SECOND, "Show", ["copy/Show.S01E01.mkv"])
+        self._migration_instance(second, 8)
+        other = self.download / "copy/Show.S01E01.mkv"
+        self.assertEqual(self.catalog.ingest([first, second], now=101)["errors"], [])
+        self._import_alias_case({"episodes": [seed]}, accepted=1)
+        key = self.rows(first)[0]["content_key"]
+        self.assertEqual(self.rows(second)[0]["content_key"], key)
+        assets = copy.deepcopy(self.catalog.state["items"][key]["assets"])
+        self.assertEqual(
+            {asset["source_path"] for asset in assets.values()},
+            {str(source), str(other)},
+        )
+        alias, stale = self._projection_alias(source)
+        raw = self._projection_raw(source, {})
+        ordered = [raw, stale] if reverse else [stale, raw]
+        self._import_alias_case({"episodes": ordered}, accepted=1)
+        for reloaded in (False, True):
+            if reloaded:
+                self._reload()
+            self.assertEqual(set(self.catalog.state["items"]), {key})
+            self.assertEqual(self.catalog.state["items"][key]["assets"], assets)
+            self._assert_ordinary_alias_owner(first, source, {}, raw)
+            self._assert_ordinary_alias_owner(second, other, {}, raw)
+            self._assert_projection_alias_unpublished(alias)
+
 
 if __name__ == "__main__":
     unittest.main()
