@@ -752,3 +752,256 @@ class NativeIdentityClaimTests(unittest.TestCase):
                 self.assertEqual(self._history_state(case), before)
                 case._assert_ordinary_alias_owner(torrent, source, {"tvdb": "10"}, seed)
                 case._assert_projection_alias_unpublished(alias)
+
+    def test_deleted_current_alias_cannot_transfer_conflicting_show(self) -> None:
+        """Keep the current source owner when its missing label reports another show."""
+        case = self._new_case()
+        source, torrent, _seed = self._seed(case)
+        alias, accepted = case._projection_alias(source)
+        accepted["tvshowid"] = 10
+        case._import_alias_case(
+            {"tvshows": self._shows(), "episodes": [accepted]}, accepted=1
+        )
+        key = self._assert_anchored_combined_owner(case, torrent, source, accepted)
+        alias.unlink()
+        self.assertTrue(source.is_file())
+        self.assertFalse(alias.exists())
+        self.assertFalse(alias.is_symlink())
+        self.assertEqual(case.catalog.native_path_owner(alias), (key, False))
+        conflicting = copy.deepcopy(accepted)
+        conflicting.update(episodeid=70, tvshowid=20, lastplayed="2026-01-03 12:00:00")
+        conflicting["resume"]["position"] = 456
+        shows = [
+            *self._shows(),
+            {"tvshowid": 20, "title": "Show", "uniqueid": {"tvdb": "20"}},
+        ]
+        before = self._history_state(case)
+        case._import_alias_case(
+            {"tvshows": shows, "episodes": [conflicting]}, accepted=0
+        )
+        self.assertEqual(self._history_state(case), before)
+        self.assertFalse(
+            any(
+                "series:70" in item.get("native_observations", {})
+                for item in case.catalog.state["items"].values()
+            )
+        )
+        case._reload()
+        self.assertEqual(self._history_state(case), before)
+        self.assertEqual(
+            self._assert_anchored_combined_owner(case, torrent, source, accepted), key
+        )
+        self.assertEqual(case.catalog.native_path_owner(alias), (key, False))
+        self.assertFalse(alias.exists())
+        self.assertFalse(alias.is_symlink())
+
+    def test_deleted_current_alias_keeps_duplicate_progress_quarantined(self) -> None:
+        """Arbitrate duplicate native rows even after a registered label disappears."""
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                case = self._new_case()
+                source, torrent, _seed = self._seed(case)
+                alias, accepted = case._projection_alias(source)
+                accepted["tvshowid"] = 10
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": [accepted]}, accepted=1
+                )
+                key = self._assert_anchored_combined_owner(
+                    case, torrent, source, accepted
+                )
+                alias.unlink()
+                self.assertTrue(source.is_file())
+                self.assertFalse(alias.exists())
+                self.assertFalse(alias.is_symlink())
+                self.assertEqual(case.catalog.native_path_owner(alias), (key, False))
+                first = copy.deepcopy(accepted)
+                first.update(episodeid=70, lastplayed="2026-01-03 12:00:00")
+                second = copy.deepcopy(first)
+                second["resume"]["position"] = 0
+                self.assertEqual(first["resume"]["position"], 123)
+                self.assertNotIn(
+                    "series:70", case.catalog.state["items"][key]["native_observations"]
+                )
+                before = self._history_state(case)
+                rows = [second, first] if reverse else [first, second]
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": rows}, accepted=0
+                )
+                self.assertEqual(self._history_state(case), before)
+                self.assertFalse(
+                    any(
+                        "series:70" in item.get("native_observations", {})
+                        for item in case.catalog.state["items"].values()
+                    )
+                )
+                case._reload()
+                self.assertEqual(self._history_state(case), before)
+                self.assertEqual(
+                    self._assert_anchored_combined_owner(
+                        case, torrent, source, accepted
+                    ),
+                    key,
+                )
+                self.assertEqual(case.catalog.native_path_owner(alias), (key, False))
+                self.assertFalse(alias.exists())
+                self.assertFalse(alias.is_symlink())
+
+    def test_continuing_receipt_checks_duplicates_before_freshness(self) -> None:
+        """Do not discard a contradictory row before checking its frozen identity."""
+        cases = ((300, 456, 70), (123, 0, 63))
+        for saved_position, other_position, saved_native_id in cases:
+            for reverse in (False, True):
+                with self.subTest(
+                    saved_position=saved_position,
+                    saved_native_id=saved_native_id,
+                    reverse=reverse,
+                ):
+                    case = self._new_case()
+                    source, torrent, _seed = self._seed(case)
+                    alias, accepted = case._projection_alias(source)
+                    accepted.update(episodeid=saved_native_id, tvshowid=10)
+                    accepted["resume"]["position"] = saved_position
+                    case._import_alias_case(
+                        {"tvshows": self._shows(), "episodes": [accepted]}, accepted=1
+                    )
+                    key = self._assert_anchored_combined_owner(
+                        case, torrent, source, accepted
+                    )
+                    first = copy.deepcopy(accepted)
+                    first["episodeid"] = 70
+                    second = copy.deepcopy(first)
+                    second["resume"]["position"] = other_position
+                    observations = case.catalog.state["items"][key][
+                        "native_observations"
+                    ]
+                    self.assertEqual("series:70" in observations, saved_native_id == 70)
+                    saved_observation = copy.deepcopy(observations.get("series:70"))
+                    before = self._history_state(case)
+                    rows = [second, first] if reverse else [first, second]
+                    case._import_alias_case(
+                        {"tvshows": self._shows(), "episodes": rows}, accepted=0
+                    )
+                    self.assertEqual(self._history_state(case), before)
+                    self.assertEqual(
+                        case.catalog.state["items"][key]
+                        .get("native_observations", {})
+                        .get("series:70"),
+                        saved_observation,
+                    )
+                    case._reload()
+                    self.assertEqual(self._history_state(case), before)
+                    self.assertEqual(
+                        self._assert_anchored_combined_owner(
+                            case, torrent, source, accepted
+                        ),
+                        key,
+                    )
+                    self.assertEqual(
+                        case.catalog.native_path_owner(alias), (key, False)
+                    )
+                    self.assertTrue(alias.is_symlink())
+                    self.assertEqual(alias.resolve(), source.resolve())
+
+    def _pre_receipt_owned_alias(self, case: Any) -> dict[str, Any]:
+        """Seed only the ordinary-ingest prefix of the existing correction fixture."""
+        name = "Capture.S01E01-E02.mkv"
+        torrent = case.torrent(FIRST, "Capture", [name])
+        case._migration_instance(torrent, 7)
+        source = case.download / name
+        key = case._save_id_free_review_history(source)
+        migration = _support.migration_fixture.NativeMigrationCompatibilityTests
+        migration._write_review_show_nfo(source, "Show A", {"tvdb": "101"})
+        source.with_suffix(".nfo").write_text(
+            f"<episodedetails><title>{source.stem}</title>"
+            "<season>1</season><episode>1</episode>"
+            '<uniqueid type="tvdb">10</uniqueid></episodedetails>'
+        )
+
+        def legacy_metadata(
+            path: Path, _relative: str, observed_torrent: dict, _source: dict
+        ) -> dict[str, Any]:
+            return {
+                "ambiguous": False,
+                **case.catalog._episode_metadata(
+                    path,
+                    observed_torrent,
+                    "Show A",
+                    case.media._read_nfo(path.with_suffix(".nfo")),
+                    number=(1, 1),
+                ),
+            }
+
+        predecessor = types.MethodType(migration._predecessor_path_metadata, case)
+        with (
+            patch.object(case.catalog, "_metadata", side_effect=legacy_metadata),
+            patch.object(
+                case.catalog, "resolve_path_metadata", side_effect=predecessor
+            ),
+        ):
+            self.assertEqual(case.catalog.ingest([torrent], now=102)["errors"], [])
+        item = case.rows(torrent)[0]
+        self.assertEqual(item["content_key"], key)
+        self.assertFalse(item["ambiguous"])
+        self.assertEqual((item["season"], item["episode"]), (1, 1))
+        asset = item["assets"][FIRST + ":0"]
+        alias = Path(asset["library_path"])
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(alias.resolve(), source)
+        self.assertTrue(asset["owned_link"])
+        self.assertFalse(asset.get("native_label_binding"))
+        self.assertFalse(
+            any(entry.get("native_label_binding") for entry in item["assets"].values())
+        )
+        return {
+            "torrent": torrent,
+            "source": source,
+            "key": key,
+            "alias": alias,
+            "owned_link": copy.deepcopy(asset["owned_link"]),
+            "torrent_instance": copy.deepcopy(asset["torrent_instance"]),
+        }
+
+    def test_deleted_owned_alias_imports_compatible_history_before_first_receipt(
+        self,
+    ) -> None:
+        """Keep ordinary owned-link history when no native label was acknowledged yet."""
+        case = self._new_case()
+        fixture = self._pre_receipt_owned_alias(case)
+        source, alias, key = fixture["source"], fixture["alias"], fixture["key"]
+        self.assertEqual(case.catalog.find_path(source), key)
+        alias.unlink()
+        self.assertTrue(source.is_file())
+        self.assertFalse(alias.exists())
+        self.assertFalse(alias.is_symlink())
+        observed = case._migration_episode(
+            alias, "Show A", native_id=70, position=900, count=3
+        )
+        observed["lastplayed"] = "2026-01-03 12:00:00"
+        migration = _support.migration_fixture.NativeMigrationCompatibilityTests
+        rows = migration._migration_show_rows(observed, "101", "Show A")
+        case._import_alias_case(rows, accepted=1)
+        item = case.rows(fixture["torrent"])[0]
+        self.assertEqual(item["content_key"], key)
+        self.assertEqual(case.media._identity.show_ids(item), {"tvdb": "101"})
+        self.assertEqual(
+            item["progress"],
+            {
+                **observed["resume"],
+                "playcount": observed["playcount"],
+                "lastplayed": case.media._played_at(observed["lastplayed"]),
+            },
+        )
+        asset = item["assets"][FIRST + ":0"]
+        self.assertEqual(asset["source_path"], str(source))
+        self.assertEqual(asset["torrent_instance"], fixture["torrent_instance"])
+        self.assertEqual(asset["library_path"], str(alias))
+        self.assertEqual(asset["owned_link"], fixture["owned_link"])
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], {"0": key})
+        self.assertEqual(case.catalog.find_path(source), key)
+        state = copy.deepcopy(case.catalog.state["items"])
+        case._reload()
+        self.assertEqual(case.catalog.state["items"], state)
+        self.assertEqual(case.catalog.find_path(source), key)
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], {"0": key})
+        self.assertFalse(alias.exists())
+        self.assertFalse(alias.is_symlink())
