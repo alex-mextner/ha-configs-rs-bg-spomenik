@@ -69,6 +69,11 @@ _fireplace_spec = importlib.util.spec_from_file_location(
 _fireplace_module = importlib.util.module_from_spec(_fireplace_spec)
 _fireplace_spec.loader.exec_module(_fireplace_module)
 FireplaceError = _fireplace_module.FireplaceError
+_manifest_spec = importlib.util.spec_from_file_location(
+    'ha_kodi_youtube_manifest', Path(__file__).with_name('ha_kodi_youtube_manifest.py'))
+_manifest_module = importlib.util.module_from_spec(_manifest_spec)
+_manifest_spec.loader.exec_module(_manifest_module)
+ManifestError = _manifest_module.ManifestError
 _FIREPLACE = None
 _FIREPLACE_LOCK = threading.Lock()
 
@@ -295,7 +300,6 @@ def kodi_jsonrpc(method: str, params: dict[str, Any] | None = None, timeout: flo
     return {"ok": True, "status": response.status, "body": decoded}
 
 
-
 # Kodi's JSON-RPC Input.SendText is a whole-field replacement, and the v21.2
 # Input.ButtonEvent KB path does not populate printable Unicode. Use its native
 # local EventServer Unicode path instead; keep every edit behind existing HTTP
@@ -339,7 +343,6 @@ def _kodi_keyboard_text(deadline: float) -> str:
     if not isinstance(text, str):
         raise RuntimeError("Kodi keyboard field cannot be read")
     return text
-
 
 
 def _kodi_wake_keyboard(deadline: float) -> None:
@@ -789,21 +792,7 @@ def season_number(path: Path) -> int | None:
 
 
 def video_candidates(root: Path) -> list[Path]:
-    files = [root] if root.is_file() else list(root.rglob("*"))
-    candidates: list[Path] = []
-    for path in files:
-        if not path.is_file():
-            continue
-        name = path.name.lower()
-        if name.endswith(".part") or path.suffix.lower() not in VIDEO_SUFFIXES:
-            continue
-        try:
-            if path.stat().st_size < MIN_VIDEO_SIZE:
-                continue
-        except OSError:
-            continue
-        candidates.append(path)
-    return candidates
+    return _media_module.parsing.video_candidates(root, VIDEO_SUFFIXES, MIN_VIDEO_SIZE)
 
 
 def choose_video_file_from_candidates(candidates: list[Path], media_type: str) -> Path:
@@ -822,14 +811,8 @@ def choose_video_file(root: Path, media_type: str) -> Path:
 
 
 normalized_path = _media_module._torrent_module.normalized_path
-
-
 path_contains = _media_module._torrent_module.path_contains
-
-
 torrent_root_path = _media_module._torrent_module.torrent_root_path
-
-
 torrent_matches_payload = _media_module._torrent_module.torrent_matches_payload
 
 
@@ -1301,17 +1284,11 @@ def kodi_media_play(
 
 
 def _legacy_play_candidates(payload: dict[str, Any], root: Path):
-    try:
-        completed, matched, _ = completed_video_files_for_payload(
-            payload, root, timeout=2
-        )
-    except (OSError, ValueError, RuntimeError):
-        completed, matched = [], None
-    candidates = completed if matched is not None else video_candidates(root)
-    if not candidates:
-        raise MediaError("no_completed_media")
-    kind = detect_media_type(root, candidates, payload, matched)
-    return choose_video_file_from_candidates(candidates, kind), kind
+    services = _media_module.torrents.LegacyPathServices(
+        completed_video_files_for_payload, video_candidates, detect_media_type,
+        choose_video_file_from_candidates,
+    )
+    return _media_module.torrents.legacy_play_candidates(payload, root, services)
 
 
 def _playing_file_matches(path: Path, deadline: float) -> bool:
@@ -1355,37 +1332,13 @@ def _manual_path_selection(
     *,
     deadline: float,
 ) -> tuple[dict[str, Any], bool]:
-    """Select or register a manual scope without unbounded catalogue waits."""
-    catalog = controller.catalog
-    read = _media_module.catalog_read
-    kind = str(payload.get("media_type") or "auto")
-    try:
-        return read(
-            catalog, "select", kind, root=root, torrent_hash=digest, deadline=deadline
-        ), False
-    except MediaError as error:
-        if _media_module.manual_replay_allowed(error, payload, root):
-            return read(
-                catalog,
-                "select_series_replay",
-                root,
-                digest,
-                choose_video_file_from_candidates,
-                deadline=deadline,
-            ), False
-        if str(error) != "no_completed_media" or digest:
-            raise
-        if root.is_file() and read(catalog, "known_under", root, deadline=deadline):
-            return read(catalog, "select_manual_file", root, deadline=deadline), True
-    candidates = read(
-        catalog, "new_local_paths", video_candidates(root), deadline, deadline=deadline
+    return _media_module.torrents.manual_path_selection(
+        controller, payload, root, digest,
+        services=_media_module.torrents.ManualPathServices(
+            _media_module.catalog_read, _media_module.manual_replay_allowed, deadline,
+            choose_video_file_from_candidates, video_candidates, detect_media_type,
+        ),
     )
-    kind = detect_media_type(root, candidates, payload)
-    candidates.sort(key=lambda file: (file.stat().st_size, str(file)), reverse=True)
-    controller.add_local(candidates, kind, deadline=deadline)
-    if root.is_file():
-        return read(catalog, "select_manual_file", root, deadline=deadline), True
-    return read(catalog, "select", kind, root=root, deadline=deadline), False
 
 
 def kodi_play_path(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1620,7 +1573,6 @@ def _browser_login_session(payload: dict[str, Any]) -> dict[str, Any]:
         "title": state.get("title", ""),
         "message": "Authenticated RuTracker.org session confirmed",
     }
-
 
 
 def rutracker_browser_login(payload: dict[str, Any]) -> dict[str, Any]:
@@ -2124,10 +2076,16 @@ def network_summary(query: dict[str, Any]) -> dict[str, Any]:
 def _fireplace_rpc(method: str, params: dict[str, Any], deadline: float) -> Any:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise FireplaceError("deadline")
-    response = kodi_jsonrpc(method, params, timeout=min(1.0, remaining))
+        raise _fireplace_module.RpcNotDispatchedError("deadline")
+    call_timeout = 8.0 if method in {"Player.Open", "Player.Stop"} else 1.0
+    response = kodi_jsonrpc(method, params, timeout=min(call_timeout, remaining))
     body = response.get("body")
-    if not response.get("ok") or not isinstance(body, dict) or "error" in body or "result" not in body:
+    if (
+        not response.get("ok")
+        or not isinstance(body, dict)
+        or "error" in body
+        or "result" not in body
+    ):
         raise FireplaceError("rpc_unavailable")
     return body["result"]
 
@@ -2137,24 +2095,43 @@ def _fireplace_controller():
     with _FIREPLACE_LOCK:
         if _FIREPLACE is None:
             _FIREPLACE = _fireplace_module.FireplaceController(
-                _fireplace_rpc, CONFIG_DIR / "fireplace-owner.json")
+                _fireplace_rpc, CONFIG_DIR / "fireplace-owner.json"
+            )
+            _FIREPLACE.start_monitor()
         return _FIREPLACE
 
 
 def kodi_fireplace(payload: dict[str, Any]) -> dict[str, Any]:
-    # No URL, filename, player ID or arbitrary RPC is accepted from clients.
-    if (set(payload) != {"action"} or not isinstance(payload.get("action"), str)
-            or payload["action"] not in {"start", "stop"}):
+    if (
+        set(payload) not in ({"action"}, {"action", "request_id"})
+        or not isinstance(payload.get("action"), str)
+        or payload["action"] not in {"start", "stop"}
+        or "request_id" in payload
+        and (
+            payload["action"] != "start"
+            or not isinstance(payload["request_id"], str)
+            or re.fullmatch(r"[A-Za-z0-9_.:+-]{1,96}", payload["request_id"]) is None
+        )
+    ):
         raise InvalidInput("invalid_fireplace_action")
     controller = _fireplace_controller()
-    return controller.start() if payload["action"] == "start" else controller.stop()
+    return (
+        controller.start(payload.get("request_id"))
+        if payload["action"] == "start"
+        else controller.stop()
+    )
 
 
 def kodi_fireplace_status() -> dict[str, Any]:
     return _fireplace_controller().status()
 
 
+def kodi_youtube_manifest(query: dict[str, list[str]]) -> bytes:
+    return _manifest_module.read_manifest(CONFIG_DIR / "youtube", query)
+
+
 ROUTES = {
+    ("GET", "/kodi/youtube/manifest"): kodi_youtube_manifest,
     ("GET", "/transmission/instance"): lambda: {
         "daemon_epoch": _transmission_daemon_epoch()
     },
@@ -2215,6 +2192,7 @@ BODY_ROUTES = {
     ("POST", "/network/stats"),
 }
 QUERY_ROUTES = {
+    ("GET", "/kodi/youtube/manifest"),
     ("GET", "/network/inventory"),
     ("GET", "/network/summary"),
     ("GET", "/network/history"),
@@ -2297,6 +2275,28 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("JSON body must be an object")
         return parsed
 
+    def call_route(self, route_key: tuple[str, str], route: Any, url: Any) -> Any:
+        """Call the route with its existing body, query, or no arguments."""
+        if route_key in BODY_ROUTES:
+            result = route(self.read_json_body())
+        elif route_key in QUERY_ROUTES:
+            result = route(urllib.parse.parse_qs(url.query))
+        else:
+            result = route()
+        return result
+
+    def send_result(self, route_key: tuple[str, str], status: int, result: Any) -> None:
+        """Send the route result using its existing response format."""
+        if route_key == ("GET", "/kodi/youtube/manifest"):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/dash+xml")
+            self.send_header("Content-Length", str(len(result)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(result)
+        else:
+            self.send_json(status, {"ok": True, **result})
+
     def handle_route(self) -> None:
         started = time.monotonic()
         url = urllib.parse.urlsplit(self.path)
@@ -2313,20 +2313,19 @@ class Handler(BaseHTTPRequestHandler):
                 status = 403
                 self.send_json(status, {"ok": False, "error": "forbidden"})
                 return
-            if route_key in BODY_ROUTES:
-                result = route(self.read_json_body())
-            elif route_key in QUERY_ROUTES:
-                result = route(urllib.parse.parse_qs(url.query))
-            else:
-                result = route()
+            result = self.call_route(route_key, route, url)
             status = 200
-            self.send_json(status, {"ok": True, **result})
-        except MediaError as exc:
-            status, error_class = 409, type(exc).__name__
+            self.send_result(route_key, status, result)
+        except (MediaError, ManifestError) as exc:
+            status, error_class = (
+                409 if isinstance(exc, MediaError) else 404,
+                type(exc).__name__,
+            )
             self.send_json(status, {"ok": False, "error": str(exc)})
         except FireplaceError as exc:
-            status, error_class = 409, type(exc).__name__
-            self.send_json(status, {"ok": False, "error": str(exc)})
+            status, error_class = 503, type(exc).__name__
+            proof = _FIREPLACE.status() if _FIREPLACE is not None else {"state": "error"}
+            self.send_json(status, {**proof, "ok": False, "error": str(exc)})
         except KeyboardFailure as exc:
             status = 422 if exc.code == "invalid_input" else 409
             error_class = type(exc).__name__

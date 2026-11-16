@@ -564,3 +564,22 @@ def clean_media_title(value: str, fallback: str, cut_pattern: re.Pattern[str]) -
 def trailing_slash(path: Path) -> str:
     """Keep one trailing slash for legacy library directory paths."""
     return str(path) if str(path).endswith("/") else f"{path}/"
+
+
+def video_candidates(root: Path, suffixes: set[str], minimum_size: int) -> list[Path]:
+    """Discover local video paths using the existing bridge thresholds."""
+    files = [root] if root.is_file() else list(root.rglob("*"))
+    candidates: list[Path] = []
+    for path in files:
+        if not path.is_file():
+            continue
+        name = path.name.lower()
+        if name.endswith(".part") or path.suffix.lower() not in suffixes:
+            continue
+        try:
+            if path.stat().st_size < minimum_size:
+                continue
+        except OSError:
+            continue
+        candidates.append(path)
+    return candidates

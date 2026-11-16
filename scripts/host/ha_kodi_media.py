@@ -66,6 +66,7 @@ if _parsing_spec is None or _parsing_spec.loader is None:
     raise ImportError(message)
 _parsing = importlib.util.module_from_spec(_parsing_spec)
 _parsing_spec.loader.exec_module(_parsing)
+parsing = _parsing
 parse_nfo = _parsing.parse_nfo
 _read_nfo = _parsing.read_nfo
 _metainfo_matches = _parsing.metainfo_matches
@@ -102,6 +103,7 @@ if _torrent_spec is None or _torrent_spec.loader is None:
     raise ImportError(message)
 _torrent_module = importlib.util.module_from_spec(_torrent_spec)
 _torrent_spec.loader.exec_module(_torrent_module)
+torrents = _torrent_module
 MediaError = _torrent_module.MediaError
 
 kodi_rpc_result = _torrent_module.kodi_rpc_result
@@ -554,31 +556,22 @@ class MediaCatalog(_torrent_module.MediaAssetLinks):
         *,
         snapshot: tuple[JsonObject, int] | None = None,
         retired: bool = False,
+        pending: JsonObject | None = None,
     ) -> tuple[JsonObject, str]:
         """Resolve both ingress paths before retiring or moving any current asset."""
-        items = self.state["items"]
-        filename_fallback = metadata.pop("_filename_type_fallback", False)
-        source = str(path) if retired else _identity.native_path_source(items, path)
-        if retired or (metadata["media_type"] != "series" and not filename_fallback):
-            return self.resolve_identity(metadata), source
-        labels = {
-            value
-            for value in _identity.native_path_labels(items, path, source)
-            if _parsing.multiple_filename_episodes(Path(value).name, EPISODE)
-        }
-        if not labels:
-            return self.resolve_identity(metadata), source
-        context = _identity.combined_path_context(items, source)
-        _torrent_module.prepare_path_identity(self.state, context, snapshot=snapshot)
-        if not labels & _identity.native_path_labels(items, path, source, context):
-            return self.resolve_identity(metadata), source
-        recovered = _identity.recorded_series_metadata(metadata, items, context)
-        if recovered is None:
-            return self.resolve_identity(metadata), source
-        metadata = _identity.resolve_combined_path_metadata(recovered, items, context)
-        _torrent_module.transfer_path_identity(self.state, metadata, context)
-        metadata = _identity.reconcile_combined_path(metadata, self.state, context)
-        return metadata, source
+        return _identity.resolve_native_path_metadata(
+            metadata,
+            path,
+            {
+                "state": self.state,
+                "snapshot": snapshot,
+                "retired": retired,
+                "pending": pending,
+                "resolve_identity": self.resolve_identity,
+            },
+            _torrent_module,
+            lambda name: _parsing.multiple_filename_episodes(name, EPISODE),
+        )
 
     def _library_path(
         self, item: JsonObject, source: Path, digest: str, index: int
@@ -1820,7 +1813,10 @@ class MediaController(_torrent_module.TorrentOperations):
                 )
         try:
             metadata, native_file = self.catalog.resolve_path_metadata(
-                metadata, file, retired=retired_alias
+                metadata,
+                file,
+                retired=retired_alias,
+                pending=getattr(self, "_native_label_candidates", None),
             )
         except (MediaError, ValueError) as error:
             if _identity.native_path_refusal(error):
