@@ -1797,13 +1797,15 @@ class MediaController(_torrent_module.TorrentOperations):
         if _identity.native_alias_unverified(self.catalog.state["items"], file):
             return None
         kind = metadata["media_type"]
+        native = self._native_progress(row)
         pending = getattr(self, "_native_label_candidates", None)
+        pending = _parsing.native_row_context(pending, row, metadata, native)
         try:
             owner = _identity.native_planned_owner(
                 self.catalog.state, file, self.catalog.native_path_owner(file), pending
             )
             existing_key, retired_alias = _identity.native_metadata_owner(
-                self.catalog.state, file, metadata, owner
+                self.catalog.state, file, metadata, owner, row
             )
             if existing_key:
                 metadata["content_key"] = existing_key
@@ -1826,7 +1828,6 @@ class MediaController(_torrent_module.TorrentOperations):
             pending,
         )
         key = item["content_key"]
-        native = self._native_progress(row)
         observed = _identity.native_label_observation(item, file)
         restored, accepted = self._import_progress(
             row, kind, item, native, restore=restore

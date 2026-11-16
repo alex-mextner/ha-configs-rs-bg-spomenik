@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +18,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 JsonObject = dict[str, Any]
+PROVIDERS = ("tmdb", "tvdb", "imdb")
 
 MAX_JSON_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_METAINFO_DEPTH = 40
@@ -714,3 +717,302 @@ def native_progress_reset(
         native["position"] == 0 < previous.get("position", 0)
         and native["playcount"] <= previous.get("playcount", 0)
     )
+
+
+def native_edit_wins_batch(
+    batch: dict[str, tuple[bool, float]] | None,
+    content_key: str,
+    lastplayed: float,
+    *,
+    reset: bool = False,
+) -> bool:
+    """Rank explicit resets first and preserve chronology within each kind."""
+    if batch is None:
+        return True
+    previous_reset, previous_time = batch.get(content_key, (False, 0))
+    if previous_reset and not reset:
+        return False
+    if reset != previous_reset:
+        previous_time = 0
+    if 0 < lastplayed < previous_time:
+        return False
+    # Equal or unknown times remain eligible without erasing known chronology.
+    batch[content_key] = (reset, max(previous_time, lastplayed))
+    return True
+
+
+def native_final_progress(
+    saved: JsonObject,
+    native: JsonObject,
+    observations: list[JsonObject],
+    *,
+    has_position: bool,
+    current_lastplayed: float,
+) -> JsonObject | None:
+    """Require exact-file evidence before accepting an unconfirmed final zero."""
+    position, count = native["position"], native["playcount"]
+    increased = count > saved.get("playcount", 0)
+    valid_resume = has_position and native["total"] > 0
+    if not (valid_resume or position > 0 or increased):
+        return None
+    changed = any(
+        any(
+            native[field] != observed.get("progress", {}).get(field, native[field])
+            for field in ("position", "playcount")
+        )
+        for observed in observations
+    )
+    newer = native["lastplayed"] > current_lastplayed and all(
+        native["lastplayed"] > observed.get("progress", {}).get("lastplayed", 0)
+        for observed in observations
+    )
+    if position == 0 and not (
+        increased
+        or changed
+        or newer
+        or saved.get("clock_confirmed")
+        or saved.get("position", 0) > 0
+    ):
+        return None
+    return {
+        "position": position,
+        "total": native["total"] or saved["total"],
+        "playcount": count,
+    }
+
+
+def normal(value: str) -> str:
+    """Normalize a fallback display name without treating it as provider proof."""
+    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold()))
+
+
+def movie_key(title: str, year: Any) -> str:
+    """Keep same-title remakes separate when a reliable year is available."""
+    clean = re.sub(rf"(?<![0-9]){year}(?![0-9])", "", title) if year else title
+    return "title:" + normal(clean) + (f":year:{year}" if year else ":year:unknown")
+
+
+def provider_ids(value: Any) -> dict[str, str]:
+    """Retain every recognized identifier instead of only the preferred one."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        name: str(value[name]).strip()
+        for name in PROVIDERS
+        if isinstance(value.get(name), (str, int))
+        and not isinstance(value[name], bool)
+        and str(value[name]).strip()
+    }
+
+
+def preferred_id(ids: JsonObject) -> str:
+    """Choose a display/key preference while preserving the full identifier map."""
+    return next((f"{name}:{ids[name]}" for name in PROVIDERS if ids.get(name)), "")
+
+
+def _legacy_id(value: Any) -> dict[str, str]:
+    if not isinstance(value, str):
+        return {}
+    match = re.fullmatch(r"(tmdb|tvdb|imdb):([^:]+)", value)
+    return {match[1]: match[2]} if match else {}
+
+
+def content_ids(item: JsonObject) -> dict[str, str]:
+    """Read full evidence and migrate the older single-provider representation."""
+    stored = provider_ids(item.get("provider_ids"))
+    legacy = _legacy_id(item.get("provider_key")) or _legacy_id(
+        item.get("content_key", "").partition(":")[2]
+    )
+    return {**legacy, **stored}
+
+
+def content_provider(item: JsonObject) -> str:
+    """Return a preferred provider independently of a retained canonical key."""
+    return preferred_id(content_ids(item))
+
+
+def show_ids(item: JsonObject) -> dict[str, str]:
+    """Read show evidence independently of its stable catalogue grouping key."""
+    return {
+        **_legacy_id(item.get("show_key")),
+        **provider_ids(item.get("show_provider_ids")),
+    }
+
+
+def _compatible_ids(left: dict[str, str], right: dict[str, str]) -> bool:
+    if not left or not right:
+        return True
+    shared = left.keys() & right.keys()
+    return bool(shared) and all(left[name] == right[name] for name in shared)
+
+
+def _positive_number(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return max(0, value) if math.isfinite(value) else 0
+
+
+def file_history_metadata(file: str, known: JsonObject | None) -> JsonObject:
+    """Preserve the existing exact field projection for native file history."""
+    if known and known.get("identity_basis") != "native_file":
+        fields = {
+            "media_type",
+            "title",
+            "content_key",
+            "identity_basis",
+            "year",
+            "show_key",
+            "show_title",
+            "season",
+            "episode",
+            "aired",
+            "provider_key",
+            "provider_ids",
+            "show_provider_ids",
+            "ambiguous",
+            "automatic_select",
+        }
+        return {field: value for field, value in known.items() if field in fields}
+    return {
+        "media_type": "movies",
+        "title": Path(file).stem,
+        "content_key": "file:" + hashlib.sha256(file.encode("utf-8")).hexdigest()[:24],
+        "identity_basis": "native_file",
+    }
+
+
+def native_label_observation(item: JsonObject, file: str) -> JsonObject:
+    """Read retained file history independently of transient native row IDs."""
+    histories = [
+        item.get("progress") or {},
+        *(
+            row.get("progress") or {}
+            for row in item.get("native_observations", {}).values()
+            if row.get("file") == file
+        ),
+    ]
+    return {
+        "had_history": any(histories),
+        "lastplayed": max(
+            _positive_number(history.get("lastplayed")) for history in histories
+        ),
+    }
+
+
+def native_label_batch(items: JsonObject) -> JsonObject:
+    """Freeze canonical and exact-file history before native rows change progress."""
+    return {
+        "history": [
+            (key, row.get("file"), _positive_number(row["progress"].get("lastplayed")))
+            for key, item in items.items()
+            for row in (
+                {"progress": item.get("progress")},
+                *item.get("native_observations", {}).values(),
+            )
+            if row.get("progress")
+        ],
+        "pending": [],
+        "plans": {},
+    }
+
+
+def _native_plan_history(item: JsonObject) -> JsonObject:
+    """Copy file history without sharing any mutable observation with a probe."""
+    return {
+        field: copy.deepcopy(item[field])
+        for field in ("progress", "native_observations", "native_edit_at")
+        if field in item
+    }
+
+
+def native_row_claim(row: JsonObject, metadata: JsonObject, native: JsonObject) -> str:
+    """Bind one batch admission to its native identity, source and progress."""
+    observed = {
+        "file": row.get("file"),
+        "native_key": native_key(row, metadata["media_type"]),
+        "history_reset": row.get("_native_history_reset") is True,
+        "metadata": metadata,
+        "progress": native,
+    }
+    encoded = json.dumps(
+        observed, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def native_row_context(
+    batch: JsonObject | None, row: JsonObject, metadata: JsonObject, native: JsonObject
+) -> JsonObject | None:
+    """Carry immutable row evidence without changing the shared batch plan."""
+    if batch is None:
+        return None
+    return {**batch, "observation": native_row_claim(row, metadata, native)}
+
+
+def native_label_approval(
+    observations: list[JsonObject], progress: JsonObject, *, reset_rank: bool
+) -> tuple[list[JsonObject], bool]:
+    """Refuse contradictory equal-rank labels before choosing exact winners."""
+    eligible = [
+        row
+        for row in observations
+        if row["native"]["lastplayed"] == progress.get("lastplayed", 0)
+        and row["reset_rank"] == reset_rank
+    ]
+    evidence = {}
+    for row in eligible:
+        incoming = row["show_ids"]
+        if any(
+            evidence[name] != incoming[name]
+            for name in evidence.keys() & incoming.keys()
+        ):
+            return [], True
+        evidence.update(incoming)
+    return [
+        row
+        for row in eligible
+        if all(
+            row["native"][field] == progress.get(field, 0)
+            for field in ("position", "total", "playcount", "lastplayed")
+        )
+    ], False
+
+
+def native_plan_target(plan: JsonObject, file: str | Path) -> bool:
+    """Compare both paths against the target frozen before any row is imported."""
+    target = Path(plan["canonical_source"])
+    try:
+        return (
+            Path(plan["source"]).resolve() == target and Path(file).resolve() == target
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def native_source_plan(batch: JsonObject | None, source: str) -> JsonObject | None:
+    """Find a frozen plan without resolving a potentially changed source again."""
+    plans = (batch or {}).get("plans", {})
+    if source in plans:
+        return plans[source]
+    matched = [plan for plan in plans.values() if plan["canonical_source"] == source]
+    return matched[0] if len(matched) == 1 else None
+
+
+legacy_id = _legacy_id
+
+
+compatible_ids = _compatible_ids
+
+
+positive_number = _positive_number
+
+
+native_plan_history = _native_plan_history
+
+
+def native_row_reset(row: JsonObject, item: JsonObject, native: JsonObject) -> bool:
+    """Read this row's reset intent before the unchanged progress transition."""
+    key = native_key(row, item["media_type"])
+    observed = item.get("native_observations", {}).get(key, {})
+    edited = native_observation_changed(row, observed, native)
+    return native_progress_reset(row, observed, native, edited=edited)

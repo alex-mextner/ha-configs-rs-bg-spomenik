@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import json
-import math
-import re
-import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -19,131 +17,48 @@ JsonObject = dict[str, Any]
 PROVIDERS = ("tmdb", "tvdb", "imdb")
 
 
-def native_edit_wins_batch(
-    batch: dict[str, tuple[bool, float]] | None,
-    content_key: str,
-    lastplayed: float,
-    *,
-    reset: bool = False,
-) -> bool:
-    """Rank explicit resets first and preserve chronology within each kind."""
-    if batch is None:
-        return True
-    previous_reset, previous_time = batch.get(content_key, (False, 0))
-    if previous_reset and not reset:
-        return False
-    if reset != previous_reset:
-        previous_time = 0
-    if 0 < lastplayed < previous_time:
-        return False
-    # Equal or unknown times remain eligible without erasing known chronology.
-    batch[content_key] = (reset, max(previous_time, lastplayed))
-    return True
+_parsing_spec = importlib.util.spec_from_file_location(
+    "ha_kodi_media_parsing",
+    Path(__file__).resolve().with_name("ha_kodi_media_parsing.py"),
+)
+if _parsing_spec is None or _parsing_spec.loader is None:
+    message = "media_parser_unavailable"
+    raise ImportError(message)
+_parsing = importlib.util.module_from_spec(_parsing_spec)
+_parsing_spec.loader.exec_module(_parsing)
 
 
-def native_final_progress(
-    saved: JsonObject,
-    native: JsonObject,
-    observations: list[JsonObject],
-    *,
-    has_position: bool,
-    current_lastplayed: float,
-) -> JsonObject | None:
-    """Require exact-file evidence before accepting an unconfirmed final zero."""
-    position, count = native["position"], native["playcount"]
-    increased = count > saved.get("playcount", 0)
-    valid_resume = has_position and native["total"] > 0
-    if not (valid_resume or position > 0 or increased):
-        return None
-    changed = any(
-        any(
-            native[field] != observed.get("progress", {}).get(field, native[field])
-            for field in ("position", "playcount")
-        )
-        for observed in observations
-    )
-    newer = native["lastplayed"] > current_lastplayed and all(
-        native["lastplayed"] > observed.get("progress", {}).get("lastplayed", 0)
-        for observed in observations
-    )
-    if position == 0 and not (
-        increased
-        or changed
-        or newer
-        or saved.get("clock_confirmed")
-        or saved.get("position", 0) > 0
-    ):
-        return None
-    return {
-        "position": position,
-        "total": native["total"] or saved["total"],
-        "playcount": count,
-    }
+native_edit_wins_batch = _parsing.native_edit_wins_batch
 
 
-def normal(value: str) -> str:
-    """Normalize a fallback display name without treating it as provider proof."""
-    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold()))
+native_final_progress = _parsing.native_final_progress
 
 
-def movie_key(title: str, year: Any) -> str:
-    """Keep same-title remakes separate when a reliable year is available."""
-    clean = re.sub(rf"(?<![0-9]){year}(?![0-9])", "", title) if year else title
-    return "title:" + normal(clean) + (f":year:{year}" if year else ":year:unknown")
+normal = _parsing.normal
 
 
-def provider_ids(value: Any) -> dict[str, str]:
-    """Retain every recognized identifier instead of only the preferred one."""
-    if not isinstance(value, dict):
-        return {}
-    return {
-        name: str(value[name]).strip()
-        for name in PROVIDERS
-        if isinstance(value.get(name), (str, int))
-        and not isinstance(value[name], bool)
-        and str(value[name]).strip()
-    }
+movie_key = _parsing.movie_key
 
 
-def preferred_id(ids: JsonObject) -> str:
-    """Choose a display/key preference while preserving the full identifier map."""
-    return next((f"{name}:{ids[name]}" for name in PROVIDERS if ids.get(name)), "")
+provider_ids = _parsing.provider_ids
 
 
-def _legacy_id(value: Any) -> dict[str, str]:
-    if not isinstance(value, str):
-        return {}
-    match = re.fullmatch(r"(tmdb|tvdb|imdb):([^:]+)", value)
-    return {match[1]: match[2]} if match else {}
+preferred_id = _parsing.preferred_id
 
 
-def content_ids(item: JsonObject) -> dict[str, str]:
-    """Read full evidence and migrate the older single-provider representation."""
-    stored = provider_ids(item.get("provider_ids"))
-    legacy = _legacy_id(item.get("provider_key")) or _legacy_id(
-        item.get("content_key", "").partition(":")[2]
-    )
-    return {**legacy, **stored}
+_legacy_id = _parsing.legacy_id
 
 
-def content_provider(item: JsonObject) -> str:
-    """Return a preferred provider independently of a retained canonical key."""
-    return preferred_id(content_ids(item))
+content_ids = _parsing.content_ids
 
 
-def show_ids(item: JsonObject) -> dict[str, str]:
-    """Read show evidence independently of its stable catalogue grouping key."""
-    return {
-        **_legacy_id(item.get("show_key")),
-        **provider_ids(item.get("show_provider_ids")),
-    }
+content_provider = _parsing.content_provider
 
 
-def _compatible_ids(left: dict[str, str], right: dict[str, str]) -> bool:
-    if not left or not right:
-        return True
-    shared = left.keys() & right.keys()
-    return bool(shared) and all(left[name] == right[name] for name in shared)
+show_ids = _parsing.show_ids
+
+
+_compatible_ids = _parsing.compatible_ids
 
 
 def _evidence_compatible(metadata: JsonObject, item: JsonObject) -> bool:
@@ -467,10 +382,7 @@ def _connected_items(
             evidence = carry_provider(evidence, item)
 
 
-def _positive_number(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0
-    return max(0, value) if math.isfinite(value) else 0
+_positive_number = _parsing.positive_number
 
 
 def _progress_rank(item: JsonObject) -> tuple[float, bool]:
@@ -965,33 +877,7 @@ def resolve_combined_path_metadata(
     return metadata
 
 
-def file_history_metadata(file: str, known: JsonObject | None) -> JsonObject:
-    """Preserve the existing exact field projection for native file history."""
-    if known and known.get("identity_basis") != "native_file":
-        fields = {
-            "media_type",
-            "title",
-            "content_key",
-            "identity_basis",
-            "year",
-            "show_key",
-            "show_title",
-            "season",
-            "episode",
-            "aired",
-            "provider_key",
-            "provider_ids",
-            "show_provider_ids",
-            "ambiguous",
-            "automatic_select",
-        }
-        return {field: value for field, value in known.items() if field in fields}
-    return {
-        "media_type": "movies",
-        "title": Path(file).stem,
-        "content_key": "file:" + hashlib.sha256(file.encode("utf-8")).hexdigest()[:24],
-        "identity_basis": "native_file",
-    }
+file_history_metadata = _parsing.file_history_metadata
 
 
 def _current_path_witness(assets: JsonObject, asset: JsonObject) -> bool:
@@ -1356,13 +1242,18 @@ def _native_movie_acknowledgement(
     path: str | Path,
     metadata: JsonObject,
     owner: tuple[str | None, bool],
+    observation: JsonObject | None = None,
 ) -> tuple[str | None, bool]:
     """Let explicit returning movie identity supersede native-only alias evidence."""
     previous = items[owner[0]]
-    incoming, retained = content_ids(metadata), content_ids(previous)
+    incoming = (
+        content_ids(metadata)
+        if observation is None
+        else provider_ids(observation.get("uniqueid"))
+    )
+    retained = content_ids(previous)
     if (
         previous.get("media_type") != "movies"
-        or not incoming
         or not retained
         or not _compatible_ids(incoming, retained)
     ):
@@ -1383,7 +1274,7 @@ def _native_movie_acknowledgement(
         or not _native_only_movie_alias(previous, current, path)
     ):
         return owner
-    if _compatible_ids(incoming, current_ids):
+    if not incoming or _compatible_ids(incoming, current_ids):
         message = "combined_native_identity_conflict"
         raise ValueError(message)
     return previous["content_key"], False
@@ -1394,11 +1285,14 @@ def native_metadata_owner(
     path: str | Path,
     metadata: JsonObject,
     owner: tuple[str | None, bool],
+    observation: JsonObject | None = None,
 ) -> tuple[str | None, bool]:
     """Admit explicit native acknowledgement without changing stale aliases."""
     previous, retired = owner
     if retired and previous is not None and metadata["media_type"] == "movies":
-        owner = _native_movie_acknowledgement(state["items"], path, metadata, owner)
+        owner = _native_movie_acknowledgement(
+            state["items"], path, metadata, owner, observation
+        )
         previous, retired = owner
     if (
         not retired
@@ -1670,22 +1564,7 @@ def retired_alias_owners(items: JsonObject, path: str | Path) -> set[str]:
     }
 
 
-def native_label_observation(item: JsonObject, file: str) -> JsonObject:
-    """Read retained file history independently of transient native row IDs."""
-    histories = [
-        item.get("progress") or {},
-        *(
-            row.get("progress") or {}
-            for row in item.get("native_observations", {}).values()
-            if row.get("file") == file
-        ),
-    ]
-    return {
-        "had_history": any(histories),
-        "lastplayed": max(
-            _positive_number(history.get("lastplayed")) for history in histories
-        ),
-    }
+native_label_observation = _parsing.native_label_observation
 
 
 def publish_native_labels(
@@ -1769,21 +1648,7 @@ def _legacy_movie_source(assets: JsonObject, asset: JsonObject, source: str) -> 
     )
 
 
-def native_label_batch(items: JsonObject) -> JsonObject:
-    """Freeze canonical and exact-file history before native rows change progress."""
-    return {
-        "history": [
-            (key, row.get("file"), _positive_number(row["progress"].get("lastplayed")))
-            for key, item in items.items()
-            for row in (
-                {"progress": item.get("progress")},
-                *item.get("native_observations", {}).values(),
-            )
-            if row.get("progress")
-        ],
-        "pending": [],
-        "plans": {},
-    }
+native_label_batch = _parsing.native_label_batch
 
 
 def _native_label_previous(
@@ -1870,51 +1735,47 @@ def resolve_native_path_metadata(
     combined_name: Callable[[str], bool],
 ) -> tuple[JsonObject, str]:
     """Resolve both ingress paths before retiring or moving any current asset."""
-    state = request["state"]
+    state, batch = request["state"], request["pending"]
     items = state["items"]
-    _guard_planned_native_alias(
-        state, request["pending"], path, torrents.asset_instance
-    )
-    rejected = _rejected_native_plan_item(state, request["pending"], path)
+    bound = _guard_planned_native_alias(state, batch, path, torrents.asset_instance)
+    rejected = _rejected_native_plan_item(state, batch, path)
     if rejected is not None:
-        return file_history_metadata(str(path), rejected), str(Path(path).resolve())
+        return file_history_metadata(str(path), rejected), bound["canonical_source"]
     filename_fallback = metadata.pop("_filename_type_fallback", False)
-    retained = (
-        _retired_native_label_source(state, metadata, path, torrents.asset_instance)
-        if request["retired"]
-        else None
-    )
-    source = retained or (
-        str(path) if request["retired"] else native_path_source(items, path)
+    retained, source, frozen = _native_bound_source(
+        metadata, path, request, torrents, bound
     )
     if (request["retired"] and retained is None) or (
         metadata["media_type"] != "series" and not filename_fallback
     ):
-        return request["resolve_identity"](metadata), source
-    pending = _pending_native_path_labels(
-        state, source, request["pending"], torrents.asset_instance
-    )
+        _guard_planned_native_alias(state, batch, path, torrents.asset_instance)
+        return request["resolve_identity"](metadata), frozen
+    pending = _pending_native_path_labels(state, source, batch, torrents.asset_instance)
     relocated = _relocated_native_path_labels(
         items, source, request["snapshot"], torrents
     )
     labels = {
         value
-        for value in native_path_labels(items, path, source) | pending | relocated
+        for value in native_path_labels(items, path, source)
+        | pending
+        | relocated
+        | {frozen}
         if combined_name(Path(value).name)
     }
     if not labels:
-        return request["resolve_identity"](metadata), source
+        _guard_planned_native_alias(state, batch, path, torrents.asset_instance)
+        return request["resolve_identity"](metadata), frozen
     context = combined_path_context(items, source)
+    context["native_path"] = path
+    context["alias_derived"] = request["snapshot"] is None and frozen not in labels
     torrents.prepare_path_identity(state, context, snapshot=request["snapshot"])
     observed = native_path_labels(items, path, source, context)
-    if not labels & (observed | pending):
-        return request["resolve_identity"](metadata), source
+    if not labels & (observed | pending | {frozen}):
+        return request["resolve_identity"](metadata), frozen
     recovered = recorded_series_metadata(metadata, items, context)
     if recovered is None:
-        return request["resolve_identity"](metadata), source
-    return _promote_native_path(
-        state, recovered, context, request["pending"], torrents
-    ), source
+        return request["resolve_identity"](metadata), frozen
+    return _promote_native_path(state, recovered, context, batch, torrents), frozen
 
 
 def _retired_native_label_source(
@@ -1997,13 +1858,7 @@ def _relocated_native_path_labels(
     return labels
 
 
-def _native_plan_history(item: JsonObject) -> JsonObject:
-    """Copy file history without sharing any mutable observation with a probe."""
-    return {
-        field: copy.deepcopy(item[field])
-        for field in ("progress", "native_observations", "native_edit_at")
-        if field in item
-    }
+_native_plan_history = _parsing.native_plan_history
 
 
 def _native_plan_owner(
@@ -2012,6 +1867,8 @@ def _native_plan_owner(
     instance: Callable[[JsonObject], JsonObject | None],
 ) -> JsonObject | None:
     """Revalidate the current mapped asset, source and exact incarnation."""
+    if not _parsing.native_plan_target(plan, plan["source"]):
+        return None
     record = state["torrents"].get(plan["torrent_hash"], {})
     key = canonical_key(
         state["items"], record.get("file_keys", {}).get(str(plan["file_index"]))
@@ -2064,36 +1921,50 @@ def native_import_active(
 def _native_label_plan(
     state: JsonObject, metadata: JsonObject, file: str, torrents: Any
 ) -> JsonObject | None:
-    """Plan a new distinct alias without moving its numbered current owner."""
+    """Freeze a mapped alias before admitting or refusing its observed identity."""
     items = state["items"]
     owners = current_path_owners(items, file)
-    if len(owners) != 1 or native_alias_unverified(items, file):
+    if (
+        len(owners) != 1
+        or native_alias_unverified(items, file)
+        or not Path(file).is_file()
+    ):
         return None
     item = items[next(iter(owners))]
-    if not _numbered_series_episode(item):
-        return None
     witness = _native_label_asset(state, item, file, torrents.asset_instance)
     if witness is None or file == witness[1]["source_path"]:
         return None
     asset_key, asset = witness
+    if not _numbered_series_episode(item) and not any(
+        _bound_label_current(item["assets"], row) is asset
+        for row in item["assets"].values()
+    ):
+        return None
     source = asset["source_path"]
+    canonical_source = str(Path(source).resolve())
     context = combined_path_context(items, source)
     torrents.prepare_path_identity(state, context, snapshot=None)
-    if not _combined_show_compatible(metadata, item, context):
-        return None
-    target = resolve_combined_path_metadata(metadata, items, context)
+    conflict = not _combined_show_compatible(metadata, item, context)
+    target = resolve_combined_path_metadata(
+        item if conflict else metadata, items, context
+    )
     previous = items.get(target["content_key"], item)
     probe = {**target, **_native_plan_history(previous), "assets": {}}
     return {
         "origin": item["content_key"],
         "target": target["content_key"],
         "source": source,
+        "canonical_source": canonical_source,
         "asset_key": asset_key,
         "torrent_hash": asset["torrent_hash"],
         "file_index": asset["file_index"],
         "torrent_instance": dict(asset["torrent_instance"]),
         "aliases": set(),
+        "files": set(),
         "approved": set(),
+        "claims": set(),
+        "refused": set(),
+        "conflict": False,
         "probe": probe,
         "initial_history": _native_plan_history(previous),
         "target_existed": target["content_key"] in items,
@@ -2102,12 +1973,9 @@ def _native_label_plan(
 
 
 def _native_plan_rows(
-    state: JsonObject,
-    rows: list[JsonObject],
-    plan: JsonObject,
-    metadata: Callable[[JsonObject], JsonObject],
+    state: JsonObject, rows: list[JsonObject], plan: JsonObject, services: JsonObject
 ) -> list[JsonObject]:
-    """Use only the frozen source and refuse a contradictory show projection."""
+    """Refuse incompatible claims without poisoning an established source owner."""
     owner = dict(state["items"][plan["origin"]])
     anchor = show_ids(owner)
     owner["show_provider_ids"] = anchor or show_ids(plan["probe"])
@@ -2117,14 +1985,12 @@ def _native_plan_rows(
         file = row.get("file")
         if not isinstance(file, str) or not native_source_matches_path(asset, file):
             continue
-        observed = metadata(row)
-        if not _combined_show_compatible(observed, owner, plan["context"]):
-            plan["conflict"] = True
-            return []
-        if not anchor:
-            owner["show_provider_ids"].update(show_ids(observed))
-        selected.append(row)
-    return selected
+        plan["files"].add(file)
+        if file != plan["source"] and services["combined_name"](Path(file).name):
+            plan["aliases"].add(file)
+        if _native_plan_row(plan, owner, row, services, anchored=bool(anchor)):
+            selected.append(row)
+    return [] if plan["conflict"] else selected
 
 
 def _arbitrate_native_plan(
@@ -2143,11 +2009,13 @@ def _arbitrate_native_plan(
     candidates = {"history": history, "pending": []}
     for row in rows:
         native = services["native"](row)
+        reset_rank = _parsing.native_row_reset(row, probe, native)
         previous = native_label_observation(probe, row["file"])
         _restored, accepted = services["apply"](
             row, "series", probe, native, restore=False
         )
         if row["file"] in plan["aliases"]:
+            metadata = services["metadata"](row)
             record_native_label(
                 state,
                 probe,
@@ -2156,18 +2024,21 @@ def _arbitrate_native_plan(
                     "previous": previous,
                     "native": native,
                     "accepted": accepted,
+                    "show_ids": show_ids(metadata),
+                    "claim": _parsing.native_row_claim(row, metadata, native),
+                    "reset_rank": reset_rank,
                 },
                 batch["instance"],
                 pending=candidates,
             )
-    plan["approved"] = {
-        observation["file"]
-        for _key, observation in candidates["pending"]
-        if all(
-            observation["native"][field] == probe.get("progress", {}).get(field, 0)
-            for field in ("position", "total", "playcount", "lastplayed")
-        )
-    }
+    approved, conflict = _parsing.native_label_approval(
+        [observation for _key, observation in candidates["pending"]],
+        probe.get("progress", {}),
+        reset_rank=services["edits"].get(plan["target"], (False, 0))[0],
+    )
+    plan["conflict"] |= conflict
+    plan["approved"] = {observation["file"] for observation in approved}
+    plan["claims"] = {observation["claim"] for observation in approved}
 
 
 def prepare_native_label_plans(
@@ -2190,7 +2061,10 @@ def prepare_native_label_plans(
                 continue
             raise
         if plan is not None:
-            plans.setdefault(plan["source"], plan)["aliases"].add(file)
+            settled = plans.setdefault(plan["source"], plan)
+            settled["aliases"].add(file)
+            settled["files"].add(file)
+            settled["conflict"] |= plan["conflict"]
     batch["instance"] = torrents.asset_instance
     batch["plans"] = plans
     previous = dict(services["edits"])
@@ -2199,7 +2073,7 @@ def prepare_native_label_plans(
             services["edits"].clear()
             _arbitrate_native_plan(
                 state,
-                _native_plan_rows(state, rows, plan, services["metadata"]),
+                _native_plan_rows(state, rows, plan, services),
                 batch,
                 plan,
                 services,
@@ -2212,10 +2086,14 @@ def prepare_native_label_plans(
 def _rejected_native_plan_item(
     state: JsonObject, pending: JsonObject | None, file: str | Path
 ) -> JsonObject | None:
-    """Keep a rejected label as history of its proven original ordinary owner."""
+    """Keep a progress-only rejection as history of its original ordinary owner."""
     for plan in (pending or {}).get("plans", {}).values():
-        if str(file) in plan["aliases"] and not plan["approved"]:
-            if Path(file).resolve() != Path(plan["source"]):
+        if (
+            str(file) in plan["aliases"]
+            and not plan["approved"]
+            and not plan["conflict"]
+        ):
+            if not _parsing.native_plan_target(plan, file):
                 return None
             return state["items"].get(canonical_key(state["items"], plan["origin"]))
     return None
@@ -2228,8 +2106,8 @@ def _approved_native_plan(
     instance: Callable[[JsonObject], JsonObject | None],
 ) -> JsonObject | None:
     """Require the same source proof for an already settled label."""
-    plan = (pending or {}).get("plans", {}).get(source)
-    if plan is None or not plan["approved"]:
+    plan = _parsing.native_source_plan(pending, source)
+    if plan is None or plan["conflict"] or not plan["approved"]:
         return None
     if _native_plan_owner(state, plan, instance) is None:
         return None
@@ -2263,13 +2141,15 @@ def native_import_item(
     native_file, file = paths
     existing_key, retired_alias = owner
     key = metadata["content_key"]
-    if not retired_alias:
-        reconcile_native_path(state["items"], file, key)
-    item = state["items"].setdefault(key, {**metadata, "assets": {}, "progress": {}})
-    item.update(metadata)
     planned_alias = any(
         file in plan["approved"] for plan in (pending or {}).get("plans", {}).values()
     )
+    if not retired_alias:
+        reconcile_native_path(
+            state["items"], native_file if planned_alias else file, key
+        )
+    item = state["items"].setdefault(key, {**metadata, "assets": {}, "progress": {}})
+    item.update(metadata)
     if key != existing_key and not retired_alias and not planned_alias:
         asset = native_file_asset(native_file, library_path=file)
         digest = hashlib.sha256(native_file.encode()).hexdigest()[:24]
@@ -2345,7 +2225,7 @@ def _promote_native_path(
     source, items = context["source"], state["items"]
     plan = _begin_native_plan(state, pending, source, torrents)
     metadata = resolve_combined_path_metadata(recovered, items, context)
-    unproven = context["snapshot"] is None and any(
+    unproven = context["alias_derived"] and any(
         _numbered_series_episode(items[key])
         and not _split_assets_isolated(items[key], source, {"source_path": source})
         for key in context["owners"]
@@ -2353,6 +2233,9 @@ def _promote_native_path(
     if unproven or (plan is not None and metadata["content_key"] != plan["target"]):
         message = "combined_native_identity_conflict"
         raise ValueError(message)
+    _guard_planned_native_alias(
+        state, pending, context["native_path"], torrents.asset_instance
+    )
     torrents.transfer_path_identity(state, metadata, context)
     if (
         plan is not None
@@ -2369,21 +2252,32 @@ def _guard_planned_native_alias(
     pending: JsonObject | None,
     path: str | Path,
     instance: Callable[[JsonObject], JsonObject | None],
-) -> None:
-    """Refuse unapproved aliases and changes to their frozen source proof."""
-    for source, plan in (pending or {}).get("plans", {}).items():
-        if str(path) not in plan["aliases"]:
+) -> JsonObject | None:
+    """Keep source proof and exact alias admission bound until the final transfer."""
+    for plan in (pending or {}).get("plans", {}).values():
+        if str(path) not in plan["files"]:
             continue
-        changed = plan.get("conflict") or Path(path).resolve() != Path(source)
-        if changed or (
-            plan["approved"]
-            and (
-                str(path) not in plan["approved"]
-                or _approved_native_plan(state, pending, source, instance) is None
+        refused = not _parsing.native_plan_target(plan, path)
+        if str(path) in plan["aliases"]:
+            refused |= (
+                plan["conflict"]
+                or (pending or {}).get("observation") in plan["refused"]
+                or bool(
+                    plan["approved"]
+                    and (
+                        (pending or {}).get("observation") not in plan["claims"]
+                        or _approved_native_plan(
+                            state, pending, plan["source"], instance
+                        )
+                        is None
+                    )
+                )
             )
-        ):
+        if refused:
             message = "combined_native_identity_conflict"
             raise ValueError(message)
+        return plan
+    return None
 
 
 def sync_native_metadata(
@@ -2398,3 +2292,50 @@ def sync_native_metadata(
     for key in keys:
         if key in catalog.state["items"]:
             catalog.update_progress(key, {})
+
+
+def _native_bound_source(
+    metadata: JsonObject,
+    path: str | Path,
+    request: JsonObject,
+    torrents: Any,
+    bound: JsonObject | None,
+) -> tuple[str | None, str, str]:
+    """Keep the checked lexical provenance and canonical target through resolution."""
+    retained = (
+        _retired_native_label_source(
+            request["state"], metadata, path, torrents.asset_instance
+        )
+        if request["retired"]
+        else None
+    )
+    source = retained or (
+        str(path)
+        if request["retired"]
+        else native_path_source(request["state"]["items"], path)
+    )
+    if bound is not None:
+        return retained, bound["source"], bound["canonical_source"]
+    return retained, source, source
+
+
+def _native_plan_row(
+    plan: JsonObject,
+    owner: JsonObject,
+    row: JsonObject,
+    services: JsonObject,
+    *,
+    anchored: bool,
+) -> bool:
+    """Separate one anchored refusal from a contradiction on a providerless source."""
+    observed = services["metadata"](row)
+    if _combined_show_compatible(observed, owner, plan["context"]):
+        if not anchored:
+            owner["show_provider_ids"].update(show_ids(observed))
+        return True
+    if anchored:
+        claim = _parsing.native_row_claim(row, observed, services["native"](row))
+        plan["refused"].add(claim)
+    else:
+        plan["conflict"] = True
+    return False

@@ -225,3 +225,64 @@ class MovieProviderAcknowledgementTests(unittest.TestCase):
             current = copy.deepcopy(reloaded.state["items"][key])
             current.pop("native_observations", None)
             self.assertEqual(current, previous)
+
+    def test_providerless_file_history_cannot_reclaim_retired_movie(self) -> None:
+        """Keep projected retained IDs from authorizing a movie ownership change."""
+        file = self.download / "Reset.Movie.2000.mkv"
+        file.write_bytes(b"fixture video")
+        self.catalog.add_local([file], "movies")
+        selected = self.catalog.select("movies")
+        original_key = selected["content_key"]
+        native = {
+            "movieid": 12,
+            "title": "Reset Movie",
+            "year": 2000,
+            "file": selected["library_path"],
+            "uniqueid": {"tmdb": "10", "imdb": "tt10"},
+            "playcount": 1,
+            "lastplayed": "2026-01-01 12:00:00",
+            "resume": {"position": 731, "total": 6000},
+        }
+        controller, writes = self.controller(native)
+        self.addCleanup(controller.close)
+        controller.import_library(restore=False)
+        native.update(
+            movieid=13,
+            title="Replacement Movie",
+            uniqueid={"tmdb": "20", "imdb": "tt10"},
+            playcount=0,
+            lastplayed="2026-01-02 12:00:00",
+            resume={"position": 222, "total": 3000},
+        )
+        controller.import_library(restore=False)
+        replacement_key = self.catalog.find_path(native["file"])
+        self.assertNotEqual(replacement_key, original_key)
+        self.assertEqual(len(self.catalog.state["items"]), 2)
+        self.assertTrue(Path(native["file"]).exists())
+        self.assertEqual(
+            self.catalog.state["items"][original_key]["provider_ids"],
+            {"tmdb": "10", "imdb": "tt10"},
+        )
+        self.assertEqual(
+            self.catalog.state["items"][replacement_key]["provider_ids"],
+            {"tmdb": "20", "imdb": "tt10"},
+        )
+        retained = copy.deepcopy(self.catalog.state["items"])
+        history = {
+            "file": native["file"],
+            "playcount": 3,
+            "lastplayed": "2026-01-03 12:00:00",
+            "resume": {"position": 999, "total": 6000},
+        }
+
+        result = controller.import_file_history([history])
+
+        self.assertEqual(result, {"files": 0, "watched": 0, "resume": 0})
+        self.assertEqual(writes, [])
+        self.assertEqual(self.catalog.find_path(native["file"]), replacement_key)
+        self.assertEqual(self.catalog.state["items"], retained)
+        reloaded = self.media.MediaCatalog(
+            self.base / "state", self.base / "library", self.archive, minimum_size=1
+        )
+        self.assertEqual(reloaded.find_path(native["file"]), replacement_key)
+        self.assertEqual(reloaded.state["items"], retained)
