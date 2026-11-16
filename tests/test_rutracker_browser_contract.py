@@ -408,6 +408,29 @@ class AuthenticationSessionTests(unittest.IsolatedAsyncioTestCase):
                     request_cfg["user_agent"], "StaleConfiguredBrowser/1.0"
                 )
                 self.assertEqual(request_cfg["unrelated_preference"], "keep")
+        for content, expected in (
+            ("#pref=1; bb_session=legacy\n", "#pref=1; bb_session=legacy"),
+            ("\tbb_session=legacy\t\n", "bb_session=legacy"),
+            (
+                "# Netscape\nrutracker.org\tFALSE\t/\tFALSE\t\tbb_session\tlegacy\n",
+                "bb_session=legacy",
+            ),
+            (
+                "# Netscape\nrutracker.org\tTRUE\t/\tFALSE\t0\tbb_session\tlegacy\n"
+                "rutracker.org\tTRUE\t/\tFALSE\t0\tother\t\n",
+                "bb_session=legacy; other=",
+            ),
+        ):
+            with self.subTest(content=content):
+                self.path.write_text(content)
+                request_cfg, cookie = await self.consumer.async_read_request_session(
+                    self.hass, self.cfg
+                )
+                self.assertEqual(cookie, expected)
+                self.assertEqual(
+                    request_cfg["user_agent"], "StaleConfiguredBrowser/1.0"
+                )
+                self.assertEqual(request_cfg["unrelated_preference"], "keep")
 
     def test_failed_atomic_publication_preserves_the_previous_complete_record(
         self,
@@ -487,6 +510,10 @@ class AuthenticationSessionTests(unittest.IsolatedAsyncioTestCase):
             b'"bb_session=synthetic-private-session-marker"',
             b"true",
             b"bb_session=synthetic-private-session-marker\x00",
+            (
+                b"# Netscape\nrutracker.org\tTRUE\t/\tFALSE\t0\tbad=name\t"
+                b"synthetic-private-session-marker\n"
+            ),
         ):
             with self.subTest(content=content):
                 self.path.write_bytes(content)
