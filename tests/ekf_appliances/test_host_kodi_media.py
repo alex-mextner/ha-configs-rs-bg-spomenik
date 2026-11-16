@@ -2338,3 +2338,44 @@ class KodiMediaTests(unittest.TestCase):
 
     def test_shutdown_retains_lease_until_inflight_queue_writer_finishes(self) -> None:
         self.run_concurrency_subprocess("shutdown_lease")
+
+    def test_returning_movie_alias_requires_present_original_target(self) -> None:
+        cases = ("removed", "retargeted", "dangling", "missing_provider")
+        for index, case in enumerate(cases):
+            with self.subTest(case=case):
+                if index:
+                    self.setUp()
+                controller, native, selected, _writes = self.native_movie_fixture()
+                self.addCleanup(controller.close)
+                native["uniqueid"] = {"tmdb": "10"}
+                controller.import_library()
+                original = self.catalog.state["items"][selected["content_key"]]
+                progress = dict(original["progress"])
+                native.update(
+                    movieid=13,
+                    title="Replacement Movie",
+                    uniqueid={"tmdb": "20"},
+                    playcount=0,
+                    lastplayed="",
+                    resume={"position": 0, "total": 3000},
+                )
+                controller.import_library(restore=True)
+                replacement = self.catalog.find_path(selected["source_path"])
+                self.assertNotEqual(replacement, selected["content_key"])
+                alias = Path(native["file"])
+                native.update(movieid=14, title="Reset Movie", uniqueid={"tmdb": "10"})
+                if case == "missing_provider":
+                    native["uniqueid"] = {}
+                else:
+                    alias.unlink()
+                    if case != "removed":
+                        target = self.download / "Other.Movie.mkv"
+                        if case == "retargeted":
+                            target.write_bytes(b"other fixture movie")
+                        alias.symlink_to(target)
+                controller.import_library(restore=True)
+                self.assertEqual(
+                    self.catalog.find_path(selected["source_path"]), replacement
+                )
+                self.assertEqual(original["progress"], progress)
+                self.assertEqual(len(self.catalog.state["items"]), 2)

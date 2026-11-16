@@ -12,6 +12,7 @@ import types
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 FIRST = "a" * 40
@@ -1310,6 +1311,168 @@ class NativeReconciliationBoundaryTests(unittest.TestCase):
             [],
         )
         self._assert_competing_episode_isolated(combined, competing, 123, 0)
+
+    def _assert_numbered_without_ingest(
+        self, source: Path, torrent: dict[str, Any], expected_key: str
+    ) -> None:
+        current = self.rows(torrent)[0]
+        self.assertFalse(current["ambiguous"])
+        self.assertEqual((current["season"], current["episode"]), (1, 1))
+        self.assertEqual(current["content_key"], expected_key)
+        self.assertEqual(
+            self.catalog.state["torrents"][SECOND]["file_keys"], {"0": expected_key}
+        )
+        self._assert_migration_progress(expected_key, 500, 2)
+        selected = self.catalog.select("series", torrent_hash=SECOND, root=source)
+        self.assertEqual(selected["content_key"], expected_key)
+        self.assertEqual(selected["torrent_hash"], SECOND)
+
+    def test_rejected_distinct_pending_alias_is_numbered_before_ingest(self) -> None:
+        cases = ((False, True), (False, False), (True, True), (True, False))
+        for index, (restore, raw_first) in enumerate(cases):
+            with self.subTest(restore=restore, raw_first=raw_first):
+                if index:
+                    self.setUp()
+                source, second, observed = self._replacement_with_observed_alias()
+                expected_key = self.rows(second)[0]["content_key"]
+                fresh_path = Path(observed["file"]).with_name("Show.S01E01-E03.mkv")
+                fresh_path.symlink_to(source)
+                alias = copy.deepcopy(observed)
+                alias.update(
+                    file=str(fresh_path),
+                    episodeid=3,
+                    lastplayed="2026-01-02 12:00:00",
+                )
+                alias["resume"]["position"] = 123
+                raw = self._migration_episode(
+                    source, "Show", native_id=4, position=500, count=2
+                )
+                raw.update(season=1, episode=1, lastplayed="2026-01-04 12:00:00")
+                rows = [raw, alias] if raw_first else [alias, raw]
+                controller, writes = self._controller({"episodes": rows})
+                try:
+                    result = controller.import_library(restore=restore)
+                finally:
+                    controller.close()
+                self.assertEqual(result["episodes"], 2)
+                self.assertEqual(result["restored"], int(restore))
+                self.assertEqual(len(writes), int(restore))
+                self._assert_numbered_without_ingest(source, second, expected_key)
+                self._reload()
+                self._assert_numbered_without_ingest(source, second, expected_key)
+
+    def _assert_conflicting_show_keeps_current_asset(
+        self, moved: dict[str, Any]
+    ) -> None:
+        canonical = moved["canonical"]
+        self._assert_current_combined(moved["torrent"], canonical, 999, 2)
+        item = self.catalog.state["items"][canonical]
+        self.assertEqual(item["show_provider_ids"], {"tvdb": "10"})
+        asset = item["assets"][SECOND + ":0"]
+        self.assertEqual(Path(asset["source_path"]), moved["moved_source"])
+        self.assertEqual(asset["torrent_instance"], moved["instance"])
+        self.assertTrue(asset["available"])
+        owners = [
+            key
+            for key, row in self.catalog.state["items"].items()
+            if SECOND + ":0" in row["assets"]
+            and not row["assets"][SECOND + ":0"].get("superseded_by")
+            and not row["assets"][SECOND + ":0"].get("superseded_asset_id")
+        ]
+        self.assertEqual(owners, [canonical])
+
+    def test_deleted_accepted_alias_cannot_transfer_conflicting_show(self) -> None:
+        moved = self._move_accepted_label(distinct_alias=True)
+        known = copy.deepcopy(moved["fresh"])
+        known["tvshowid"] = 10
+        show = {"tvshowid": 10, "title": "Show", "uniqueid": {"tvdb": "10"}}
+        self.assertEqual(
+            self._import_migration_rows(
+                {"tvshows": [show], "episodes": [known]}, restore=False
+            ),
+            [],
+        )
+        self.assertEqual(
+            self.catalog.state["items"][moved["canonical"]]["show_provider_ids"],
+            {"tvdb": "10"},
+        )
+        self._save_latest_moved_history(moved)
+        moved["alias"].unlink()
+        self.assertFalse(moved["alias"].exists())
+        conflicting = copy.deepcopy(known)
+        conflicting.update(
+            tvshowid=20,
+            episodeid=17,
+            season=1,
+            episode=1,
+            playcount=3,
+            lastplayed="2026-01-04 12:00:00",
+        )
+        conflicting["resume"]["position"] = 1200
+        other_show = {"tvshowid": 20, "title": "Show", "uniqueid": {"tvdb": "20"}}
+        self.assertEqual(
+            self._import_migration_rows(
+                {"tvshows": [other_show], "episodes": [conflicting]}, restore=False
+            ),
+            [],
+        )
+        self._assert_conflicting_show_keeps_current_asset(moved)
+        self._reload()
+        self._assert_conflicting_show_keeps_current_asset(moved)
+
+    def test_pending_labels_skip_unrelated_ownership_scans(self) -> None:
+        source, second, _observed = self._replacement_with_observed_alias()
+        key = self.rows(second)[0]["content_key"]
+        labels = set()
+        identity = self.media._identity
+        batch = identity.native_label_batch(self.catalog.state["items"])
+        for episode in (3, 4, 5):
+            alias = self.root / "native-library" / f"Show.S01E01-E0{episode}.mkv"
+            alias.symlink_to(source)
+            labels.add(str(alias))
+            batch["pending"].append(
+                (
+                    key,
+                    {
+                        "file": str(alias),
+                        "accepted": True,
+                        "native": {
+                            "position": 123.0,
+                            "total": 2400.0,
+                            "playcount": 0,
+                            "lastplayed": 1767355200.0,
+                        },
+                        "previous": {
+                            "had_history": True,
+                            "lastplayed": 1767268800.0,
+                        },
+                    },
+                )
+            )
+        state = copy.deepcopy(self.catalog.state)
+        instance = self.media._torrent_module.asset_instance
+        with patch.object(
+            identity, "_native_label_asset", wraps=identity._native_label_asset
+        ) as validate_owner:
+            for index in range(4):
+                unrelated = str(self.download / f"Unrelated{index}.S01E01.mkv")
+                self.assertEqual(
+                    identity._pending_native_path_labels(
+                        state, unrelated, batch, instance
+                    ),
+                    set(),
+                )
+            unrelated_scans = validate_owner.call_count
+            validate_owner.reset_mock()
+            self.assertEqual(
+                identity._pending_native_path_labels(
+                    state, str(source), batch, instance
+                ),
+                labels,
+            )
+            self.assertEqual(validate_owner.call_count, 3)
+        self.assertEqual(state, self.catalog.state)
+        self.assertEqual(unrelated_scans, 0)
 
 
 if __name__ == "__main__":

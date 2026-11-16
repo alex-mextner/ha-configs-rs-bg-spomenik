@@ -1383,14 +1383,81 @@ def _retained_split_observation(asset: JsonObject, historical: JsonObject) -> bo
     return {**previous, "source_path": source} in asset.get("retired_instances", [])
 
 
+def _native_only_movie_alias(
+    previous: JsonObject, current: JsonObject, path: str | Path
+) -> bool:
+    """Require the same present target and only native ownership of its alias."""
+    if not Path(path).is_file():
+        return False
+    assets = current.get("assets", {})
+    witnesses = [
+        asset
+        for asset in assets.values()
+        if _current_path_witness(assets, asset)
+        and native_source_matches_path(asset, path)
+    ]
+    if not witnesses or any(not asset.get("legacy") for asset in witnesses):
+        return False
+    if any(asset.get("library_path") != str(path) for asset in witnesses):
+        return False
+    sources = {asset["source_path"] for asset in witnesses}
+    if len(sources) != 1:
+        return False
+    source = next(iter(sources))
+    return any(
+        asset.get("source_path") == source
+        and asset.get("library_path") == str(path)
+        and asset.get("superseded_by") == current["content_key"]
+        and native_source_matches_path(asset, path)
+        for asset in previous.get("assets", {}).values()
+    )
+
+
+def _native_movie_acknowledgement(
+    items: JsonObject,
+    path: str | Path,
+    metadata: JsonObject,
+    owner: tuple[str | None, bool],
+) -> tuple[str | None, bool]:
+    """Let explicit returning movie identity supersede native-only alias evidence."""
+    previous = items[owner[0]]
+    incoming, retained = content_ids(metadata), content_ids(previous)
+    if (
+        previous.get("media_type") != "movies"
+        or not incoming
+        or not retained
+        or not _compatible_ids(incoming, retained)
+    ):
+        return owner
+    direct = current_path_owners(items, path, bound_only=True)
+    if len(direct) != 1:
+        return owner
+    current = items[next(iter(direct))]
+    current_ids = content_ids(current)
+    conflicting = any(
+        incoming[name] != current_ids[name]
+        for name in incoming.keys() & current_ids.keys()
+    )
+    if (
+        current.get("media_type") == "movies"
+        and conflicting
+        and _native_only_movie_alias(previous, current, path)
+    ):
+        return previous["content_key"], False
+    return owner
+
+
 def native_metadata_owner(
     state: JsonObject,
     path: str | Path,
     metadata: JsonObject,
     owner: tuple[str | None, bool],
 ) -> tuple[str | None, bool]:
-    """Admit explicit current-show acknowledgement without changing stale aliases."""
+    """Admit explicit native acknowledgement without changing stale aliases."""
     previous, retired = owner
+    if retired and previous is not None and metadata["media_type"] == "movies":
+        owner = _native_movie_acknowledgement(state["items"], path, metadata, owner)
+        previous, retired = owner
     if (
         not retired
         or previous is None
@@ -1725,6 +1792,7 @@ def publish_native_labels(
         item = state["items"].get(canonical_key(state["items"], key))
         if item is not None and item.get("media_type") == "series":
             record_native_label(state, item, observation, instance)
+    _restore_pending_projections(state, pending, instance)
     for item in state["items"].values():
         _reconcile_bound_native_label(state, item, instance)
 
@@ -1809,6 +1877,7 @@ def native_label_batch(items: JsonObject) -> JsonObject:
             if row.get("progress")
         ],
         "pending": [],
+        "provisional": [],
     }
 
 
@@ -1941,14 +2010,20 @@ def resolve_native_path_metadata(
         return request["resolve_identity"](metadata), source
     context = combined_path_context(items, source)
     torrents.prepare_path_identity(state, context, snapshot=request["snapshot"])
-    if not labels & (native_path_labels(items, path, source, context) | pending):
+    observed = native_path_labels(items, path, source, context)
+    if not labels & (observed | pending):
         return request["resolve_identity"](metadata), source
     recovered = recorded_series_metadata(metadata, items, context)
     if recovered is None:
         return request["resolve_identity"](metadata), source
+    ordinary = _ordinary_native_projection(recovered, items, context)
     metadata = resolve_combined_path_metadata(recovered, items, context)
     torrents.transfer_path_identity(state, metadata, context)
     metadata = reconcile_combined_path(metadata, state, context)
+    if request["pending"] is not None:
+        _record_pending_projection(
+            request["pending"], metadata["content_key"], source, ordinary, combined_name
+        )
     return metadata, source
 
 
@@ -1973,7 +2048,12 @@ def _retired_native_label_source(
         owner = _native_label_asset(state, item, current["source_path"], instance)
         if owner is not None and owner[1] is current:
             sources.add(current["source_path"])
-    return next(iter(sources)) if len(sources) == 1 else None
+    if len(sources) != 1:
+        return None
+    source = next(iter(sources))
+    context = combined_path_context(items, source)
+    context["snapshot"] = None
+    return source if _combined_show_compatible(metadata, item, context) else None
 
 
 def _pending_native_path_labels(
@@ -1987,6 +2067,11 @@ def _pending_native_path_labels(
     for key, observation in (batch or {}).get("pending", []):
         item = state["items"].get(canonical_key(state["items"], key))
         if item is None or not observation["accepted"]:
+            continue
+        if not any(
+            not asset.get("legacy") and native_source_matches_path(asset, source)
+            for asset in item.get("assets", {}).values()
+        ):
             continue
         owner = _native_label_asset(state, item, observation["file"], instance)
         if owner is not None and native_source_matches_path(owner[1], source):
@@ -2017,3 +2102,65 @@ def _relocated_native_path_labels(
             ):
                 labels.add(asset["library_path"])
     return labels
+
+
+def _record_pending_projection(
+    pending: JsonObject,
+    key: str,
+    source: str,
+    metadata: JsonObject,
+    combined_name: Callable[[str], bool],
+) -> None:
+    """Retain ordinary numbered fields only for transient combined promotion."""
+    if (
+        metadata.get("media_type") != "series"
+        or metadata.get("season") is None
+        or metadata.get("episode") is None
+        or metadata.get("ambiguous")
+    ):
+        return
+    projection = {
+        field: metadata[field]
+        for field in _combined_metadata({}, source)
+        if field in metadata
+    }
+    pending.setdefault("provisional", []).append(
+        (key, source, projection, combined_name)
+    )
+
+
+def _restore_pending_projections(
+    state: JsonObject,
+    pending: JsonObject,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> None:
+    """Withdraw provisional numbering changes without moving assets or history."""
+    items = state["items"]
+    for key, source, projection, combined_name in pending.get("provisional", []):
+        item = items.get(canonical_key(items, key))
+        if item is None or _native_label_asset(state, item, source, instance) is None:
+            continue
+        labels = native_path_labels(items, source, source)
+        if any(combined_name(Path(label).name) for label in labels):
+            continue
+        for field in _combined_metadata({}, source):
+            item.pop(field, None)
+        item.update(projection)
+
+
+def _ordinary_native_projection(
+    metadata: JsonObject, items: JsonObject, context: JsonObject
+) -> JsonObject:
+    """Snapshot numbered input or its sole compatible current owner."""
+    if (
+        metadata.get("season") is not None
+        and metadata.get("episode") is not None
+        and not metadata.get("ambiguous")
+    ):
+        return dict(metadata)
+    if len(context["owners"]) != 1:
+        return dict(metadata)
+    previous = items[next(iter(context["owners"]))]
+    if _combined_show_compatible(metadata, previous, context):
+        return dict(previous)
+    return dict(metadata)
