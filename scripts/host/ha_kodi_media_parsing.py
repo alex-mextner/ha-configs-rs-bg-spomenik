@@ -949,25 +949,73 @@ def native_row_context(
     return {**batch, "observation": native_row_claim(row, metadata, native)}
 
 
-def native_label_approval(
-    observations: list[JsonObject], progress: JsonObject, *, reset_rank: bool
-) -> tuple[list[JsonObject], bool]:
-    """Refuse contradictory equal-rank labels before choosing exact winners."""
-    eligible = [
-        row
-        for row in observations
-        if row["native"]["lastplayed"] == progress.get("lastplayed", 0)
-        and row["reset_rank"] == reset_rank
-    ]
+def _native_label_duplicate_progress(observations: list[JsonObject]) -> bool:
+    """Refuse contradictory progress for one native observation and frozen rank."""
+    seen = {}
+    for row in observations:
+        key = (
+            row["native_key"],
+            row["file"],
+            row["native"]["lastplayed"],
+            row["reset_rank"],
+        )
+        progress = tuple(
+            row["native"][field]
+            for field in ("position", "total", "playcount", "lastplayed")
+        )
+        if key in seen and seen[key] != progress:
+            return True
+        seen[key] = progress
+    return False
+
+
+def native_label_refusals(
+    rows: list[JsonObject], approved: list[JsonObject], services: JsonObject
+) -> set[str]:
+    """Refuse same-source claims that contradict the elected label's IDs."""
     evidence = {}
-    for row in eligible:
+    for observation in approved:
+        evidence.update(observation["show_ids"])
+    refused = set()
+    for row in rows:
+        metadata = services["metadata"](row)
+        incoming = show_ids(metadata)
+        if any(
+            evidence[name] != incoming[name]
+            for name in evidence.keys() & incoming.keys()
+        ):
+            refused.add(native_row_claim(row, metadata, services["native"](row)))
+    return refused
+
+
+def _native_label_provider_conflict(observations: list[JsonObject]) -> bool:
+    """Detect contradictory provider IDs among the eligible observations."""
+    evidence = {}
+    for row in observations:
         incoming = row["show_ids"]
         if any(
             evidence[name] != incoming[name]
             for name in evidence.keys() & incoming.keys()
         ):
-            return [], True
+            return True
         evidence.update(incoming)
+    return False
+
+
+def native_label_approval(
+    observations: list[JsonObject], progress: JsonObject, *, reset_rank: bool
+) -> tuple[list[JsonObject], bool]:
+    """Refuse contradictory equal-rank labels before choosing exact winners."""
+    same_time = [
+        row
+        for row in observations
+        if row["native"]["lastplayed"] == progress.get("lastplayed", 0)
+    ]
+    eligible = [row for row in same_time if row["reset_rank"] == reset_rank]
+    if _native_label_duplicate_progress(eligible or same_time):
+        return [], True
+    if _native_label_provider_conflict(eligible):
+        return [], True
     return [
         row
         for row in eligible

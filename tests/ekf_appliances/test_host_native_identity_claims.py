@@ -585,3 +585,170 @@ class NativeIdentityClaimTests(unittest.TestCase):
                     ),
                     key,
                 )
+
+    def test_deleted_registered_alias_keeps_newer_history_and_restoration(self) -> None:
+        """Keep a missing registered label's source identity and saved progress."""
+        case = self._new_case()
+        source, torrent, _seed = self._seed(case)
+        alias, accepted = case._projection_alias(source)
+        accepted["tvshowid"] = 10
+        case._import_alias_case(
+            {"tvshows": self._shows(), "episodes": [accepted]}, accepted=1
+        )
+        key = self._assert_anchored_combined_owner(case, torrent, source, accepted)
+        other_history = self._history_state(case)
+        other_history.pop(key)
+        alias.unlink()
+        self.assertTrue(source.is_file())
+        self.assertFalse(alias.exists())
+        self.assertFalse(alias.is_symlink())
+        case._reload()
+        self.assertEqual(case.catalog.native_path_owner(alias), (key, False))
+        newer = copy.deepcopy(accepted)
+        newer.update(episodeid=70, playcount=1, lastplayed="2026-01-03 12:00:00")
+        newer["resume"]["position"] = 456
+        self.assertEqual(
+            case._import_migration_rows(
+                {"tvshows": self._shows(), "episodes": [newer]}
+            ),
+            [],
+        )
+        self.assertEqual(
+            self._assert_anchored_combined_owner(case, torrent, source, newer), key
+        )
+        before_restore = self._history_state(case)
+        stale = copy.deepcopy(accepted)
+        stale.update(episodeid=71)
+        self.assertEqual(
+            case._import_migration_rows(
+                {"tvshows": self._shows(), "episodes": [stale]}
+            ),
+            [
+                (
+                    "VideoLibrary.SetEpisodeDetails",
+                    {
+                        "episodeid": 71,
+                        "playcount": newer["playcount"],
+                        "resume": newer["resume"],
+                        "lastplayed": newer["lastplayed"],
+                    },
+                )
+            ],
+        )
+        self.assertEqual(self._history_state(case), before_restore)
+        saved = {
+            "file": str(alias),
+            "playcount": 2,
+            "lastplayed": "2026-01-04 12:00:00",
+            "resume": {"position": 813, "total": 2400},
+        }
+        controller, writes = case._controller({})
+        try:
+            result = controller.import_file_history([saved])
+        finally:
+            controller.close()
+        self.assertEqual(result, {"files": 1, "watched": 1, "resume": 1})
+        self.assertEqual(writes, [])
+        self.assertEqual(
+            self._assert_anchored_combined_owner(case, torrent, source, saved), key
+        )
+        retained = self._history_state(case)
+        retained.pop(key)
+        self.assertEqual(retained, other_history)
+        all_items = copy.deepcopy(case.catalog.state["items"])
+        case._reload()
+        self.assertEqual(case.catalog.state["items"], all_items)
+        self.assertEqual(
+            self._assert_anchored_combined_owner(case, torrent, source, saved), key
+        )
+        self.assertEqual(case.catalog.native_path_owner(alias), (key, False))
+        self.assertFalse(alias.exists())
+        self.assertFalse(alias.is_symlink())
+        self.assertTrue(source.is_file())
+
+    def test_older_raw_supplement_cannot_poison_the_winning_alias(self) -> None:
+        """Refuse stale supplemental IDs before they can claim an approved label."""
+        cases = ((False, False), (False, True), (True, False), (True, True))
+        for ordinary_alias, reverse in cases:
+            with self.subTest(ordinary_alias=ordinary_alias, reverse=reverse):
+                case = self._new_case()
+                source, torrent, seed = self._seed(case)
+                alias, winning = case._projection_alias(source)
+                winning.update(
+                    episodeid=71, tvshowid=62, lastplayed="2026-01-03 12:00:00"
+                )
+                winning["resume"]["position"] = 456
+                raw_path = source
+                if ordinary_alias:
+                    raw_path = alias.with_name(source.name)
+                    raw_path.symlink_to(source)
+                losing = copy.deepcopy(seed)
+                losing.update(
+                    file=str(raw_path),
+                    episodeid=70,
+                    tvshowid=61,
+                    lastplayed="2026-01-02 12:00:00",
+                )
+                rows = [winning, losing] if reverse else [losing, winning]
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": rows}, accepted=1
+                )
+                key = self._assert_winner(case, torrent, source, winning)
+                self.assertEqual(
+                    case.rows(torrent)[0]["assets"][FIRST + ":0"]["source_path"],
+                    str(source),
+                )
+                self.assertFalse(
+                    any(
+                        "series:70" in item.get("native_observations", {})
+                        for item in case.catalog.state["items"].values()
+                    )
+                )
+                before = copy.deepcopy(case.catalog.state["items"])
+                case._reload()
+                self.assertEqual(case.catalog.state["items"], before)
+                self.assertEqual(
+                    self._assert_winner(case, torrent, source, winning), key
+                )
+
+    def test_conflicting_duplicate_native_id_preserves_frozen_history(self) -> None:
+        """Do not infer a reset from another contradictory row in the same batch."""
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                case = self._new_case()
+                source, torrent, seed = self._seed(case)
+                alias, first = case._projection_alias(source)
+                first.update(
+                    episodeid=70,
+                    tvshowid=10,
+                    playcount=0,
+                    lastplayed="2026-01-03 12:00:00",
+                )
+                second = copy.deepcopy(first)
+                second["resume"]["position"] = 0
+                self.assertEqual(first["resume"]["position"], 123)
+                item = case.rows(torrent)[0]
+                self.assertEqual(item["progress"]["position"], 300)
+                self.assertEqual(
+                    item["progress"]["lastplayed"],
+                    case.media._played_at("2026-01-01 12:00:00"),
+                )
+                self.assertNotIn("series:70", item.get("native_observations", {}))
+                before = self._history_state(case)
+                rows = [second, first] if reverse else [first, second]
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": rows}, accepted=0
+                )
+                self.assertEqual(self._history_state(case), before)
+                self.assertFalse(
+                    any(
+                        "series:70" in entry.get("native_observations", {})
+                        for entry in case.catalog.state["items"].values()
+                    )
+                )
+                case._assert_ordinary_alias_owner(torrent, source, {"tvdb": "10"}, seed)
+                case._assert_projection_alias_unpublished(alias)
+                case._reload()
+                self.assertEqual(self._history_state(case), before)
+                case._assert_ordinary_alias_owner(torrent, source, {"tvdb": "10"}, seed)
+                case._assert_projection_alias_unpublished(alias)
