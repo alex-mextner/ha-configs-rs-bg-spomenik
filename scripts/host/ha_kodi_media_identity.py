@@ -1949,6 +1949,8 @@ def _native_label_plan(
     state: JsonObject, metadata: JsonObject, file: str, torrents: Any
 ) -> JsonObject | None:
     """Freeze a mapped alias before admitting or refusing its observed identity."""
+    if not Path(file).exists() and not Path(file).is_symlink():
+        return None
     items = state["items"]
     owners = current_path_owners(items, file)
     if len(owners) != 1 or native_alias_unverified(items, file):
@@ -2045,6 +2047,7 @@ def _native_plan_candidates(
             metadata, native = services["metadata"](row), services["native"](row)
             observation = {
                 "file": row["file"],
+                "native_key": _parsing.native_key(row, "series"),
                 "previous": native_label_observation(probe, row["file"]),
                 "native": native,
                 "show_ids": show_ids(metadata),
@@ -2087,6 +2090,7 @@ def _arbitrate_native_plan(
     plan["conflict"] |= conflict
     plan["approved"] = {observation["file"] for observation in approved}
     plan["claims"] = {observation["claim"] for observation in approved}
+    plan["refused"].update(_parsing.native_label_refusals(rows, approved, services))
 
 
 def prepare_native_label_plans(
