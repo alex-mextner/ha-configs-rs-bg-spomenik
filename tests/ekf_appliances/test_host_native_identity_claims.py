@@ -1223,3 +1223,169 @@ class NativeIdentityClaimTests(unittest.TestCase):
                     case.catalog.state["torrents"][FIRST]["file_keys"], {"0": key}
                 )
                 case._assert_projection_alias_unpublished(alias)
+
+    def _relocated_external_receipt_case(
+        self,
+    ) -> tuple[Any, dict, Path, Path, Path, dict, str]:
+        """Retain an admitted external label across a proven physical relocation."""
+        case = self._new_case()
+        source, torrent, _seed = self._seed(case)
+        alias, accepted = case._projection_alias(source)
+        accepted["tvshowid"] = 10
+        case._import_alias_case(
+            {"tvshows": self._shows(), "episodes": [accepted]}, accepted=1
+        )
+        key = self._assert_anchored_combined_owner(case, torrent, source, accepted)
+        item = case.rows(torrent)[0]
+        current = item["assets"][FIRST + ":0"]
+        legacy = next(
+            asset
+            for asset in item["assets"].values()
+            if asset.get("library_path") == str(alias)
+        )
+        self.assertTrue(legacy["legacy"])
+        self.assertIs(
+            case.media._identity._bound_label_current(item["assets"], legacy), current
+        )
+        self.assertNotEqual(current["library_path"], str(alias))
+        incarnation = copy.deepcopy(current["torrent_instance"])
+        binding = copy.deepcopy(legacy["native_label_binding"])
+        moved, new_source = case._move_combined_fixture(torrent, source)
+        self.assertTrue(
+            case.media._torrent_module.verified_asset_relocation(
+                current, moved, new_source
+            )
+        )
+        self.assertFalse(source.exists())
+        self.assertTrue(new_source.is_file())
+        self.assertEqual(case.catalog.ingest([moved], now=102)["errors"], [])
+        alias.unlink(missing_ok=True)
+        self.assertFalse(alias.exists())
+        self.assertFalse(alias.is_symlink())
+        case._reload()
+        item = case.rows(moved)[0]
+        current = item["assets"][FIRST + ":0"]
+        legacy = next(
+            asset
+            for asset in item["assets"].values()
+            if asset.get("library_path") == str(alias)
+        )
+        self.assertEqual(
+            self._assert_anchored_combined_owner(case, moved, new_source, accepted), key
+        )
+        self.assertEqual(legacy["source_path"], str(source))
+        self.assertEqual(current["torrent_instance"], incarnation)
+        self.assertIn(
+            {**incarnation, "source_path": str(source)}, current["retired_instances"]
+        )
+        self.assertEqual(legacy["native_label_binding"], binding)
+        self.assertIs(
+            case.media._identity._bound_label_current(item["assets"], legacy), current
+        )
+        return case, moved, source, new_source, alias, accepted, key
+
+    def test_relocated_deleted_external_receipt_quarantines_duplicate_progress(
+        self,
+    ) -> None:
+        """Keep prior canonical history when a relocated receipt has duplicate rows."""
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                case, moved, old_source, new_source, alias, accepted, key = (
+                    self._relocated_external_receipt_case()
+                )
+                before = self._history_state(case)
+                mapping = copy.deepcopy(
+                    case.catalog.state["torrents"][FIRST]["file_keys"]
+                )
+                first = copy.deepcopy(accepted)
+                first.update(
+                    episodeid=70, playcount=0, lastplayed="2026-01-03 12:00:00"
+                )
+                first["resume"]["position"] = 123
+                second = copy.deepcopy(first)
+                second["resume"]["position"] = 456
+                self.assertNotIn(
+                    "series:70",
+                    case.catalog.state["items"][key].get("native_observations", {}),
+                )
+                rows = [second, first] if reverse else [first, second]
+                case._import_alias_case(
+                    {"tvshows": self._shows(), "episodes": rows}, accepted=0
+                )
+                self.assertEqual(self._history_state(case), before)
+                self.assertEqual(
+                    self._assert_anchored_combined_owner(
+                        case, moved, new_source, accepted
+                    ),
+                    key,
+                )
+                self.assertNotIn(
+                    "series:70",
+                    case.catalog.state["items"][key].get("native_observations", {}),
+                )
+                case._reload()
+                self.assertEqual(self._history_state(case), before)
+                self.assertEqual(
+                    case.catalog.state["torrents"][FIRST]["file_keys"], mapping
+                )
+                self.assertEqual(case.catalog.find_path(new_source), key)
+                self.assertFalse(old_source.exists())
+                self.assertFalse(alias.exists())
+                self.assertFalse(alias.is_symlink())
+                self.assertTrue(new_source.is_file())
+
+    def test_relocated_deleted_external_receipt_retains_compatible_progress(
+        self,
+    ) -> None:
+        """Import newer compatible history through the same proven external receipt."""
+        case, moved, old_source, new_source, alias, accepted, key = (
+            self._relocated_external_receipt_case()
+        )
+        current_before = copy.deepcopy(
+            case.catalog.state["items"][key]["assets"][FIRST + ":0"]
+        )
+        other_before = self._history_state(case)
+        other_before.pop(key)
+        mapping = copy.deepcopy(case.catalog.state["torrents"][FIRST]["file_keys"])
+        newer = copy.deepcopy(accepted)
+        newer.update(episodeid=70, playcount=1, lastplayed="2026-01-03 12:00:00")
+        newer["resume"]["position"] = 456
+        case._import_alias_case(
+            {"tvshows": self._shows(), "episodes": [newer]}, accepted=1
+        )
+        self.assertEqual(
+            self._assert_anchored_combined_owner(case, moved, new_source, newer), key
+        )
+        item = case.rows(moved)[0]
+        current = item["assets"][FIRST + ":0"]
+        self.assertEqual(current["source_path"], str(new_source))
+        self.assertEqual(current["library_path"], current_before["library_path"])
+        self.assertEqual(
+            current["torrent_instance"], current_before["torrent_instance"]
+        )
+        self.assertEqual(
+            current["retired_instances"], current_before["retired_instances"]
+        )
+        self.assertTrue(
+            any(
+                asset.get("library_path") == str(alias)
+                and case.media._identity._bound_label_current(item["assets"], asset)
+                is current
+                for asset in item["assets"].values()
+            )
+        )
+        other_after = self._history_state(case)
+        other_after.pop(key)
+        self.assertEqual(other_after, other_before)
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], mapping)
+        saved = copy.deepcopy(case.catalog.state["items"])
+        case._reload()
+        self.assertEqual(case.catalog.state["items"], saved)
+        self.assertEqual(
+            self._assert_anchored_combined_owner(case, moved, new_source, newer), key
+        )
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], mapping)
+        self.assertFalse(old_source.exists())
+        self.assertFalse(alias.exists())
+        self.assertFalse(alias.is_symlink())
+        self.assertTrue(new_source.is_file())
