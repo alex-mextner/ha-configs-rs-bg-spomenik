@@ -1182,3 +1182,65 @@ def _renewed_label_witness(
 
 
 renewed_label_witness = _renewed_label_witness
+
+
+def _bound_label_current(assets: JsonObject, asset: JsonObject) -> JsonObject | None:
+    """Keep accepted label authority on its current proven torrent incarnation."""
+    current = assets.get(asset.get("superseded_asset_id"), asset)
+    if (
+        asset.get("superseded_by")
+        or current.get("superseded_by")
+        or current.get("superseded_asset_id")
+        or not _renewed_label_witness(current, asset, asset.get("native_label_binding"))
+    ):
+        return None
+    return current
+
+
+bound_label_current = _bound_label_current
+
+
+def _retained_movie_paths(asset: JsonObject) -> set[str]:
+    """Retain only source paths proved by the existing incarnation receipt guard."""
+    paths = {asset["source_path"]}
+    for row in asset.get("retired_instances", []):
+        source = row.get("source_path")
+        historical = {
+            "source_path": source,
+            "torrent_instance": {
+                field: row.get(field) for field in ("id", "daemon_epoch", "added_at")
+            },
+        }
+        if isinstance(source, str) and _retained_split_observation(asset, historical):
+            paths.add(source)
+    return paths
+
+
+retained_movie_paths = _retained_movie_paths
+
+
+def native_receipt_keys(items: JsonObject, file: str) -> set[str]:
+    """Select exact current receipt candidates without scanning path ownership."""
+    return {
+        key
+        for key, item in items.items()
+        if any(
+            row.get("library_path") == file
+            and _bound_label_current(item["assets"], row) is not None
+            for row in item.get("assets", {}).values()
+        )
+    }
+
+
+def native_file_asset(file: str, *, library_path: str | None = None) -> JsonObject:
+    """Retain the observed alias and its frozen raw target as existing provenance."""
+    return {
+        "source_path": file,
+        "library_path": library_path or file,
+        "torrent_hash": "",
+        "torrent_name": "Kodi",
+        "file_index": 0,
+        "completed_at": 0,
+        "available": False,
+        "legacy": True,
+    }

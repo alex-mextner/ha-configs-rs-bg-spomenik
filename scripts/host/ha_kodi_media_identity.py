@@ -586,18 +586,7 @@ def _native_combined_key(
     return key
 
 
-def native_file_asset(file: str, *, library_path: str | None = None) -> JsonObject:
-    """Retain the observed alias and its frozen raw target as existing provenance."""
-    return {
-        "source_path": file,
-        "library_path": library_path or file,
-        "torrent_hash": "",
-        "torrent_name": "Kodi",
-        "file_index": 0,
-        "completed_at": 0,
-        "available": False,
-        "legacy": True,
-    }
+native_file_asset = _parsing.native_file_asset
 
 
 def _asset_matches_path(asset: JsonObject, path: str | Path) -> bool:
@@ -1548,17 +1537,7 @@ def _reconcile_bound_native_label(
             return
 
 
-def _bound_label_current(assets: JsonObject, asset: JsonObject) -> JsonObject | None:
-    """Keep accepted label authority on its current proven torrent incarnation."""
-    current = assets.get(asset.get("superseded_asset_id"), asset)
-    if (
-        asset.get("superseded_by")
-        or current.get("superseded_by")
-        or current.get("superseded_asset_id")
-        or not _renewed_label_witness(current, asset, asset.get("native_label_binding"))
-    ):
-        return None
-    return current
+_bound_label_current = _parsing.bound_label_current
 
 
 def _native_label_source(
@@ -1659,20 +1638,7 @@ def retain_movie_path(
     metadata["year"] = item.get("year", 0)
 
 
-def _retained_movie_paths(asset: JsonObject) -> set[str]:
-    """Retain only source paths proved by the existing incarnation receipt guard."""
-    paths = {asset["source_path"]}
-    for row in asset.get("retired_instances", []):
-        source = row.get("source_path")
-        historical = {
-            "source_path": source,
-            "torrent_instance": {
-                field: row.get(field) for field in ("id", "daemon_epoch", "added_at")
-            },
-        }
-        if isinstance(source, str) and _retained_split_observation(asset, historical):
-            paths.add(source)
-    return paths
+_retained_movie_paths = _parsing.retained_movie_paths
 
 
 def resolve_native_path_metadata(
@@ -1898,14 +1864,15 @@ def _native_receipt_asset(
     item: JsonObject,
     file: str,
     instance: Callable[[JsonObject], JsonObject | None],
+    *,
+    owners: set[str],
 ) -> tuple[str, JsonObject] | None:
     """Bind a missing exact receipt path to its unique current mapped asset."""
     probe = Path(file)
     if (
         probe.exists()
         or probe.is_symlink()
-        or current_path_owners(state["items"], file) != {item["content_key"]}
-        or native_alias_unverified(state["items"], file)
+        or (owners and owners != {item["content_key"]})
     ):
         return None
     matches = {}
@@ -1921,21 +1888,42 @@ def _native_receipt_asset(
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
+def _native_plan_witness(
+    state: JsonObject,
+    file: str,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> tuple[JsonObject, tuple[str, JsonObject]] | None:
+    """Discover one mapped owner without discarding a retained relocated receipt."""
+    items = state["items"]
+    owners = current_path_owners(items, file)
+    if len(owners) > 1 or native_alias_unverified(items, file):
+        return None
+    probe = Path(file)
+    if not owners and (probe.exists() or probe.is_symlink()):
+        return None
+    matches = []
+    for key in owners or _parsing.native_receipt_keys(items, file):
+        item = items[key]
+        direct = _native_label_asset(state, item, file, instance) if owners else None
+        found = direct or _native_receipt_asset(
+            state, item, file, instance, owners=owners
+        )
+        if found is not None:
+            matches.append((item, found))
+    return matches[0] if len(matches) == 1 else None
+
+
 def _native_label_plan(
     state: JsonObject, metadata: JsonObject, file: str, torrents: Any
 ) -> JsonObject | None:
     """Freeze a mapped alias before admitting or refusing its observed identity."""
+    witness = _native_plan_witness(state, file, torrents.asset_instance)
+    if witness is None:
+        return None
+    item, (asset_key, asset) = witness
+    if file == asset["source_path"]:
+        return None
     items = state["items"]
-    owners = current_path_owners(items, file)
-    if len(owners) != 1 or native_alias_unverified(items, file):
-        return None
-    item = items[next(iter(owners))]
-    witness = _native_label_asset(state, item, file, torrents.asset_instance) or (
-        _native_receipt_asset(state, item, file, torrents.asset_instance)
-    )
-    if witness is None or file == witness[1]["source_path"]:
-        return None
-    asset_key, asset = witness
     continuing = {
         row["library_path"]
         for row in item["assets"].values()
@@ -1979,6 +1967,31 @@ def _native_label_plan(
     }
 
 
+def _native_plan_row_matches(
+    state: JsonObject,
+    owner: JsonObject,
+    file: str,
+    plan: JsonObject,
+    *,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> bool:
+    """Check receipt membership before validating a relevant row's witness."""
+    asset = owner["assets"][plan["asset_key"]]
+    if native_source_matches_path(asset, file):
+        return True
+    if file not in plan["continuing"] or native_alias_unverified(state["items"], file):
+        return False
+    witness = _native_receipt_asset(
+        state, owner, file, instance, owners=current_path_owners(state["items"], file)
+    )
+    return (
+        witness is not None
+        and witness[0] == plan["asset_key"]
+        and witness[1] is asset
+        and _parsing.native_plan_target(plan, file)
+    )
+
+
 def _native_plan_rows(
     state: JsonObject,
     rows: list[JsonObject],
@@ -1991,23 +2004,12 @@ def _native_plan_rows(
     owner = dict(state["items"][plan["origin"]])
     anchor = show_ids(owner)
     owner["show_provider_ids"] = anchor or show_ids(plan["probe"])
-    asset = owner["assets"][plan["asset_key"]]
     selected = []
     for row in rows:
         file = row.get("file")
         if not isinstance(file, str):
             continue
-        matches = native_source_matches_path(asset, file)
-        if not matches:
-            witness = _native_receipt_asset(state, owner, file, instance)
-            matches = (
-                witness is not None
-                and witness[0] == plan["asset_key"]
-                and witness[1] is asset
-                and file in plan["continuing"]
-                and _parsing.native_plan_target(plan, file)
-            )
-        if not matches:
+        if not _native_plan_row_matches(state, owner, file, plan, instance=instance):
             continue
         plan["files"].add(file)
         if file != plan["source"] and services["combined_name"](Path(file).name):
