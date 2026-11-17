@@ -1058,23 +1058,25 @@ def native_label_approval(
 
 
 def native_plan_target(plan: JsonObject, file: str | Path) -> bool:
-    """Compare both paths against the target frozen before any row is imported."""
+    """Resolve current paths before using fresh absence for a retained alias."""
     target = Path(plan["canonical_source"])
     probe = Path(file)
     try:
+        if Path(plan["source"]).resolve() != target:
+            return False
+        if probe.resolve() == target:
+            return True
         owned = plan["owned_link"]
+        owned_target = owned.get("target") if isinstance(owned, dict) else None
         owned_alias = (
             str(file) == plan["library_path"]
-            and isinstance(owned, dict)
-            and owned.get("target") == plan["source"]
+            and isinstance(owned_target, str)
+            and owned_target in plan["retained_sources"]
         )
-        retained = (
+        return (
             (str(file) in plan["continuing"] or owned_alias)
             and not probe.exists()
             and not probe.is_symlink()
-        )
-        return Path(plan["source"]).resolve() == target and (
-            probe.resolve() == target or retained
         )
     except (OSError, RuntimeError):
         return False
@@ -1116,3 +1118,67 @@ def native_label_continuation(plan: JsonObject, file: str, native: JsonObject) -
         native[field] == progress.get(field, 0)
         for field in ("position", "total", "playcount", "lastplayed")
     )
+
+
+def _retained_split_observation(asset: JsonObject, historical: JsonObject) -> bool:
+    current = asset.get("torrent_instance")
+    previous = historical.get("torrent_instance")
+    source = historical.get("source_path")
+    if source == asset.get("source_path") and previous == current:
+        return True
+    if (
+        not previous
+        or not current
+        or previous.get("added_at") != current.get("added_at")
+    ):
+        return False
+    if previous.get("daemon_epoch") == current.get("daemon_epoch") and previous.get(
+        "id"
+    ) != current.get("id"):
+        return False
+    return {**previous, "source_path": source} in asset.get("retired_instances", [])
+
+
+retained_split_observation = _retained_split_observation
+
+
+def _renewed_label_witness(
+    current: JsonObject, asset: JsonObject, binding: Any
+) -> bool:
+    """Validate a label receipt against the retained current-instance evidence."""
+    fields = {
+        "source_path",
+        "library_path",
+        "torrent_hash",
+        "file_index",
+        "torrent_instance",
+    }
+    if not isinstance(binding, dict) or set(binding) != fields:
+        return False
+    previous = binding["torrent_instance"]
+    if not isinstance(previous, dict) or set(previous) != {
+        "id",
+        "daemon_epoch",
+        "added_at",
+    }:
+        return False
+    return (
+        asset.get("legacy") is True
+        and isinstance(binding["source_path"], str)
+        and Path(binding["source_path"]).is_absolute()
+        and binding["source_path"] == asset.get("source_path")
+        and binding["library_path"] == asset.get("library_path")
+        and isinstance(binding["torrent_hash"], str)
+        and binding["torrent_hash"] == current.get("torrent_hash")
+        and type(binding["file_index"]) is int
+        and binding["file_index"] == current.get("file_index")
+        and type(previous["id"]) is int
+        and previous["id"] >= 0
+        and type(previous["added_at"]) is int
+        and previous["added_at"] > 0
+        and isinstance(previous["daemon_epoch"], str)
+        and _retained_split_observation(current, binding)
+    )
+
+
+renewed_label_witness = _renewed_label_witness

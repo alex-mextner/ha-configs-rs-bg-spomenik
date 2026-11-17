@@ -1188,23 +1188,7 @@ def _combined_content_aliases(item: JsonObject) -> list[str]:
     ]
 
 
-def _retained_split_observation(asset: JsonObject, historical: JsonObject) -> bool:
-    current = asset.get("torrent_instance")
-    previous = historical.get("torrent_instance")
-    source = historical.get("source_path")
-    if source == asset.get("source_path") and previous == current:
-        return True
-    if (
-        not previous
-        or not current
-        or previous.get("added_at") != current.get("added_at")
-    ):
-        return False
-    if previous.get("daemon_epoch") == current.get("daemon_epoch") and previous.get(
-        "id"
-    ) != current.get("id"):
-        return False
-    return {**previous, "source_path": source} in asset.get("retired_instances", [])
+_retained_split_observation = _parsing.retained_split_observation
 
 
 def _native_only_movie_alias(
@@ -1507,43 +1491,7 @@ def record_native_label(
     item.update(_combined_metadata(item, source))
 
 
-def _renewed_label_witness(
-    current: JsonObject, asset: JsonObject, binding: Any
-) -> bool:
-    """Validate a label receipt against the retained current-instance evidence."""
-    fields = {
-        "source_path",
-        "library_path",
-        "torrent_hash",
-        "file_index",
-        "torrent_instance",
-    }
-    if not isinstance(binding, dict) or set(binding) != fields:
-        return False
-    previous = binding["torrent_instance"]
-    if not isinstance(previous, dict) or set(previous) != {
-        "id",
-        "daemon_epoch",
-        "added_at",
-    }:
-        return False
-    return (
-        asset.get("legacy") is True
-        and isinstance(binding["source_path"], str)
-        and Path(binding["source_path"]).is_absolute()
-        and binding["source_path"] == asset.get("source_path")
-        and binding["library_path"] == asset.get("library_path")
-        and isinstance(binding["torrent_hash"], str)
-        and binding["torrent_hash"] == current.get("torrent_hash")
-        and type(binding["file_index"]) is int
-        and binding["file_index"] == current.get("file_index")
-        and type(previous["id"]) is int
-        and previous["id"] >= 0
-        and type(previous["added_at"]) is int
-        and previous["added_at"] > 0
-        and isinstance(previous["daemon_epoch"], str)
-        and _retained_split_observation(current, binding)
-    )
+_renewed_label_witness = _parsing.renewed_label_witness
 
 
 def retired_alias_owners(items: JsonObject, path: str | Path) -> set[str]:
@@ -1945,6 +1893,34 @@ def native_import_active(
     return False
 
 
+def _native_receipt_asset(
+    state: JsonObject,
+    item: JsonObject,
+    file: str,
+    instance: Callable[[JsonObject], JsonObject | None],
+) -> tuple[str, JsonObject] | None:
+    """Bind a missing exact receipt path to its unique current mapped asset."""
+    probe = Path(file)
+    if (
+        probe.exists()
+        or probe.is_symlink()
+        or current_path_owners(state["items"], file) != {item["content_key"]}
+        or native_alias_unverified(state["items"], file)
+    ):
+        return None
+    matches = {}
+    for row in item.get("assets", {}).values():
+        if row.get("library_path") != file:
+            continue
+        current = _bound_label_current(item["assets"], row)
+        if current is None:
+            continue
+        witness = _native_label_asset(state, item, current["source_path"], instance)
+        if witness is not None and witness[1] is current:
+            matches[witness[0]] = witness
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def _native_label_plan(
     state: JsonObject, metadata: JsonObject, file: str, torrents: Any
 ) -> JsonObject | None:
@@ -1954,7 +1930,9 @@ def _native_label_plan(
     if len(owners) != 1 or native_alias_unverified(items, file):
         return None
     item = items[next(iter(owners))]
-    witness = _native_label_asset(state, item, file, torrents.asset_instance)
+    witness = _native_label_asset(state, item, file, torrents.asset_instance) or (
+        _native_receipt_asset(state, item, file, torrents.asset_instance)
+    )
     if witness is None or file == witness[1]["source_path"]:
         return None
     asset_key, asset = witness
@@ -1982,6 +1960,7 @@ def _native_label_plan(
         "canonical_source": canonical_source,
         "library_path": asset.get("library_path"),
         "owned_link": copy.deepcopy(asset.get("owned_link")),
+        "retained_sources": _retained_movie_paths(asset),
         "asset_key": asset_key,
         "torrent_hash": asset["torrent_hash"],
         "file_index": asset["file_index"],
@@ -2001,7 +1980,12 @@ def _native_label_plan(
 
 
 def _native_plan_rows(
-    state: JsonObject, rows: list[JsonObject], plan: JsonObject, services: JsonObject
+    state: JsonObject,
+    rows: list[JsonObject],
+    plan: JsonObject,
+    services: JsonObject,
+    *,
+    instance: Callable[[JsonObject], JsonObject | None],
 ) -> list[JsonObject]:
     """Refuse incompatible claims without poisoning an established source owner."""
     owner = dict(state["items"][plan["origin"]])
@@ -2011,7 +1995,19 @@ def _native_plan_rows(
     selected = []
     for row in rows:
         file = row.get("file")
-        if not isinstance(file, str) or not native_source_matches_path(asset, file):
+        if not isinstance(file, str):
+            continue
+        matches = native_source_matches_path(asset, file)
+        if not matches:
+            witness = _native_receipt_asset(state, owner, file, instance)
+            matches = (
+                witness is not None
+                and witness[0] == plan["asset_key"]
+                and witness[1] is asset
+                and file in plan["continuing"]
+                and _parsing.native_plan_target(plan, file)
+            )
+        if not matches:
             continue
         plan["files"].add(file)
         if file != plan["source"] and services["combined_name"](Path(file).name):
@@ -2033,8 +2029,6 @@ def _native_plan_candidates(
     previous_edits = dict(services["edits"])
     try:
         for row in rows:
-            if row["file"] not in plan["aliases"]:
-                continue
             probe = copy.deepcopy(plan["probe"])
             metadata, native = services["metadata"](row), services["native"](row)
             observation = {
@@ -2047,6 +2041,8 @@ def _native_plan_candidates(
                 "reset_rank": _parsing.native_row_reset(row, probe, native),
             }
             candidates["evidence"].append(copy.deepcopy(observation))
+            if row["file"] not in plan["aliases"]:
+                continue
             services["edits"].clear()
             _restored, observation["accepted"] = services["apply"](
                 row, "series", probe, native, restore=False
@@ -2122,7 +2118,9 @@ def prepare_native_label_plans(
             services["edits"].clear()
             _arbitrate_native_plan(
                 state,
-                _native_plan_rows(state, rows, plan, services),
+                _native_plan_rows(
+                    state, rows, plan, services, instance=torrents.asset_instance
+                ),
                 batch,
                 plan,
                 services,
