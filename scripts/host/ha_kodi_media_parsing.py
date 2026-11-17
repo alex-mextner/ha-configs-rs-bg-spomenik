@@ -1260,9 +1260,7 @@ def native_retired_history_match(
     probe = Path(path)
     if metadata.get("ambiguous") is not False or probe.exists() or probe.is_symlink():
         return False
-    incoming, existing = show_ids(metadata), show_ids(retained)
-    if not any(incoming[key] != existing[key] for key in incoming.keys() & existing):
-        return False
+    incoming = show_ids(metadata)
     pending = request["pending"] or {}
     return any(
         plan["origin"] == retained["content_key"]
@@ -1270,5 +1268,9 @@ def native_retired_history_match(
         and str(path) in plan["files"]
         and not plan["conflict"]
         and pending.get("observation") in plan["refused"]
+        and any(
+            incoming[key] != plan["initial_show_ids"][key]
+            for key in incoming.keys() & plan["initial_show_ids"].keys()
+        )
         for plan in pending.get("plans", {}).values()
     )
