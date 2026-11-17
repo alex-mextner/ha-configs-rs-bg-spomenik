@@ -1713,7 +1713,9 @@ def _native_retired_history_only(
     return (
         retained is not None
         and retired_alias_owners(items, path) == {retained["content_key"]}
-        and _previous_matches(metadata, retained)
+        and _parsing.native_retired_history_match(
+            metadata, retained, path, request, previous_matches=_previous_matches
+        )
         and _retired_native_label_source(request["state"], metadata, path, instance)
         is None
     )
@@ -1975,19 +1977,18 @@ def _native_plan_row_matches(
     *,
     instance: Callable[[JsonObject], JsonObject | None],
 ) -> bool:
-    """Check receipt membership before validating a relevant row's witness."""
+    """Require one global receipt witness after the cheap membership check."""
     asset = owner["assets"][plan["asset_key"]]
     if native_source_matches_path(asset, file):
         return True
-    if file not in plan["continuing"] or native_alias_unverified(state["items"], file):
+    if file not in plan["continuing"]:
         return False
-    witness = _native_receipt_asset(
-        state, owner, file, instance, owners=current_path_owners(state["items"], file)
-    )
+    witness = _native_plan_witness(state, file, instance)
     return (
         witness is not None
-        and witness[0] == plan["asset_key"]
-        and witness[1] is asset
+        and witness[0]["content_key"] == owner["content_key"]
+        and witness[1][0] == plan["asset_key"]
+        and witness[1][1] is asset
         and _parsing.native_plan_target(plan, file)
     )
 
