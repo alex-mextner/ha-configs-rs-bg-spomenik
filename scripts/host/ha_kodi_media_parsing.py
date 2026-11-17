@@ -1244,3 +1244,31 @@ def native_file_asset(file: str, *, library_path: str | None = None) -> JsonObje
         "available": False,
         "legacy": True,
     }
+
+
+def native_retired_history_match(
+    metadata: JsonObject,
+    retained: JsonObject,
+    path: str | Path,
+    request: JsonObject,
+    *,
+    previous_matches: Callable[[JsonObject, JsonObject], bool],
+) -> bool:
+    """Keep explicit conflicting history separate from a missing receipt's owner."""
+    if previous_matches(metadata, retained):
+        return True
+    probe = Path(path)
+    if metadata.get("ambiguous") is not False or probe.exists() or probe.is_symlink():
+        return False
+    incoming, existing = show_ids(metadata), show_ids(retained)
+    if not any(incoming[key] != existing[key] for key in incoming.keys() & existing):
+        return False
+    pending = request["pending"] or {}
+    return any(
+        plan["origin"] == retained["content_key"]
+        and str(path) in plan["continuing"]
+        and str(path) in plan["files"]
+        and not plan["conflict"]
+        and pending.get("observation") in plan["refused"]
+        for plan in pending.get("plans", {}).values()
+    )
