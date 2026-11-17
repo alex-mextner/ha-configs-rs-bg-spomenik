@@ -1394,13 +1394,12 @@ class NativeIdentityClaimTests(unittest.TestCase):
         self.assertFalse(alias.is_symlink())
         self.assertTrue(new_source.is_file())
 
-    def _second_relocated_shared_receipt(
-        self, case: Any, first: dict, shared: Path
-    ) -> dict[str, Any]:
-        """Admit the same external label on a second, physically distinct source."""
+    def _second_relocated_shared_receipt(self, shared: Path) -> dict[str, Any]:
+        """Admit and save the second receipt in its own real catalogue."""
+        case = self._new_case()
         torrent = case.torrent(SECOND, "Show", ["Show.S01E02.mkv"])
         case._migration_instance(torrent, 8)
-        self.assertEqual(case.catalog.ingest([first, torrent], now=103)["errors"], [])
+        self.assertEqual(case.catalog.ingest([torrent], now=103)["errors"], [])
         source = case.download / "Show.S01E02.mkv"
         raw = case._migration_episode(
             source, "Show", native_id=80, position=211, count=0
@@ -1409,7 +1408,13 @@ class NativeIdentityClaimTests(unittest.TestCase):
         case._import_alias_case(
             {"tvshows": self._shows(), "episodes": [raw]}, accepted=1
         )
-        alias, accepted = case._projection_alias(source)
+        self.assertFalse(shared.exists())
+        self.assertFalse(shared.is_symlink())
+        shared.symlink_to(source)
+        accepted = case._migration_episode(
+            shared, "Show", native_id=81, position=211, count=0
+        )
+        alias = Path(accepted["file"])
         self.assertEqual(alias, shared)
         accepted.update(episodeid=81, tvshowid=10, lastplayed="2026-01-03 12:00:00")
         accepted["resume"]["position"] = 211
@@ -1432,7 +1437,7 @@ class NativeIdentityClaimTests(unittest.TestCase):
                 current, moved, new_source
             )
         )
-        self.assertEqual(case.catalog.ingest([first, moved], now=104)["errors"], [])
+        self.assertEqual(case.catalog.ingest([moved], now=104)["errors"], [])
         self.assertFalse(source.exists())
         self.assertTrue(new_source.is_file())
         current = case.rows(moved)[0]["assets"][SECOND + ":0"]
@@ -1440,10 +1445,29 @@ class NativeIdentityClaimTests(unittest.TestCase):
         self.assertIn(
             {**incarnation, "source_path": str(source)}, current["retired_instances"]
         )
-        return {"torrent": moved, "source": new_source, "key": key}
+        saved = copy.deepcopy(case.catalog.state)
+        case.catalog.save()
+        case._reload()
+        self.assertEqual(case.catalog.state, saved)
+        item = case.rows(moved)[0]
+        current = item["assets"][SECOND + ":0"]
+        legacy = next(
+            asset
+            for asset in item["assets"].values()
+            if asset.get("library_path") == str(shared)
+        )
+        self.assertIs(
+            case.media._identity._bound_label_current(item["assets"], legacy), current
+        )
+        return {
+            "torrent": moved,
+            "source": new_source,
+            "key": key,
+            "state": copy.deepcopy(case.catalog.state),
+        }
 
     def _competing_relocated_receipt_case(self) -> dict[str, Any]:
-        """Create two genuine current receipts for B and only one for A."""
+        """Compose independently admitted saved receipts into a collision state."""
         case, first, _old_source, first_source, shared, accepted, first_key = (
             self._relocated_external_receipt_case()
         )
@@ -1457,8 +1481,14 @@ class NativeIdentityClaimTests(unittest.TestCase):
         case._import_alias_case(
             {"tvshows": self._shows(), "episodes": [admitted]}, accepted=1
         )
-        second = self._second_relocated_shared_receipt(case, first, shared)
+        second = self._second_relocated_shared_receipt(shared)
         self.assertNotEqual(first_key, second["key"])
+        # Compose retained history; ordinary same-catalogue ingress rejects B.
+        for collection in ("items", "torrents", "sources"):
+            incoming = second["state"][collection]
+            self.assertFalse(set(case.catalog.state[collection]) & set(incoming))
+            case.catalog.state[collection].update(copy.deepcopy(incoming))
+        case.catalog.save()
         for alias in (unique, shared):
             alias.unlink(missing_ok=True)
             self.assertFalse(alias.exists())
@@ -1571,3 +1601,90 @@ class NativeIdentityClaimTests(unittest.TestCase):
                 self.assertEqual(
                     case.catalog.find_path(setup["second"]["source"]), second_key
                 )
+
+    def _numbered_receipt_history_outcome(self, *, newer_first: bool) -> dict[str, Any]:
+        """Keep a refused supplemental identity out of the retained history."""
+        case, moved, _old_source, source, _alias, accepted, key = (
+            self._relocated_external_receipt_case()
+        )
+        before = self._history_state(case)
+        self.assertEqual(case.media._identity.show_ids(before[key]), {"tvdb": "10"})
+        self.assertTrue(key.startswith("file:"))
+        mapping = copy.deepcopy(case.catalog.state["torrents"][FIRST]["file_keys"])
+        older = copy.deepcopy(accepted)
+        older.update(
+            episodeid=70,
+            tvshowid=62,
+            season=1,
+            episode=1,
+            lastplayed="2026-01-03 12:00:00",
+        )
+        older["resume"]["position"] = 211
+        newer = copy.deepcopy(older)
+        newer.update(episodeid=71, tvshowid=61, lastplayed="2026-01-04 12:00:00")
+        newer["resume"]["position"] = 456
+        controller, writes = case._controller(
+            {
+                "tvshows": self._shows(),
+                "episodes": [newer, older] if newer_first else [older, newer],
+            }
+        )
+        try:
+            result = controller.import_library(restore=False)
+        finally:
+            controller.close()
+        self.assertEqual(result["episodes"], 1)
+        self.assertEqual(writes, [])
+        item = case.rows(moved)[0]
+        self.assertEqual(item["content_key"], key)
+        self.assertEqual(set(case.catalog.state["items"]), set(before))
+        self.assertEqual(
+            case.media._identity.show_ids(item), {"tvdb": "10", "imdb": "ttA"}
+        )
+        self.assertTrue(item["ambiguous"])
+        self.assertEqual((item["season"], item["episode"]), (None, None))
+        self.assertEqual(
+            item["progress"],
+            {
+                **newer["resume"],
+                "playcount": newer["playcount"],
+                "lastplayed": case.media._played_at(newer["lastplayed"]),
+            },
+        )
+        self.assertEqual(item["assets"], before[key]["assets"])
+        self.assertEqual(case.catalog.find_path(source), key)
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], mapping)
+        self.assertIn("series:71", item["native_observations"])
+        self.assertFalse(
+            any(
+                "series:70" in row.get("native_observations", {})
+                for row in case.catalog.state["items"].values()
+            )
+        )
+        before.pop(key)
+        others = self._history_state(case)
+        others.pop(key)
+        self.assertEqual(others, before)
+        saved = copy.deepcopy(case.catalog.state["items"])
+        case._reload()
+        self.assertEqual(case.catalog.state["items"], saved)
+        self.assertEqual(case.catalog.find_path(source), key)
+        self.assertEqual(case.catalog.state["torrents"][FIRST]["file_keys"], mapping)
+        return {
+            "episodes": result["episodes"],
+            "item_count": len(saved),
+            "show_ids": case.media._identity.show_ids(item),
+            "progress": copy.deepcopy(item["progress"]),
+            "ambiguous": item["ambiguous"],
+            "numbering": (item["season"], item["episode"]),
+        }
+
+    def test_numbered_refusal_uses_frozen_owner_identity_in_both_orders(self) -> None:
+        """Preserve the same winning history before and after ID enrichment."""
+        outcomes = []
+        for newer_first in (False, True):
+            with self.subTest(newer_first=newer_first):
+                outcomes.append(
+                    self._numbered_receipt_history_outcome(newer_first=newer_first)
+                )
+        self.assertEqual(outcomes[0], outcomes[1])

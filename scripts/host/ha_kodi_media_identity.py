@@ -1964,6 +1964,7 @@ def _native_label_plan(
         "conflict": False,
         "probe": probe,
         "initial_history": _native_plan_history(previous),
+        "initial_show_ids": show_ids(item),
         "target_existed": target["content_key"] in items,
         "context": context,
     }
