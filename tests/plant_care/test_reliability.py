@@ -594,6 +594,7 @@ class ReliabilityTests(unittest.TestCase):
         now = START + 13 * 3600
         previous = {
             "source_identity": "sensor.soil",
+            "raw_source_identity": "sensor.raw",
             "last_observed_value": 50,
             "last_value_change_at": now - 300,
             "last_source_value": 150,
@@ -683,6 +684,40 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(record["reliability_incident_reason"], "saturated")
         self.assertEqual(record["reliability_invalid_intervals"], [[START, None]])
         self.assertEqual(record["reliability_incident_value_changed_at"], START)
+
+    def test_legacy_raw_clock_uses_current_history_after_loader_rewrites_identity(
+        self,
+    ) -> None:
+        now = START + 13 * 3600
+        previous = {
+            "source_identity": "sensor.soil",
+            "last_observed_value": 50,
+            "last_value_change_at": now - 300,
+            "adc_identity": "sensor.raw",
+            "adc_samples": [[now - 300, 150]],
+            "last_source_value": 150,
+            "last_source_change_at": START,
+        }
+        record = state_machine.evaluate(previous, sample(now, 51, 150), now)
+        self.assertTrue(record["reliability_valid"])
+        self.assertEqual(record["last_source_change_at"], now - 300)
+
+    def test_new_raw_mapping_bootstraps_matching_known_frozen_history(self) -> None:
+        now = START + 13 * 3600
+        previous = {
+            "source_identity": "sensor.soil",
+            "last_observed_value": 50,
+            "last_value_change_at": now - 300,
+            "raw_source_identity": "sensor.old",
+            "adc_identity": "sensor.raw",
+            "adc_samples": [[START, 150]],
+            "last_source_value": 150,
+            "last_source_change_at": now - 300,
+        }
+        record = state_machine.evaluate(previous, sample(now, 51, 150), now)
+        self.assertFalse(record["reliability_valid"])
+        self.assertEqual(record["reliability_incident_reason"], "raw_unchanged")
+        self.assertEqual(record["reliability_invalid_intervals"], [[START, None]])
 
 
 if __name__ == "__main__":

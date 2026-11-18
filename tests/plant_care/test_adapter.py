@@ -6,7 +6,7 @@
 
 import importlib.util
 import unittest
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -126,6 +126,64 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reading["raw_source_identity"])
         self.assertIsNone(reading["raw_source_value"])
         self.assertEqual(reading["sample_at"], sampled.timestamp())
+
+    async def test_changed_raw_mapping_loads_history_before_reliability(self) -> None:
+        sampled = datetime.now(UTC)
+        recent = sampled - timedelta(minutes=10)
+        old_clock = (sampled - timedelta(hours=13)).timestamp()
+
+        def state(value: str, at: datetime) -> SimpleNamespace:
+            return SimpleNamespace(
+                state=value,
+                attributes={"sampled_at": at.isoformat()},
+                last_updated=at,
+                last_reported=at,
+            )
+
+        self.hass.data["adaptive_plant"] = {"a": self.plant}
+        self.manager.config["freshness_sources"] = {"sensor.smooth": "sensor.new_raw"}
+        states = {
+            "sensor.smooth": state("50", sampled),
+            "sensor.new_raw": state("180", sampled),
+        }
+        self.hass.states.get = states.get
+        # A legacy record has no explicit raw_source_identity. Recorder loading
+        # replaces adc_identity before the real reliability evaluation runs.
+        self.manager.records["a"] = {
+            "status": "ok",
+            "source_identity": "sensor.smooth",
+            "last_observed_value": 50,
+            "last_value_change_at": recent.timestamp(),
+            "last_source_value": 180,
+            "last_source_change_at": old_clock,
+            "adc_identity": "sensor.old_raw",
+            "adc_samples": [[old_clock, 180]],
+        }
+        recorded = {
+            "sensor.smooth": [state("50", recent), state("50", sampled)],
+            "sensor.new_raw": [state("180", recent), state("180", sampled)],
+        }
+        recorder = SimpleNamespace(
+            async_add_executor_job=AsyncMock(return_value=recorded)
+        )
+        with (
+            patch(
+                "custom_components.plant_care_alerts.get_instance",
+                return_value=recorder,
+            ),
+            patch(
+                "custom_components.plant_care_alerts.dt_util.utcnow",
+                return_value=sampled,
+            ),
+        ):
+            await self.manager.async_refresh()
+        recorder.async_add_executor_job.assert_awaited_once()
+        self.manager.add_entities.assert_called_once()
+        current = self.manager.records["a"]
+        self.assertTrue(current["reliability_valid"])
+        self.assertNotEqual(current["status"], "sensor_error")
+        self.assertEqual(current["raw_source_identity"], "sensor.new_raw")
+        self.assertEqual(current["last_source_change_at"], recent.timestamp())
 
     async def test_options_reload_preserves_record(self) -> None:
         self.hass.data["adaptive_plant"] = {}

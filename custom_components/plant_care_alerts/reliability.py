@@ -104,14 +104,17 @@ def _initial_state(previous: dict, reading: dict, now: float) -> dict:
 def _raw_clock(state: dict, previous: dict, reading: dict, now: float) -> None:
     """Keep an absent configured raw channel distinct from an unmapped index."""
     identity = reading.get("raw_source_identity")
-    previous_identity = previous.get(
-        "raw_source_identity", previous.get("adc_identity", identity)
-    )
+    previous_identity = previous.get("raw_source_identity")
     state["raw_source_identity"] = identity
     if identity is None or previous_identity != identity:
         state.update(last_source_value=None, last_source_change_at=None)
+    if identity is None:
         return
-    if state.get("last_source_change_at") is None and _same_source(previous, reading):
+    if (
+        state.get("last_source_change_at") is None
+        and _same_source(previous, reading)
+        and previous.get("adc_identity") == identity
+    ):
         raw, changed = history_clock(previous.get("adc_samples", []), now)
         if changed is not None:
             state.update(last_source_value=raw, last_source_change_at=changed)
