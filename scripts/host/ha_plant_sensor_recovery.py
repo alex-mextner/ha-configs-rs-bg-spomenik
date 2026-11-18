@@ -1035,7 +1035,7 @@ def remote_failure(error: subprocess.CalledProcessError) -> tuple[dict, bool]:
             "permission denied",
             "host key verification failed",
             "remote host identification has changed",
-            "no such identity",
+            "too many authentication failures",
         )
     )
     temporary = error.returncode == SSH_CONNECTION_FAILED and not denied

@@ -642,6 +642,22 @@ class RecoveryTests(unittest.TestCase):
             )
         assert result["status"] == "interrupted"
 
+    def test_pre_session_cancellation_marker_alone_blocks_launch(self) -> None:
+        identity = "e" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        directory.mkdir(parents=True)
+        (directory / "cancelled").touch()
+        with patch.object(
+            module.subprocess, "run", return_value=self.unit_response(identity)
+        ) as run:
+            result = module.SystemBackend(Path(self.tmp.name)).launch(
+                {"id": identity, "actions": []}, snapshot()
+            )
+        assert result["status"] == "interrupted"
+        assert run.call_count == 1
+        assert run.call_args.args[0][:3] == ["/usr/bin/systemctl", "--user", "show"]
+        assert not (directory / "host_receipt.json").exists()
+
     def test_pre_session_cancellation_is_persisted_and_never_dispatched(self) -> None:
         identity = "d" * 20
         directory = Path(self.tmp.name) / "incidents" / identity
@@ -677,9 +693,23 @@ class RecoveryTests(unittest.TestCase):
         ssh_auth = subprocess.CalledProcessError(
             255, "ssh", stderr="ultra@odroid: Permission denied (publickey)."
         )
-        assert module.operation_failure(refused)["status"] == "deferred"
-        assert module.operation_failure(configuration)["status"] == "blocked"
-        assert module.operation_failure(ssh_auth)["status"] == "blocked"
+        auth_limit = subprocess.CalledProcessError(
+            255, "ssh", stderr="Received disconnect: Too many authentication failures"
+        )
+        optional_identity = subprocess.CalledProcessError(
+            255,
+            "ssh",
+            stderr="no such identity: missing-key: No such file\nConnection reset by peer",
+        )
+        for error, expected in (
+            (refused, "deferred"),
+            (configuration, "blocked"),
+            (ssh_auth, "blocked"),
+            (auth_limit, "blocked"),
+            (optional_identity, "deferred"),
+        ):
+            with self.subTest(expected=expected, stderr=error.stderr):
+                assert module.operation_failure(error)["status"] == expected
 
     def test_fresh_remote_budget_covers_http_work_and_records_completion(self) -> None:
         backend = module.SystemBackend(Path(self.tmp.name))
