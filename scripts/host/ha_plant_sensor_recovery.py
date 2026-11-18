@@ -238,7 +238,15 @@ class Controller:
             try:
                 incident["launch_receipt"] = self.backend.reconcile(incident)
             except OPERATION_ERRORS as error:
-                incident["launch_reconcile_error"] = type(error).__name__
+                previous = incident.get("launch_receipt", {})
+                incident["launch_receipt"] = {
+                    **previous,
+                    "status": "unknown",
+                    "last_known_status": previous.get(
+                        "last_known_status", previous.get("status")
+                    ),
+                    "error": type(error).__name__,
+                }
             self._save(state)
         receipt = incident.get("launch_receipt", {"status": "unknown"})
         if receipt.get("status") in {

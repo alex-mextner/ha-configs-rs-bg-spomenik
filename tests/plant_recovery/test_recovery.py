@@ -135,6 +135,17 @@ class RecoveryTests(unittest.TestCase):
         assert self.backend.actions.count("launch") == 1
         assert "reconcile" in self.backend.actions
 
+    def test_failed_liveness_check_does_not_reuse_a_stale_started_receipt(self) -> None:
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        self.controller.tick(snapshot(), 2600)
+        with patch.object(self.backend, "reconcile", side_effect=TimeoutError):
+            result = self.controller.tick(snapshot(), 3200)
+        assert result["status"] == "launch_pending"
+        assert result["launch"]["status"] == "unknown"
+        assert result["launch"]["last_known_status"] == "started"
+        assert self.backend.actions.count("launch") == 1
+
     def test_reason_change_does_not_create_new_incident(self) -> None:
         self.controller.tick(snapshot(), 2000)
         self.controller.tick(snapshot(reason="unchanged"), 2300)
