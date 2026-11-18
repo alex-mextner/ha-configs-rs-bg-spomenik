@@ -4,11 +4,13 @@
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 SOURCE = (
     Path(__file__).resolve().parents[2] / "scripts/host/ha_plant_sensor_recovery.py"
@@ -92,6 +94,49 @@ class RecoveryTests(unittest.TestCase):
         self.backend = Backend()
         self.controller = module.Controller(self.path, self.backend)
 
+    def unit_response(
+        self, identity: str, *, active: bool = False
+    ) -> subprocess.CompletedProcess:
+        """Use the real systemctl show fields for a manager-owned repair unit."""
+        state = "active" if active else "inactive"
+        pid = 123 if active else 0
+        fields = f"LoadState=loaded\nActiveState={state}\nMainPID={pid}\nControlGroup=/user.slice/omp.slice/ha-plant-omp-{identity}.service\n"
+        return subprocess.CompletedProcess([], 0, fields)
+
+    def session_directory(self, identity: str, *, final: bool = False) -> Path:
+        """Write one valid native root conversation, optionally with a normal exit."""
+        directory = Path(self.tmp.name) / "incidents" / identity
+        (directory / "sessions").mkdir(parents=True)
+        entries = [
+            {"type": "session", "id": "saved"},
+            {
+                "type": "message",
+                "message": {"role": "user", "content": "Repair sensor"},
+            },
+        ]
+        if final:
+            entries.extend(
+                [
+                    {
+                        "type": "message",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "Recorded diagnosis"}],
+                            "stopReason": "stop",
+                        },
+                    },
+                    {
+                        "type": "custom",
+                        "customType": "session_exit",
+                        "data": {"kind": "normal", "pendingToolCalls": []},
+                    },
+                ]
+            )
+        (directory / "sessions/main.jsonl").write_text(
+            "\n".join(json.dumps(entry) for entry in entries) + "\n"
+        )
+        return directory
+
     def test_unresolved_cap_gets_two_real_refreshes_then_one_omp(self) -> None:
         self.controller.tick(snapshot(), 2000)
         self.controller.tick(snapshot(), 2299)
@@ -145,6 +190,36 @@ class RecoveryTests(unittest.TestCase):
         assert result["launch"]["status"] == "unknown"
         assert result["launch"]["last_known_status"] == "started"
         assert self.backend.actions.count("launch") == 1
+
+    def test_transport_failure_does_not_consume_confirmed_first_aid_budget(
+        self,
+    ) -> None:
+        with patch.object(self.backend, "refresh", side_effect=TimeoutError):
+            for now in (2000, 2300, 2600):
+                self.controller.tick(snapshot(), now)
+        state = json.loads(self.path.read_text())
+        incident = state["incidents"][state["active"]]
+        assert incident["refresh_attempts"] == 0
+        assert "launch" not in self.backend.actions
+        self.controller.tick(snapshot(), 2900)
+        assert self.backend.actions == ["refresh"]
+
+    def test_host_records_real_exit_without_inspection_calls(self) -> None:
+        directory = Path(self.tmp.name)
+        with (
+            patch.object(module.subprocess, "Popen") as spawn,
+            patch.object(module.subprocess, "run", side_effect=TimeoutError) as inspect,
+        ):
+            process = spawn.return_value.__enter__.return_value
+            process.pid = 321
+            process.wait.return_value = 0
+            result = module.run_omp_process(
+                directory, ["omp", "--print", "authorized prompt"]
+            )
+        assert result["status"] == "process_exited"
+        assert result["exit_code"] == 0
+        assert inspect.call_count == 0
+        assert spawn.call_count == 1
 
     def test_reason_change_does_not_create_new_incident(self) -> None:
         self.controller.tick(snapshot(), 2000)
@@ -214,20 +289,31 @@ class RecoveryTests(unittest.TestCase):
 
     def test_live_omp_is_not_terminated_when_result_file_appears(self) -> None:
         identity = "1" * 20
-        directory = Path(self.tmp.name) / "incidents" / identity
-        (directory / "sessions").mkdir(parents=True)
-        (directory / "sessions/session.jsonl").write_text("{}")
-        (directory / "result.md").write_text("report drafted before OMP finishes")
-        response = subprocess.CompletedProcess(
-            [],
-            0,
-            json.dumps([{"name": "omp-plant-repair-" + identity, "terminated": False}]),
+        directory = self.session_directory(identity, final=True)
+        (directory / "result.md").write_text("A draft report is not process exit")
+        (directory / "host_receipt.json").write_text(
+            json.dumps(
+                {
+                    "status": "started",
+                    "boot_id": "current",
+                    "runner_pid": 123,
+                    "omp_pid": 456,
+                }
+            )
         )
-        with patch.object(module.subprocess, "run", return_value=response):
-            receipt = module.SystemBackend(Path(self.tmp.name)).reconcile(
+        with (
+            patch.object(
+                module.subprocess,
+                "run",
+                return_value=self.unit_response(identity, active=True),
+            ),
+            patch.object(module, "process_in_unit", return_value=True, create=True),
+            patch.object(module, "boot_id", return_value="current"),
+        ):
+            result = module.SystemBackend(Path(self.tmp.name)).reconcile(
                 {"id": identity}
             )
-        assert receipt["status"] == "started"
+        assert result["status"] == "started"
 
     def test_failed_empty_launch_is_retryable_after_all_identities_are_absent(
         self,
@@ -236,55 +322,33 @@ class RecoveryTests(unittest.TestCase):
         directory = Path(self.tmp.name) / "incidents" / identity
         directory.mkdir(parents=True)
         (directory / "host_receipt.json").write_text(json.dumps({"status": "unknown"}))
-        responses = [
-            subprocess.CompletedProcess([], 0, "[]"),
-            subprocess.CompletedProcess(
-                [],
-                0,
-                "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n",
-            ),
-        ]
-        with patch.object(module.subprocess, "run", side_effect=responses):
-            receipt = module.SystemBackend(Path(self.tmp.name)).reconcile(
+        with patch.object(
+            module.subprocess, "run", return_value=self.unit_response(identity)
+        ):
+            result = module.SystemBackend(Path(self.tmp.name)).reconcile(
                 {"id": identity}
             )
-        assert receipt["status"] == "not_started"
-        assert receipt["retry_unit"] == "ha-plant-omp-" + identity + ".service"
+        assert result["status"] == "not_started"
+        assert result["retry_unit"] == "ha-plant-omp-" + identity + ".service"
 
     def test_reboot_can_resume_exactly_one_root_session_once(self) -> None:
         identity = "3" * 20
-        directory = Path(self.tmp.name) / "incidents" / identity
-        (directory / "sessions").mkdir(parents=True)
-        session = directory / "sessions/main.jsonl"
-        session.write_text(
-            json.dumps({"type": "session", "id": "saved-main"})
-            + "\n"
-            + json.dumps(
-                {
-                    "type": "message",
-                    "message": {"role": "user", "content": "Repair sensor"},
-                }
-            )
-            + "\n"
-        )
+        directory = self.session_directory(identity)
+        (directory / "result.md").write_text("Draft report before final validation")
         (directory / "host_receipt.json").write_text(
             json.dumps({"status": "started", "boot_id": "old-boot"})
         )
-        responses = [
-            subprocess.CompletedProcess([], 0, "[]"),
-            subprocess.CompletedProcess(
-                [], 0, "LoadState=not-found\nActiveState=inactive\n"
-            ),
-        ]
         with (
-            patch.object(module.subprocess, "run", side_effect=responses),
-            patch.object(module, "boot_id", return_value="new-boot", create=True),
+            patch.object(
+                module.subprocess, "run", return_value=self.unit_response(identity)
+            ),
+            patch.object(module, "boot_id", return_value="new-boot"),
         ):
-            receipt = module.SystemBackend(Path(self.tmp.name)).reconcile(
+            result = module.SystemBackend(Path(self.tmp.name)).reconcile(
                 {"id": identity}
             )
-        assert receipt["status"] == "resume_available"
-        assert receipt["resume_session"] == str(session)
+        assert result["status"] == "resume_available"
+        assert result["resume_session"] == str(directory / "sessions/main.jsonl")
 
     def test_reboot_does_not_resume_completed_or_explicitly_stopped_turn(self) -> None:
         session = Path(self.tmp.name) / "main.jsonl"
@@ -329,23 +393,190 @@ class RecoveryTests(unittest.TestCase):
             )
             assert not module.session_unfinished(session)
 
-    def test_same_boot_missing_process_does_not_override_user_stop(self) -> None:
-        identity = "4" * 20
+    def test_failed_resume_dispatch_can_retry_the_same_pending_claim(self) -> None:
+        identity = "5" * 20
         directory = Path(self.tmp.name) / "incidents" / identity
         (directory / "sessions").mkdir(parents=True)
-        (directory / "sessions/main.jsonl").write_text('{"type":"session"}\n')
+        session = directory / "sessions/main.jsonl"
+        entries = [
+            {"type": "session", "id": "saved"},
+            {
+                "type": "message",
+                "message": {"role": "user", "content": "Repair sensor"},
+            },
+        ]
+        session.write_text("\n".join(json.dumps(entry) for entry in entries) + "\n")
+        (directory / "host_receipt.json").write_text(
+            json.dumps({"status": "started", "boot_id": "old-boot"})
+        )
+        backend = module.SystemBackend(Path(self.tmp.name))
+        receipt = {"status": "resume_available", "resume_session": str(session)}
+        failed = None
+        with (
+            patch.object(backend, "reconcile", return_value=receipt),
+            patch.object(
+                module.subprocess,
+                "run",
+                side_effect=subprocess.CalledProcessError(1, "systemd-run"),
+            ),
+            patch.object(module, "boot_id", return_value="new-boot"),
+        ):
+            try:
+                backend.launch({"id": identity, "actions": []}, snapshot())
+            except subprocess.CalledProcessError as error:
+                failed = error
+        assert failed is not None
+        responses = [self.unit_response(identity)]
+        with (
+            patch.object(module.subprocess, "run", side_effect=responses),
+            patch.object(module, "boot_id", return_value="new-boot"),
+        ):
+            result = backend.reconcile({"id": identity})
+        assert result["status"] == "resume_available"
+        assert result["resume_session"] == str(session)
+
+    def test_finished_transcript_and_report_need_successful_process_exit(self) -> None:
+        identity = "6" * 20
+        directory = self.session_directory(identity, final=True)
+        (directory / "result.md").write_text("Final measured diagnosis")
+        backend = module.SystemBackend(Path(self.tmp.name))
+        receipt_path = directory / "host_receipt.json"
+        with patch.object(
+            module.subprocess, "run", return_value=self.unit_response(identity)
+        ):
+            receipt_path.write_text(json.dumps({"status": "started", "boot_id": "old"}))
+            assert backend.reconcile({"id": identity})["status"] != "completed"
+            receipt_path.write_text(
+                json.dumps({"status": "process_exited", "exit_code": 1})
+            )
+            assert backend.reconcile({"id": identity})["status"] == "failed"
+            receipt_path.write_text(
+                json.dumps({"status": "process_exited", "exit_code": 0})
+            )
+            assert backend.reconcile({"id": identity})["status"] == "completed"
+
+    def test_same_boot_missing_process_does_not_override_user_stop(self) -> None:
+        identity = "4" * 20
+        directory = self.session_directory(identity)
         (directory / "host_receipt.json").write_text(
             json.dumps({"status": "started", "boot_id": "same-boot"})
         )
-        response = subprocess.CompletedProcess([], 0, "[]")
         with (
-            patch.object(module.subprocess, "run", return_value=response),
-            patch.object(module, "boot_id", return_value="same-boot", create=True),
+            patch.object(
+                module.subprocess, "run", return_value=self.unit_response(identity)
+            ),
+            patch.object(module, "boot_id", return_value="same-boot"),
         ):
-            receipt = module.SystemBackend(Path(self.tmp.name)).reconcile(
+            result = module.SystemBackend(Path(self.tmp.name)).reconcile(
                 {"id": identity}
             )
-        assert receipt["status"] == "interrupted"
+        assert result["status"] == "interrupted"
+
+    def test_slow_confirmed_refresh_keeps_five_minutes_after_completion(self) -> None:
+        self.backend.fresh["request_completed_at"] = 2076
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        assert self.backend.actions == ["refresh"]
+        self.controller.tick(snapshot(), 2376)
+        assert self.backend.actions == ["refresh", "refresh"]
+
+    def test_late_recovery_gets_its_own_confirmation_grace(self) -> None:
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        result = self.controller.tick(snapshot(reason="recovering"), 10000)
+        assert result["status"] == "confirming_recovery"
+        assert "launch" not in self.backend.actions
+
+    def test_first_aid_evidence_survives_later_plain_observations(self) -> None:
+        self.backend.fresh["physical_reading"] = {"adc_raw": 394, "sampled_at": "fresh"}
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        self.controller.tick(snapshot(), 2600)
+        state = json.loads(self.path.read_text())
+        incident = state["incidents"][state["active"]]
+        assert (
+            incident["actions"][0]["measurement"]["physical_reading"]["adc_raw"] == 394
+        )
+
+    def test_existing_root_conversation_requires_explicit_resume_claim(self) -> None:
+        identity = "7" * 20
+        self.session_directory(identity)
+        with (
+            patch.object(module, "inside_host_unit", return_value=True, create=True),
+            patch.object(module.subprocess, "Popen") as spawn,
+        ):
+            result = module.host_incident(Path(self.tmp.name), identity)
+        assert result["status"] == "interrupted"
+        assert spawn.call_count == 0
+
+    def test_fresh_probe_rejects_non_object_bridge_payloads_and_tolerates_helper_404(
+        self,
+    ) -> None:
+        for payload in (None, []):
+
+            def response(
+                url: str, *_args: object, _payload: object = payload, **_kwargs: object
+            ) -> object:
+                if url.endswith(("/reading/fresh", "/healthz")):
+                    return _payload
+                if "input_number." in url:
+                    error = HTTPError(url, 404, "missing helper", {}, None)
+                    error.close()
+                    raise error
+                if "/services/" in url:
+                    return []
+                return {"state": "sensor_error", "attributes": {}}
+
+            with (
+                patch.object(module, "read_ha_token", return_value="unused"),
+                patch.object(module, "request_json", side_effect=response),
+            ):
+                result = module.probe(fresh=True)
+            assert result["bridge_measurement_ok"] is False
+            assert result["care"]["state"] == "sensor_error"
+            assert result["dry_adc"] is None
+            assert result["entity_errors"]["dry_adc"] == "HTTPError"
+
+    def test_unsafe_log_directory_uses_a_private_fallback(self) -> None:
+        preferred = Path(self.tmp.name) / "logs"
+        target = Path(self.tmp.name) / "foreign"
+        target.mkdir()
+        preferred.symlink_to(target, target_is_directory=True)
+        selected = module.private_log_directory(preferred)
+        self.addCleanup(shutil.rmtree, selected)
+        assert selected != preferred
+        assert selected.stat().st_mode & 0o077 == 0
+        assert list(target.iterdir()) == []
+
+    def test_remote_permanent_failures_are_distinct_from_temporary_outages(
+        self,
+    ) -> None:
+        missing = subprocess.CalledProcessError(2, "ssh")
+        unreachable = subprocess.CalledProcessError(255, "ssh")
+        denied = subprocess.CalledProcessError(
+            1, "ssh", output=json.dumps({"error": "HTTPError", "http_status": 401})
+        )
+        unavailable = subprocess.CalledProcessError(
+            1, "ssh", output=json.dumps({"error": "HTTPError", "http_status": 503})
+        )
+        assert module.operation_failure(missing)["status"] == "blocked"
+        assert module.operation_failure(denied)["status"] == "blocked"
+        assert module.operation_failure(unreachable)["status"] == "deferred"
+        assert module.operation_failure(unavailable)["status"] == "deferred"
+
+    def test_fresh_remote_budget_covers_http_work_and_records_completion(self) -> None:
+        backend = module.SystemBackend(Path(self.tmp.name))
+        with (
+            patch.object(
+                backend,
+                "_remote",
+                return_value=subprocess.CompletedProcess([], 0, json.dumps(snapshot())),
+            ) as remote,
+            patch.object(module.time, "time", return_value=2076),
+        ):
+            result = backend.refresh()
+        assert remote.call_args.kwargs["timeout"] >= 76 + 8
+        assert result["request_completed_at"] == 2076
 
     def test_short_recovery_window_does_not_launch(self) -> None:
         self.controller.tick(snapshot(), 2000)
