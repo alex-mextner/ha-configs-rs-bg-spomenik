@@ -91,6 +91,25 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(reading["starting"])
         self.assertIsNone(reading["moisture"])
 
+    def test_absent_index_with_fresh_raw_report_is_missing_measurement(self) -> None:
+        sampled = datetime.now(UTC)
+        states = {
+            "sensor.smooth": SimpleNamespace(
+                state="unknown", attributes={}, last_reported=sampled
+            ),
+            "sensor.raw": SimpleNamespace(
+                state="180",
+                attributes={"sampled_at": sampled.isoformat()},
+                last_reported=sampled,
+            ),
+        }
+        self.hass.states.get = states.get
+        reading = self.manager._reading(self.plant, sampled.timestamp())
+        self.assertFalse(reading["starting"])
+        self.assertTrue(reading["measurement_missing"])
+        self.assertEqual(reading["raw_source_value"], "180")
+        self.assertEqual(reading["sample_at"], sampled.timestamp())
+
     async def test_options_reload_preserves_record(self) -> None:
         self.hass.data["adaptive_plant"] = {}
         self.manager.records["a"] = {"status": "overdue", "due_since": 1234}

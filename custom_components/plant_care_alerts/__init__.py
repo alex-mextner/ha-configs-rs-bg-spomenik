@@ -390,7 +390,7 @@ class CareManager:
         reading = {
             "has_sensor": bool(source_id),
             "starting": self.hass.state is not CoreState.running,
-            "measurement_missing": self._physical_source_missing(fresh_id),
+            "measurement_missing": self._measurement_missing(source_id, fresh_id),
             "source_identity": source_id,
             "moisture": moisture,
             "sample_at": stamp,
@@ -435,10 +435,13 @@ class CareManager:
         }
         return reading
 
-    def _physical_source_missing(self, fresh_id: str | None) -> bool:
-        """Distinguish an absent physical report from invalid numeric evidence."""
-        fresh = self.hass.states.get(fresh_id) if fresh_id else None
-        return fresh is None or fresh.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+    def _measurement_missing(self, source_id: str | None, fresh_id: str | None) -> bool:
+        """Distinguish absent source states from invalid numeric evidence."""
+        for entity_id in {source_id, fresh_id}:
+            state = self.hass.states.get(entity_id) if entity_id else None
+            if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+                return True
+        return False
 
     def _raw_source_value(self, source_id: str | None, fresh_id: str | None) -> Any:
         """Read the physical source only when it differs from the derived index."""

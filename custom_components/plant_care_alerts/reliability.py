@@ -154,15 +154,15 @@ def _index_reason(value: float | None) -> str:
     return "lower_saturation" if value == 0 else "unchanged"
 
 
-def _stagnation_reason(state: dict, reading: dict, now: float) -> str | None:
+def _stagnation_reason(state: dict, now: float) -> str | None:
     changed = number(state.get("last_value_change_at"))
     raw_changed = number(state.get("last_source_change_at"))
     frozen = UNCHANGED_SECONDS
     state["stagnant_seconds"] = max(0, now - changed) if changed is not None else None
     if changed is not None and now - changed > frozen:
-        return _index_reason(number(reading.get("moisture")))
+        return _index_reason(number(state.get("last_observed_value")))
     if (
-        number(reading.get("raw_source_value")) is not None
+        number(state.get("last_source_value")) is not None
         and raw_changed is not None
         and now - raw_changed > frozen
     ):
@@ -181,15 +181,26 @@ def _reset_recovery(state: dict) -> None:
 
 
 def _remember_fault_values(state: dict, reading: dict) -> None:
+    reason = state.get("reliability_incident_reason")
+    if reason in FROZEN_CAUSES:
+        value, raw = state.get("last_observed_value"), state.get("last_source_value")
+    else:
+        value, raw = reading.get("moisture"), reading.get("raw_source_value")
+    clock = (
+        "last_source_change_at" if reason == "raw_unchanged" else "last_value_change_at"
+    )
     state.update(
-        reliability_incident_value=number(reading.get("moisture")),
-        reliability_incident_raw=number(reading.get("raw_source_value")),
-        reliability_incident_value_changed_at=number(state.get("last_value_change_at")),
+        reliability_incident_value=number(value),
+        reliability_incident_raw=number(raw),
+        reliability_incident_value_changed_at=number(state.get(clock)),
     )
 
 
 def _record_invalid_interval(state: dict, reason: str) -> None:
-    changed = number(state.get("last_value_change_at"))
+    clock = (
+        "last_source_change_at" if reason == "raw_unchanged" else "last_value_change_at"
+    )
+    changed = number(state.get(clock))
     start = (
         changed
         if reason in FROZEN_CAUSES and changed is not None
@@ -324,8 +335,9 @@ def assess(previous: dict, reading: dict, now: float, settings: dict) -> dict:
     reason, new_sample = _observe(
         state, reading, now, settings, history_missing=history_missing
     )
-    stagnation = _stagnation_reason(state, reading, now)
-    reason = reason or stagnation
+    stagnation = _stagnation_reason(state, now)
+    # A missing packet cannot mask independently established frozen evidence.
+    reason = stagnation or reason
     if _startup_absence(state, reading, stagnation):
         state.update(reliability_valid=False, reliability_reason="starting")
         return state

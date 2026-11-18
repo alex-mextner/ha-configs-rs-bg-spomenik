@@ -536,6 +536,77 @@ class ReliabilityTests(unittest.TestCase):
         self.assertFalse(record["reliability_valid"])
         self.assertEqual(record["reliability_invalid_intervals"], [[START, None]])
 
+    def test_freeze_crossing_during_absence_quarantines_the_plateau(self) -> None:
+        record = {}
+        points = []
+        for index in range(145):
+            now, raw = START + index * 300, 200 - index * 0.25
+            points.append([now, raw])
+            record = state_machine.evaluate(record, sample(now, 50, raw), now)
+        self.assertTrue(record["reliability_valid"])
+        record = state_machine.evaluate(
+            record,
+            dict(sample(now + 300, None, None), measurement_missing=True),
+            now + 300,
+        )
+        self.assertEqual(record["reliability_incident_reason"], "unchanged")
+        self.assertEqual(record["reliability_incident_value"], 50)
+        self.assertEqual(record["reliability_invalid_intervals"], [[START, None]])
+        for index, value in enumerate([49, 48, 47], start=146):
+            stamp, raw = START + index * 300, 200 - index * 0.25
+            points.append([stamp, raw])
+            record = state_machine.evaluate(record, sample(stamp, value, raw), stamp)
+        self.assertTrue(record["reliability_valid"])
+        result = analytics.analyze(record, points, stamp, calibration=[67, 221])
+        self.assertIsNone(result["forecast_due_at"])
+        self.assertNotEqual(result["forecast_status"], "available")
+
+    def test_absent_freeze_keeps_the_previous_value_as_recovery_baseline(self) -> None:
+        now = START + 13 * 3600
+        for baseline in [0, 50, 100]:
+            with self.subTest(baseline=baseline):
+                previous = {
+                    "source_identity": "sensor.soil",
+                    "last_observed_value": baseline,
+                    "last_value_change_at": START,
+                    "last_source_value": 150,
+                    "last_source_change_at": now - 300,
+                }
+                record = state_machine.evaluate(
+                    previous,
+                    dict(sample(now, None, None), measurement_missing=True),
+                    now,
+                )
+                for offset, value, raw in [
+                    (300, 49, 149),
+                    (600, baseline, 151),
+                    (900, baseline, 152),
+                ]:
+                    stamp = now + offset
+                    record = state_machine.evaluate(
+                        record, sample(stamp, value, raw), stamp
+                    )
+                self.assertFalse(record["reliability_valid"])
+                self.assertEqual(record["reliability_incident_value"], baseline)
+
+    def test_absence_does_not_hide_an_independent_raw_freeze(self) -> None:
+        now = START + 13 * 3600
+        previous = {
+            "source_identity": "sensor.soil",
+            "last_observed_value": 50,
+            "last_value_change_at": now - 300,
+            "last_source_value": 150,
+            "last_source_change_at": START,
+        }
+        record = state_machine.evaluate(
+            previous,
+            dict(sample(now, None, None), measurement_missing=True),
+            now,
+        )
+        self.assertEqual(record["reliability_incident_reason"], "raw_unchanged")
+        self.assertEqual(record["reliability_invalid_intervals"], [[START, None]])
+        self.assertEqual(record["reliability_incident_raw"], 150)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
