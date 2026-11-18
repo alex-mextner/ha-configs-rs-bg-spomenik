@@ -35,6 +35,7 @@ def sample(at, value=100, raw=350) -> dict:
         "source_identity": "sensor.soil",
         "moisture": value,
         "raw_source_value": raw,
+        "raw_source_identity": "sensor.raw",
         "sample_at": at,
         "dry_threshold": 25,
         "has_sensor": True,
@@ -606,6 +607,82 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(record["reliability_incident_reason"], "raw_unchanged")
         self.assertEqual(record["reliability_invalid_intervals"], [[START, None]])
         self.assertEqual(record["reliability_incident_raw"], 150)
+
+    def test_unmapped_index_does_not_inherit_an_independent_raw_clock(self) -> None:
+        now = START + 13 * 3600
+        previous = {
+            "source_identity": "sensor.soil",
+            "last_observed_value": 50,
+            "last_value_change_at": now - 300,
+            "adc_identity": "sensor.soil",
+            "adc_samples": [[START, 50]],
+            "last_source_value": 50,
+            "last_source_change_at": START,
+        }
+        record = state_machine.evaluate(
+            previous,
+            dict(sample(now, 51, None), raw_source_identity=None),
+            now,
+        )
+        self.assertTrue(record["reliability_valid"])
+        self.assertIsNone(record["last_source_change_at"])
+
+    def test_replaced_raw_channel_cannot_inherit_an_old_clock(self) -> None:
+        now = START + 13 * 3600
+        previous = {
+            "source_identity": "sensor.soil",
+            "last_observed_value": 50,
+            "last_value_change_at": now - 300,
+            "raw_source_identity": "sensor.old",
+            "adc_identity": "sensor.old",
+            "adc_samples": [[START, 150]],
+            "last_source_value": 150,
+            "last_source_change_at": START,
+        }
+        record = state_machine.evaluate(previous, sample(now, 51, 150), now)
+        self.assertTrue(record["reliability_valid"])
+        self.assertEqual(record["last_source_change_at"], now)
+
+    def test_removed_raw_mapping_preserves_incident_until_stable_recovery(self) -> None:
+        now = START + 13 * 3600
+        previous = {
+            "source_identity": "sensor.soil",
+            "last_observed_value": 50,
+            "last_value_change_at": now - 300,
+            "raw_source_identity": "sensor.raw",
+            "last_source_value": 150,
+            "last_source_change_at": START,
+        }
+        record = state_machine.evaluate(previous, sample(now, 50, 150), now)
+        incident = record["reliability_incident_started_at"]
+        self.assertEqual(record["reliability_incident_reason"], "raw_unchanged")
+        for offset, value in [(300, 51), (600, 52), (900, 53)]:
+            stamp = now + offset
+            record = state_machine.evaluate(
+                record,
+                dict(sample(stamp, value, None), raw_source_identity=None),
+                stamp,
+            )
+            if offset < 900:
+                self.assertFalse(record["reliability_valid"])
+                self.assertEqual(record["reliability_incident_started_at"], incident)
+        self.assertTrue(record["reliability_valid"])
+        self.assertEqual(record["reliability_invalid_intervals"], [[START, now + 900]])
+
+    def test_simultaneous_frozen_clocks_quarantine_from_the_earliest(self) -> None:
+        now = START + 14 * 3600
+        previous = {
+            "source_identity": "sensor.soil",
+            "last_observed_value": 100,
+            "last_value_change_at": START + 3600,
+            "raw_source_identity": "sensor.raw",
+            "last_source_value": 350,
+            "last_source_change_at": START,
+        }
+        record = state_machine.evaluate(previous, sample(now, 100, 350), now)
+        self.assertEqual(record["reliability_incident_reason"], "saturated")
+        self.assertEqual(record["reliability_invalid_intervals"], [[START, None]])
+        self.assertEqual(record["reliability_incident_value_changed_at"], START)
 
 
 if __name__ == "__main__":

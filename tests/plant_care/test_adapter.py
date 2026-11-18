@@ -70,7 +70,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
         self.hass.states.get = states.get
-        self.assertIsNone(self.manager._reading(self.plant, self.now)["moisture"])
+        reading = self.manager._reading(self.plant, self.now)
+        self.assertIsNone(reading["moisture"])
+        self.assertEqual(reading["raw_source_identity"], "sensor.raw")
 
     def test_starting_phase_is_not_a_running_measurement(self) -> None:
         from homeassistant.core import CoreState
@@ -108,6 +110,21 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(reading["starting"])
         self.assertTrue(reading["measurement_missing"])
         self.assertEqual(reading["raw_source_value"], "180")
+        self.assertEqual(reading["raw_source_identity"], "sensor.raw")
+        self.assertEqual(reading["sample_at"], sampled.timestamp())
+
+    def test_unmapped_measurement_has_no_separate_raw_identity(self) -> None:
+        sampled = datetime.now(UTC)
+        self.manager.config["freshness_sources"] = {}
+        states = {
+            "sensor.smooth": SimpleNamespace(
+                state="20", attributes={}, last_reported=sampled
+            ),
+        }
+        self.hass.states.get = states.get
+        reading = self.manager._reading(self.plant, sampled.timestamp())
+        self.assertIsNone(reading["raw_source_identity"])
+        self.assertIsNone(reading["raw_source_value"])
         self.assertEqual(reading["sample_at"], sampled.timestamp())
 
     async def test_options_reload_preserves_record(self) -> None:

@@ -23,6 +23,7 @@ KEYS = (
     "reliability_incident_value_changed_at",
     "last_value_change_at",
     "last_observed_value",
+    "raw_source_identity",
     "last_source_change_at",
     "last_source_value",
     "reliability_last_sample_at",
@@ -96,11 +97,24 @@ def _initial_state(previous: dict, reading: dict, now: float) -> dict:
         )
         if changed is not None:
             state.update(last_observed_value=value, last_value_change_at=changed)
-    if state.get("last_source_change_at") is None and same_source:
+    _raw_clock(state, previous, reading, now)
+    return state
+
+
+def _raw_clock(state: dict, previous: dict, reading: dict, now: float) -> None:
+    """Keep an absent configured raw channel distinct from an unmapped index."""
+    identity = reading.get("raw_source_identity")
+    previous_identity = previous.get(
+        "raw_source_identity", previous.get("adc_identity", identity)
+    )
+    state["raw_source_identity"] = identity
+    if identity is None or previous_identity != identity:
+        state.update(last_source_value=None, last_source_change_at=None)
+        return
+    if state.get("last_source_change_at") is None and _same_source(previous, reading):
         raw, changed = history_clock(previous.get("adc_samples", []), now)
         if changed is not None:
             state.update(last_source_value=raw, last_source_change_at=changed)
-    return state
 
 
 def _sample_reason(reading: dict, now: float, stale: float) -> str | None:
@@ -120,7 +134,11 @@ def _sample_reason(reading: dict, now: float, stale: float) -> str | None:
 
 def _record_sample(state: dict, reading: dict, *, history_missing: bool) -> None:
     value, stamp = number(reading.get("moisture")), number(reading.get("sample_at"))
-    raw = number(reading.get("raw_source_value"))
+    raw = (
+        number(reading.get("raw_source_value"))
+        if state.get("raw_source_identity") is not None
+        else None
+    )
     if state.get("last_observed_value") != value:
         if state.get("last_observed_value") is not None or not history_missing:
             state["last_value_change_at"] = stamp
@@ -162,12 +180,33 @@ def _stagnation_reason(state: dict, now: float) -> str | None:
     if changed is not None and now - changed > frozen:
         return _index_reason(number(state.get("last_observed_value")))
     if (
-        number(state.get("last_source_value")) is not None
+        state.get("raw_source_identity") is not None
+        and number(state.get("last_source_value")) is not None
         and raw_changed is not None
         and now - raw_changed > frozen
     ):
         return "raw_unchanged"
     return None
+
+
+def _include_frozen_clock(state: dict, now: float) -> None:
+    """Retain the earliest independently established freeze, including both clocks."""
+    clocks = [number(state.get("last_value_change_at"))]
+    if state.get("raw_source_identity") is not None:
+        clocks.append(number(state.get("last_source_change_at")))
+    since = min(
+        (
+            stamp
+            for stamp in clocks
+            if stamp is not None and now - stamp > UNCHANGED_SECONDS
+        ),
+        default=None,
+    )
+    previous = number(state.get("reliability_incident_value_changed_at"))
+    if since is not None:
+        state["reliability_incident_value_changed_at"] = (
+            min(previous, since) if previous is not None else since
+        )
 
 
 def _reset_recovery(state: dict) -> None:
@@ -197,10 +236,7 @@ def _remember_fault_values(state: dict, reading: dict) -> None:
 
 
 def _record_invalid_interval(state: dict, reason: str) -> None:
-    clock = (
-        "last_source_change_at" if reason == "raw_unchanged" else "last_value_change_at"
-    )
-    changed = number(state.get(clock))
+    changed = number(state.get("reliability_incident_value_changed_at"))
     start = (
         changed
         if reason in FROZEN_CAUSES and changed is not None
@@ -226,6 +262,8 @@ def _latch_fault(state: dict, reading: dict, reason: str, now: float) -> None:
     ):
         state["reliability_incident_reason"] = reason
         _remember_fault_values(state, reading)
+    if reason in FROZEN_CAUSES:
+        _include_frozen_clock(state, now)
     # An absent physical measurement contributes no invalid numeric evidence.
     # Real gaps still break analytics continuity through stale_seconds.
     if not reading.get("measurement_missing", False) or reason in FROZEN_CAUSES:

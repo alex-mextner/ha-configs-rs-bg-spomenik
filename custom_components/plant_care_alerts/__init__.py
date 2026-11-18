@@ -395,6 +395,7 @@ class CareManager:
             "moisture": moisture,
             "sample_at": stamp,
             "raw_source_value": self._raw_source_value(source_id, fresh_id),
+            "raw_source_identity": fresh_id if fresh_id != source_id else None,
             "dry_threshold": plant.dry_threshold,
             "next_watering_at": self._scheduled_time(plant.next_watering),
         }
