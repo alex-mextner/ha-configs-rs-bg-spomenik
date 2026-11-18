@@ -96,8 +96,11 @@ The service waits for the actual child process once. It does not use interactive
 crash supervision or auto-relaunch a print-mode conversation. A draft report,
 assistant stop message or normal-looking exit metadata cannot prove success.
 Completion requires the actual child exit code zero, its normal saved terminal
-state with no pending tool calls, and the incident report. Native async deadline,
-authentication or provider failures remain visible as failed attempts. Temporary
+state with no pending tool calls, and the incident report. The native fixed title
+record before the session header is accepted, as are older header-first files.
+A recorded process exit without a transcript consumes the attempt and cannot launch
+a replacement conversation. Native async deadline, authentication or provider
+failures remain visible as failed attempts. Temporary
 monitor inspection errors cannot terminate the separate running repair service.
 
 After a confirmed host reboot, one provably unfinished root conversation can
@@ -115,8 +118,9 @@ mutation the brief requires rechecking live reliability and the incident identit
 Physical recovery is still determined by the care integration, not an OMP report.
 
 Each run prints its private log path under `/tmp/ha-plant-sensor-recovery/`; an
-unsafe pre-existing directory causes secure random allocation instead of reuse.
-Only owned execution logs older than two days are expired. Full native output is
+unsafe pre-existing directory causes selection of a separate owned private
+fallback. That fallback is reused across timer runs; it is not reallocated every
+minute. Only owned execution logs older than two days are expired. Full native output is
 kept privately with the incident, and process receipts contain sanitized status.
 
 ## Verification

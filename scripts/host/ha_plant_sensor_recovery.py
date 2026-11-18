@@ -17,6 +17,7 @@ import logging
 import math
 import os
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -551,14 +552,20 @@ class SystemBackend:
             }
         if unit["status"] != "not_started":
             return receipt
-        if previous.get("status") == "process_exited" and sessions:
+        return self._inactive_session_receipt(directory, receipt, sessions, previous)
+
+    def _inactive_session_receipt(
+        self, directory: Path, receipt: dict, sessions: list[Path], previous: dict
+    ) -> dict:
+        """Preserve consumed attempts after authoritative process absence."""
+        status = previous.get("status")
+        if status == "process_exited":
             return finished_process_receipt(directory, sessions, previous, receipt)
-        if previous.get("status") in {
-            "stopped",
-            "cancelled",
-            "runtime_limit",
-            "failed",
-        }:
+        if (
+            status in {"stopped", "cancelled", "runtime_limit", "failed"}
+            or (directory / "cancelled").exists()
+            or (status == "started" and not sessions)
+        ):
             return {**receipt, "status": "interrupted", "previous": previous}
         if sessions:
             return self._saved_session_receipt(directory, receipt, sessions, previous)
@@ -745,15 +752,18 @@ def session_tail(path: Path) -> tuple[dict, dict | None] | None:
     exit_data = None
     try:
         with path.open() as stream:
-            if json.loads(stream.readline(4096)).get("type") != "session":
+            header = require_object(json.loads(stream.readline(4096)))
+            if header.get("type") == "title":
+                header = require_object(json.loads(stream.readline(4096)))
+            if header.get("type") != "session":
                 return None
             for line in stream:
-                entry = json.loads(line)
+                entry = require_object(json.loads(line))
                 if entry.get("type") == "message":
-                    message = entry.get("message", {})
+                    message = require_object(entry.get("message", {}))
                     exit_data = None
                 elif entry.get("customType") == "session_exit":
-                    exit_data = entry.get("data", {})
+                    exit_data = require_object(entry.get("data", {}))
     except (OSError, ValueError, TypeError):
         return None
     return message, exit_data
@@ -857,7 +867,9 @@ def host_incident(root: Path, identity: str) -> dict:
         raise RuntimeError(message)
     directory = root / "incidents" / identity
     if (directory / "cancelled").exists():
-        return {"status": "cancelled"}
+        receipt = {"status": "cancelled", "ended_at": time.time()}
+        atomic_json(directory / "host_receipt.json", receipt)
+        return receipt
     sessions = sorted((directory / "sessions").glob("*.jsonl"))
     resume_path = directory / "resume_requested.json"
     resume = json.loads(resume_path.read_text()) if resume_path.exists() else {}
@@ -954,8 +966,10 @@ def wait_omp_process(process: subprocess.Popen) -> dict:
         return {"status": "runtime_limit", "exit_code": code}
 
 
-def private_log_directory(preferred: Path) -> Path:
-    """Use an owned private directory or securely allocate an unpredictable fallback."""
+def private_log_directory(
+    preferred: Path, *, fallback_root: Path | None = None
+) -> Path:
+    """Use an owned private directory, reusing a safe fallback across timer runs."""
     try:
         preferred.mkdir(mode=0o700, exist_ok=True)
         safe = not preferred.is_symlink() and preferred.stat().st_uid == os.getuid()
@@ -965,9 +979,24 @@ def private_log_directory(preferred: Path) -> Path:
         safe = False
     if safe:
         return preferred
-    return Path(
-        tempfile.mkdtemp(prefix=f"ha-plant-sensor-recovery-{os.getuid()}-", dir="/tmp")
-    )
+    return private_log_fallback(fallback_root or Path("/tmp"))  # noqa: S108 - required private operational logs.
+
+
+def private_log_fallback(root: Path) -> Path:
+    """Reuse only an owned private fallback, or allocate one securely."""
+    prefix = f"ha-plant-sensor-recovery-{os.getuid()}-"
+    for directory in sorted(root.glob(prefix + "*")):
+        try:
+            info = directory.lstat()
+            if (
+                stat.S_ISDIR(info.st_mode)
+                and info.st_uid == os.getuid()
+                and not info.st_mode & 0o077
+            ):
+                return directory
+        except OSError:
+            continue
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=root))
 
 
 def configure_logging() -> Path:
@@ -997,19 +1026,38 @@ def configure_logging() -> Path:
     return path
 
 
+def remote_failure(error: subprocess.CalledProcessError) -> tuple[dict, bool]:
+    """Preserve the probe's classification without exposing SSH or API text."""
+    detail = {"remote_exit_code": error.returncode}
+    denied = any(
+        marker in str(error.stderr or "").lower()
+        for marker in (
+            "permission denied",
+            "host key verification failed",
+            "remote host identification has changed",
+            "no such identity",
+        )
+    )
+    temporary = error.returncode == SSH_CONNECTION_FAILED and not denied
+    try:
+        remote = json.loads(error.stdout or "{}")
+    except (ValueError, TypeError):
+        remote = {}
+    if isinstance(remote, dict):
+        if remote.get("status") in {"deferred", "blocked"}:
+            temporary = remote["status"] == "deferred"
+        if isinstance(remote.get("http_status"), int):
+            detail["http_status"] = remote["http_status"]
+    return detail, temporary
+
+
 def operation_failure(error: BaseException) -> dict:
     """Expose sanitized deferred/blocked diagnostics without credentials."""
     detail = {"error": type(error).__name__, "observed_at": time.time()}
     temporary = isinstance(error, (TimeoutError, subprocess.TimeoutExpired))
     if isinstance(error, subprocess.CalledProcessError):
-        detail["remote_exit_code"] = error.returncode
-        temporary = error.returncode == SSH_CONNECTION_FAILED
-        try:
-            remote = json.loads(error.stdout or "{}")
-        except (ValueError, TypeError):
-            remote = {}
-        if isinstance(remote, dict) and isinstance(remote.get("http_status"), int):
-            detail["http_status"] = remote["http_status"]
+        remote, temporary = remote_failure(error)
+        detail.update(remote)
     elif isinstance(error, HTTPError):
         detail["http_status"] = error.code
     elif isinstance(error, URLError):

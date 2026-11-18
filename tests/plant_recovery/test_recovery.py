@@ -4,7 +4,6 @@
 
 import importlib.util
 import json
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +20,20 @@ if SOURCE.exists():
     spec.loader.exec_module(module)
 else:
     module = None
+
+
+def native_title_slot() -> dict:
+    """Match session-title-slot.ts: a 256-byte title record precedes the header."""
+    title = {
+        "type": "title",
+        "v": 1,
+        "title": "Repair sensor",
+        "updatedAt": "2026-11-18T00:00:00Z",
+        "pad": "",
+    }
+    encoded = json.dumps(title, separators=(",", ":")) + "\n"
+    title["pad"] = " " * (256 - len(encoded.encode()))
+    return title
 
 
 def snapshot(
@@ -108,6 +121,7 @@ class RecoveryTests(unittest.TestCase):
         directory = Path(self.tmp.name) / "incidents" / identity
         (directory / "sessions").mkdir(parents=True)
         entries = [
+            native_title_slot(),
             {"type": "session", "id": "saved"},
             {
                 "type": "message",
@@ -133,7 +147,8 @@ class RecoveryTests(unittest.TestCase):
                 ]
             )
         (directory / "sessions/main.jsonl").write_text(
-            "\n".join(json.dumps(entry) for entry in entries) + "\n"
+            "\n".join(json.dumps(entry, separators=(",", ":")) for entry in entries)
+            + "\n"
         )
         return directory
 
@@ -353,6 +368,7 @@ class RecoveryTests(unittest.TestCase):
     def test_reboot_does_not_resume_completed_or_explicitly_stopped_turn(self) -> None:
         session = Path(self.tmp.name) / "main.jsonl"
         initial = [
+            native_title_slot(),
             {"type": "session", "id": "saved"},
             {
                 "type": "message",
@@ -389,7 +405,11 @@ class RecoveryTests(unittest.TestCase):
         ]
         for ending in endings:
             session.write_text(
-                "\n".join(json.dumps(entry) for entry in [*initial, ending]) + "\n"
+                "\n".join(
+                    json.dumps(entry, separators=(",", ":"))
+                    for entry in [*initial, ending]
+                )
+                + "\n"
             )
             assert not module.session_unfinished(session)
 
@@ -399,13 +419,17 @@ class RecoveryTests(unittest.TestCase):
         (directory / "sessions").mkdir(parents=True)
         session = directory / "sessions/main.jsonl"
         entries = [
+            native_title_slot(),
             {"type": "session", "id": "saved"},
             {
                 "type": "message",
                 "message": {"role": "user", "content": "Repair sensor"},
             },
         ]
-        session.write_text("\n".join(json.dumps(entry) for entry in entries) + "\n")
+        session.write_text(
+            "\n".join(json.dumps(entry, separators=(",", ":")) for entry in entries)
+            + "\n"
+        )
         (directory / "host_receipt.json").write_text(
             json.dumps({"status": "started", "boot_id": "old-boot"})
         )
@@ -542,11 +566,16 @@ class RecoveryTests(unittest.TestCase):
         target = Path(self.tmp.name) / "foreign"
         target.mkdir()
         preferred.symlink_to(target, target_is_directory=True)
-        selected = module.private_log_directory(preferred)
-        self.addCleanup(shutil.rmtree, selected)
+        selected = module.private_log_directory(
+            preferred, fallback_root=Path(self.tmp.name)
+        )
         assert selected != preferred
         assert selected.stat().st_mode & 0o077 == 0
         assert list(target.iterdir()) == []
+        repeated = module.private_log_directory(
+            preferred, fallback_root=Path(self.tmp.name)
+        )
+        assert repeated == selected
 
     def test_remote_permanent_failures_are_distinct_from_temporary_outages(
         self,
@@ -563,6 +592,94 @@ class RecoveryTests(unittest.TestCase):
         assert module.operation_failure(denied)["status"] == "blocked"
         assert module.operation_failure(unreachable)["status"] == "deferred"
         assert module.operation_failure(unavailable)["status"] == "deferred"
+
+    def test_native_title_slot_and_legacy_header_are_both_readable(self) -> None:
+        directory = self.session_directory("a" * 20)
+        path = directory / "sessions/main.jsonl"
+        lines = path.read_text().splitlines(keepends=True)
+        assert len(lines[0].encode()) == 256
+        assert module.session_unfinished(path)
+        path.write_text("".join(lines[1:]))
+        assert module.session_unfinished(path)
+        path.write_text(lines[0] + lines[2])
+        assert module.session_tail(path) is None
+
+    def test_recorded_child_exit_without_transcript_is_terminal(self) -> None:
+        identity = "b" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        directory.mkdir(parents=True)
+        backend = module.SystemBackend(Path(self.tmp.name))
+        for code in (0, 1):
+            (directory / "host_receipt.json").write_text(
+                json.dumps({"status": "process_exited", "exit_code": code})
+            )
+            with patch.object(
+                module.subprocess, "run", return_value=self.unit_response(identity)
+            ):
+                result = backend.reconcile({"id": identity})
+            assert result["status"] == "failed"
+            assert result["exit_code"] == code
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        self.controller.tick(snapshot(), 2600)
+        self.backend.reconciled = result
+        for now in (3200, 7000):
+            assert self.controller.tick(snapshot(), now)["status"] == "repair_failed"
+        assert self.backend.actions.count("launch") == 1
+
+    def test_started_process_without_saved_conversation_does_not_relaunch(self) -> None:
+        identity = "c" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        directory.mkdir(parents=True)
+        (directory / "host_receipt.json").write_text(
+            json.dumps({"status": "started", "omp_pid": 456})
+        )
+        with patch.object(
+            module.subprocess, "run", return_value=self.unit_response(identity)
+        ):
+            result = module.SystemBackend(Path(self.tmp.name)).reconcile(
+                {"id": identity}
+            )
+        assert result["status"] == "interrupted"
+
+    def test_pre_session_cancellation_is_persisted_and_never_dispatched(self) -> None:
+        identity = "d" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        directory.mkdir(parents=True)
+        (directory / "cancelled").touch()
+        with (
+            patch.object(module, "inside_host_unit", return_value=True),
+            patch.object(module.subprocess, "Popen") as spawn,
+        ):
+            result = module.host_incident(Path(self.tmp.name), identity)
+        assert result["status"] == "cancelled"
+        assert spawn.call_count == 0
+        assert (
+            json.loads((directory / "host_receipt.json").read_text())["status"]
+            == "cancelled"
+        )
+        with patch.object(
+            module.subprocess, "run", return_value=self.unit_response(identity)
+        ) as run:
+            result = module.SystemBackend(Path(self.tmp.name)).launch(
+                {"id": identity, "actions": []}, snapshot()
+            )
+        assert result["status"] == "interrupted"
+        assert run.call_count == 1
+
+    def test_remote_probe_transport_status_and_ssh_auth_are_preserved(self) -> None:
+        refused = subprocess.CalledProcessError(
+            1, "ssh", output=json.dumps({"status": "deferred", "error": "URLError"})
+        )
+        configuration = subprocess.CalledProcessError(
+            1, "ssh", output=json.dumps({"status": "blocked", "error": "RuntimeError"})
+        )
+        ssh_auth = subprocess.CalledProcessError(
+            255, "ssh", stderr="ultra@odroid: Permission denied (publickey)."
+        )
+        assert module.operation_failure(refused)["status"] == "deferred"
+        assert module.operation_failure(configuration)["status"] == "blocked"
+        assert module.operation_failure(ssh_auth)["status"] == "blocked"
 
     def test_fresh_remote_budget_covers_http_work_and_records_completion(self) -> None:
         backend = module.SystemBackend(Path(self.tmp.name))
