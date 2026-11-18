@@ -1662,6 +1662,9 @@ class NativeIdentityClaimTests(unittest.TestCase):
             )
         )
         before.pop(key)
+        for historical in before.values():
+            self.assertEqual(historical["show_provider_ids"], {"tvdb": "10"})
+            historical["show_provider_ids"] = {"tvdb": "10", "imdb": "ttA"}
         others = self._history_state(case)
         others.pop(key)
         self.assertEqual(others, before)
