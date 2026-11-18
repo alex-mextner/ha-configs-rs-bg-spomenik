@@ -448,6 +448,94 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(record["status"], "sensor_error")
         self.assertIsNotNone(record.get("reliability_incident_started_at"))
 
+    def test_owner_freeze_threshold_cannot_be_overridden(self) -> None:
+        previous = {
+            "source_identity": "sensor.soil",
+            "last_observed_value": 50,
+            "last_value_change_at": START,
+            "last_source_value": 150,
+            "last_source_change_at": START,
+        }
+        for configured in [3600, 86400]:
+            with self.subTest(configured=configured):
+                early = START + 2 * 3600
+                record = state_machine.evaluate(
+                    previous,
+                    sample(early, 50, 150),
+                    early,
+                    {"unchanged_seconds": configured},
+                )
+                self.assertTrue(record["reliability_valid"])
+                late = START + 13 * 3600
+                record = state_machine.evaluate(
+                    previous,
+                    sample(late, 50, 150),
+                    late,
+                    {"unchanged_seconds": configured},
+                )
+                self.assertFalse(record["reliability_valid"])
+
+    def test_short_missing_poll_preserves_confirmed_drying_history(self) -> None:
+        points = [[START + i * 300, 200 - i * 0.25] for i in range(157)]
+        now, raw = points[-1]
+        record = state_machine.evaluate(
+            {}, sample(now, (raw - 67) * 100 / 154, raw), now
+        )
+        before = analytics.analyze(record, points, now, calibration=[67, 221])
+        self.assertEqual(before["forecast_status"], "available")
+        record = state_machine.evaluate(
+            record,
+            dict(sample(now + 300, None, None), measurement_missing=True),
+            now + 300,
+        )
+        self.assertFalse(record["reliability_valid"])
+        for index in range(158, 161):
+            stamp, raw = START + index * 300, 200 - index * 0.25
+            points.append([stamp, raw])
+            record = state_machine.evaluate(
+                record, sample(stamp, (raw - 67) * 100 / 154, raw), stamp
+            )
+        self.assertTrue(record["reliability_valid"])
+        result = analytics.analyze(record, points, stamp, calibration=[67, 221])
+        self.assertEqual(result["forecast_status"], "available")
+
+    def test_transport_gaps_preserve_only_continuous_wet_history(self) -> None:
+        original = [[START + i * 300, 210 + i % 2] for i in range(865)]
+        now = original[-1][0]
+        for gap, expected in [(600, "prolonged"), (3600, "checking")]:
+            with self.subTest(gap=gap):
+                points = list(original)
+                record = state_machine.evaluate({}, sample(now, 94, 211), now)
+                record = state_machine.evaluate(
+                    record,
+                    dict(sample(now + 300, None, None), measurement_missing=True),
+                    now + 300,
+                )
+                for offset in [gap, gap + 300, gap + 600]:
+                    stamp = now + offset
+                    raw = 210 + (offset // 300) % 2
+                    points.append([stamp, raw])
+                    record = state_machine.evaluate(
+                        record, sample(stamp, (raw - 67) * 100 / 154, raw), stamp
+                    )
+                self.assertTrue(record["reliability_valid"])
+                result = analytics.analyze(record, points, stamp, calibration=[67, 221])
+                self.assertEqual(result["wet_risk"], expected)
+                if gap == 600:
+                    self.assertEqual(result["wet_since"], START)
+
+    def test_transport_absence_cannot_release_a_frozen_quarantine(self) -> None:
+        now = START + 13 * 3600
+        record = state_machine.evaluate(plateau(), sample(now), now)
+        record = state_machine.evaluate(
+            record,
+            dict(sample(now + 300, None, None), measurement_missing=True),
+            now + 300,
+        )
+        record = state_machine.evaluate(record, sample(now + 600), now + 600)
+        self.assertFalse(record["reliability_valid"])
+        self.assertEqual(record["reliability_invalid_intervals"], [[START, None]])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

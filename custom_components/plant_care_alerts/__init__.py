@@ -12,7 +12,13 @@ from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 from homeassistant.components.recorder import get_instance, history
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STOP,
+    EVENT_STATE_CHANGED,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import discovery
@@ -27,6 +33,7 @@ from homeassistant.util import dt as dt_util
 
 from .analytics import analyze
 from .photo import persist_photo
+from .reliability import UNCHANGED_SECONDS
 from .state_machine import evaluate, finite
 from .voice import async_announce, configured_target, target_available
 
@@ -54,7 +61,7 @@ CONFIG_SCHEMA = vol.Schema(
                     vol.Coerce(float), vol.Range(min=5, max=1440)
                 ),
                 vol.Optional("unchanged_hours", default=12): vol.All(
-                    vol.Coerce(float), vol.Range(min=1, max=168)
+                    vol.Coerce(float), vol.Range(min=12, max=12)
                 ),
                 vol.Optional("freshness_sources", default={}): {
                     cv.entity_id: cv.entity_id
@@ -312,7 +319,7 @@ class CareManager:
             "confirm_seconds": config["confirmation_hours"] * 3600,
             "overdue_seconds": config["overdue_hours"] * 3600,
             "stale_seconds": config["stale_minutes"] * 60,
-            "unchanged_seconds": config.get("unchanged_hours", 12) * 3600,
+            "unchanged_seconds": UNCHANGED_SECONDS,
         }
 
     @property
@@ -382,7 +389,8 @@ class CareManager:
         moisture, fresh_id, stamp = self._source_reading(source_id)
         reading = {
             "has_sensor": bool(source_id),
-            "starting": not self.hass.is_running,
+            "starting": self.hass.state is not CoreState.running,
+            "measurement_missing": self._physical_source_missing(fresh_id),
             "source_identity": source_id,
             "moisture": moisture,
             "sample_at": stamp,
@@ -426,6 +434,11 @@ class CareManager:
             "overdue_after_hours": self.config["overdue_hours"],
         }
         return reading
+
+    def _physical_source_missing(self, fresh_id: str | None) -> bool:
+        """Distinguish an absent physical report from invalid numeric evidence."""
+        fresh = self.hass.states.get(fresh_id) if fresh_id else None
+        return fresh is None or fresh.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
 
     def _raw_source_value(self, source_id: str | None, fresh_id: str | None) -> Any:
         """Read the physical source only when it differs from the derived index."""

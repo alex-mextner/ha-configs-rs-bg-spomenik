@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 MAX_INDEX = 100
+UNCHANGED_SECONDS = 12 * 3600
 FUTURE_TOLERANCE = 60
 RETENTION_SECONDS = 14 * 86400
 RECOVERY_SECONDS = 600
@@ -153,12 +154,10 @@ def _index_reason(value: float | None) -> str:
     return "lower_saturation" if value == 0 else "unchanged"
 
 
-def _stagnation_reason(
-    state: dict, reading: dict, now: float, settings: dict
-) -> str | None:
+def _stagnation_reason(state: dict, reading: dict, now: float) -> str | None:
     changed = number(state.get("last_value_change_at"))
     raw_changed = number(state.get("last_source_change_at"))
-    frozen = settings.get("unchanged_seconds", 43200)
+    frozen = UNCHANGED_SECONDS
     state["stagnant_seconds"] = max(0, now - changed) if changed is not None else None
     if changed is not None and now - changed > frozen:
         return _index_reason(number(reading.get("moisture")))
@@ -216,7 +215,10 @@ def _latch_fault(state: dict, reading: dict, reason: str, now: float) -> None:
     ):
         state["reliability_incident_reason"] = reason
         _remember_fault_values(state, reading)
-    _record_invalid_interval(state, reason)
+    # An absent physical measurement contributes no invalid numeric evidence.
+    # Real gaps still break analytics continuity through stale_seconds.
+    if not reading.get("measurement_missing", False) or reason in FROZEN_CAUSES:
+        _record_invalid_interval(state, reason)
     _reset_recovery(state)
     state.update(reliability_valid=False, reliability_reason=reason)
 
@@ -322,7 +324,7 @@ def assess(previous: dict, reading: dict, now: float, settings: dict) -> dict:
     reason, new_sample = _observe(
         state, reading, now, settings, history_missing=history_missing
     )
-    stagnation = _stagnation_reason(state, reading, now, settings)
+    stagnation = _stagnation_reason(state, reading, now)
     reason = reason or stagnation
     if _startup_absence(state, reading, stagnation):
         state.update(reliability_valid=False, reliability_reason="starting")
