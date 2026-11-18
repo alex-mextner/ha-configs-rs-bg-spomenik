@@ -564,7 +564,7 @@ class SystemBackend:
         if (
             status in {"stopped", "cancelled", "runtime_limit", "failed"}
             or (directory / "cancelled").exists()
-            or (status == "started" and not sessions)
+            or (status in {"launching", "started"} and not sessions)
         ):
             return {**receipt, "status": "interrupted", "previous": previous}
         if sessions:
@@ -934,19 +934,27 @@ def run_omp_process(directory: Path, command: list[str]) -> dict:
     fd = os.open(
         directory / "omp-output.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
     )
-    with (
-        os.fdopen(fd, "w") as output,
-        subprocess.Popen(  # noqa: S603 - canonical wrapper and fixed arguments, no shell.
-            command,
-            cwd=directory,
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-        ) as process,
-    ):
-        atomic_json(receipt_path, {**base, "status": "started", "omp_pid": process.pid})
-        LOG.info("Native OMP started; pid=%s", process.pid)
-        outcome = wait_omp_process(process)
+    with os.fdopen(fd, "w") as output:
+        try:
+            process = subprocess.Popen(  # noqa: S603 - canonical wrapper and fixed arguments, no shell.
+                command,
+                cwd=directory,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as error:
+            atomic_json(
+                receipt_path,
+                {**base, "status": "spawn_failed", "error": type(error).__name__},
+            )
+            raise
+        with process:
+            atomic_json(
+                receipt_path, {**base, "status": "started", "omp_pid": process.pid}
+            )
+            LOG.info("Native OMP started; pid=%s", process.pid)
+            outcome = wait_omp_process(process)
     receipt = {**base, **outcome, "ended_at": time.time()}
     atomic_json(receipt_path, receipt)
     return receipt

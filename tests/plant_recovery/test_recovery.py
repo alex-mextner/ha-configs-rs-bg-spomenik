@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
 SOURCE = (
@@ -225,7 +225,8 @@ class RecoveryTests(unittest.TestCase):
             patch.object(module.subprocess, "Popen") as spawn,
             patch.object(module.subprocess, "run", side_effect=TimeoutError) as inspect,
         ):
-            process = spawn.return_value.__enter__.return_value
+            process = spawn.return_value
+            process.__enter__.return_value = process
             process.pid = 321
             process.wait.return_value = 0
             result = module.run_omp_process(
@@ -336,7 +337,17 @@ class RecoveryTests(unittest.TestCase):
         identity = "2" * 20
         directory = Path(self.tmp.name) / "incidents" / identity
         directory.mkdir(parents=True)
-        (directory / "host_receipt.json").write_text(json.dumps({"status": "unknown"}))
+        failure = None
+        with patch.object(module.subprocess, "Popen", side_effect=FileNotFoundError):
+            try:
+                module.run_omp_process(directory, ["missing-test-wrapper"])
+            except FileNotFoundError as error:
+                failure = error
+        assert failure is not None
+        assert (
+            json.loads((directory / "host_receipt.json").read_text())["status"]
+            == "spawn_failed"
+        )
         with patch.object(
             module.subprocess, "run", return_value=self.unit_response(identity)
         ):
@@ -641,6 +652,47 @@ class RecoveryTests(unittest.TestCase):
                 {"id": identity}
             )
         assert result["status"] == "interrupted"
+
+    def test_failed_started_receipt_after_spawn_cannot_repeat_the_attempt(self) -> None:
+        identity = "f" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        directory.mkdir(parents=True)
+        write_json = module.atomic_json
+
+        def fail_started_receipt(path: Path, value: dict) -> None:
+            if value.get("status") == "started":
+                message = "injected receipt write failure"
+                raise OSError(message)
+            write_json(path, value)
+
+        process = MagicMock()
+        process.pid = 456
+        process.__enter__.return_value = process
+        process.__exit__.return_value = False
+        failure = None
+        with (
+            patch.object(module, "atomic_json", side_effect=fail_started_receipt),
+            patch.object(module.subprocess, "Popen", return_value=process) as spawn,
+        ):
+            try:
+                module.run_omp_process(directory, ["mocked-native-wrapper"])
+            except OSError as error:
+                failure = error
+        assert failure is not None
+        assert spawn.call_count == 1
+        assert (
+            json.loads((directory / "host_receipt.json").read_text())["status"]
+            == "launching"
+        )
+        with patch.object(
+            module.subprocess, "run", return_value=self.unit_response(identity)
+        ) as run:
+            result = module.SystemBackend(Path(self.tmp.name)).launch(
+                {"id": identity, "actions": []}, snapshot()
+            )
+        assert result["status"] == "interrupted"
+        assert run.call_count == 1
+        assert run.call_args.args[0][:3] == ["/usr/bin/systemctl", "--user", "show"]
 
     def test_pre_session_cancellation_marker_alone_blocks_launch(self) -> None:
         identity = "e" * 20
