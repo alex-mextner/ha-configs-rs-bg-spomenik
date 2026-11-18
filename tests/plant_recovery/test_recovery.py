@@ -1,0 +1,253 @@
+# Copyright (c) 2026 Alex Mextner
+# ruff: noqa: S101 -- this module contains executable test assertions only.
+"""Recovery contract: deterministic first aid before a single durable OMP launch."""
+
+import importlib.util
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SOURCE = (
+    Path(__file__).resolve().parents[2] / "scripts/host/ha_plant_sensor_recovery.py"
+)
+if SOURCE.exists():
+    spec = importlib.util.spec_from_file_location("plant_recovery", SOURCE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+else:
+    module = None
+
+
+def snapshot(
+    reason: str = "saturated",
+    *,
+    valid: bool = False,
+    started: object = 1000.0,
+    bridge: bool = True,
+) -> dict:
+    """Build one source snapshot with an open reliability incident."""
+    return {
+        "care": {
+            "state": "ok" if valid else "sensor_error",
+            "attributes": {
+                "reliability_valid": valid,
+                "reliability_reason": reason,
+                "reliability_incident_started_at": started,
+                "last_sample_at": 2000,
+            },
+        },
+        "bridge_ok": bridge,
+        "bridge_measurement_ok": bridge,
+        "raw": {"state": "394", "attributes": {"sampled_at": "2026-11-18T00:34:04Z"}},
+        "dry_adc": "67",
+        "wet_adc": "221",
+    }
+
+
+class Backend:
+    """Record external effects while exercising real durable controller state."""
+
+    def __init__(self) -> None:
+        """Prepare deterministic external outcomes."""
+        self.actions = []
+        self.fresh = snapshot()
+        self.launch_error = False
+        self.reconciled = {"status": "unknown"}
+
+    def refresh(self) -> dict:
+        """Return the next physical probe result."""
+        self.actions.append("refresh")
+        return self.fresh
+
+    def restart_bridge(self) -> dict:
+        """Record the one allowed service restart."""
+        self.actions.append("restart")
+        return {"status": "requested"}
+
+    def launch(self, incident: dict, evidence: dict) -> dict:
+        """Return a launch receipt or lose its reply."""
+        self.actions.append("launch")
+        if self.launch_error:
+            message = "response lost"
+            raise TimeoutError(message)
+        return {"host_id": "plant-repair-" + incident["id"], "status": "started"}
+
+    def reconcile(self, incident: dict) -> dict:
+        """Return independent identity reconciliation."""
+        self.actions.append("reconcile")
+        return self.reconciled
+
+
+class RecoveryTests(unittest.TestCase):
+    """Verify bounded recovery and crash-safe launch identity."""
+
+    def setUp(self) -> None:
+        assert module is not None, "No durable plant sensor recovery controller exists"
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "state.json"
+        self.backend = Backend()
+        self.controller = module.Controller(self.path, self.backend)
+
+    def test_unresolved_cap_gets_two_real_refreshes_then_one_omp(self) -> None:
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2299)
+        assert self.backend.actions == ["refresh"]
+        self.controller.tick(snapshot(), 2300)
+        assert self.backend.actions == ["refresh", "refresh"]
+        self.controller.tick(snapshot(), 2600)
+        assert self.backend.actions == ["refresh", "refresh", "launch"]
+        module.Controller(self.path, self.backend).tick(snapshot(), 3200)
+        assert self.backend.actions.count("launch") == 1
+        assert "restart" not in self.backend.actions
+
+    def test_stable_recovery_cancels_escalation(self) -> None:
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(valid=True), 2400)
+        self.controller.tick(snapshot(valid=True), 3600)
+        assert self.backend.actions == ["refresh"]
+
+    def test_bridge_restarted_once_only_after_failed_physical_reads(self) -> None:
+        failed = snapshot(reason="stale", bridge=False)
+        self.backend.fresh = failed
+        self.controller.tick(failed, 2000)
+        self.controller.tick(failed, 2300)
+        self.controller.tick(failed, 2600)
+        self.controller.tick(failed, 2900)
+        self.controller.tick(failed, 3200)
+        assert self.backend.actions == [
+            "refresh",
+            "refresh",
+            "restart",
+            "refresh",
+            "launch",
+        ]
+
+    def test_launch_timeout_reconciles_instead_of_spawning_again(self) -> None:
+        self.backend.launch_error = True
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        self.controller.tick(snapshot(), 2600)
+        module.Controller(self.path, self.backend).tick(snapshot(), 3200)
+        assert self.backend.actions.count("launch") == 1
+        assert "reconcile" in self.backend.actions
+
+    def test_reason_change_does_not_create_new_incident(self) -> None:
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(reason="unchanged"), 2300)
+        self.controller.tick(snapshot(reason="saturated"), 2600)
+        assert self.backend.actions == ["refresh", "refresh", "launch"]
+
+    def test_invalid_contract_never_launches_or_restarts(self) -> None:
+        for value in (None, float("nan"), float("inf"), 10000):
+            result = self.controller.tick(snapshot(started=value), 2000)
+            assert result["status"] == "invalid_contract"
+        assert self.backend.actions == []
+
+    def test_missing_integration_contract_does_not_act(self) -> None:
+        result = self.controller.tick(
+            {"care": {"state": "unavailable", "attributes": {}}}, 2000
+        )
+        assert result["status"] == "waiting_for_integration"
+        assert self.backend.actions == []
+
+    def test_definitely_absent_launch_retries_same_incident_after_backoff(self) -> None:
+        self.backend.launch_error = True
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        first = self.controller.tick(snapshot(), 2600)
+        assert first["status"] == "launch_pending"
+        self.backend.reconciled = {"status": "not_started"}
+        self.backend.launch_error = False
+        module.Controller(self.path, self.backend).tick(snapshot(), 3000)
+        assert self.backend.actions.count("launch") == 2
+        state = json.loads(self.path.read_text())
+        assert len(state["incidents"]) == 1
+
+    def test_crash_after_claim_before_launch_is_reconciled_then_dispatched(
+        self,
+    ) -> None:
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        state = json.loads(self.path.read_text())
+        incident = state["incidents"][state["active"]]
+        incident["launch_claimed_at"] = 2600
+        incident["launch_receipt"] = {"status": "pending"}
+        self.path.write_text(json.dumps(state))
+        self.backend.reconciled = {"status": "not_started"}
+        result = module.Controller(self.path, self.backend).tick(snapshot(), 3000)
+        assert result["status"] == "escalated"
+        assert self.backend.actions.count("launch") == 1
+
+    def test_unavailable_care_does_not_close_existing_incident(self) -> None:
+        self.controller.tick(snapshot(), 2000)
+        restored = snapshot(valid=True)
+        restored["care"]["state"] = "unavailable"
+        result = self.controller.tick(restored, 2400)
+        assert result["status"] == "waiting_for_integration"
+        state = json.loads(self.path.read_text())
+        assert state["active"] is not None
+
+    def test_refresh_cannot_close_incident_using_unavailable_restored_attributes(
+        self,
+    ) -> None:
+        fresh = snapshot(valid=True)
+        fresh["care"]["state"] = "unavailable"
+        self.backend.fresh = fresh
+        self.controller.tick(snapshot(), 2000)
+        state = json.loads(self.path.read_text())
+        assert state["active"] is not None
+
+    def test_live_omp_is_not_terminated_when_result_file_appears(self) -> None:
+        identity = "1" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        (directory / "sessions").mkdir(parents=True)
+        (directory / "sessions/session.jsonl").write_text("{}")
+        (directory / "result.md").write_text("report drafted before OMP finishes")
+        response = subprocess.CompletedProcess(
+            [],
+            0,
+            json.dumps([{"name": "omp-plant-repair-" + identity, "terminated": False}]),
+        )
+        with patch.object(module.subprocess, "run", return_value=response):
+            receipt = module.SystemBackend(Path(self.tmp.name)).reconcile(
+                {"id": identity}
+            )
+        assert receipt["status"] == "started"
+
+    def test_failed_empty_launch_is_retryable_after_all_identities_are_absent(
+        self,
+    ) -> None:
+        identity = "2" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        directory.mkdir(parents=True)
+        (directory / "host_receipt.json").write_text(json.dumps({"status": "unknown"}))
+        responses = [
+            subprocess.CompletedProcess([], 0, "[]"),
+            subprocess.CompletedProcess(
+                [],
+                0,
+                "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n",
+            ),
+        ]
+        with patch.object(module.subprocess, "run", side_effect=responses):
+            receipt = module.SystemBackend(Path(self.tmp.name)).reconcile(
+                {"id": identity}
+            )
+        assert receipt["status"] == "not_started"
+        assert receipt["retry_unit"] == "ha-plant-omp-" + identity + ".service"
+
+    def test_short_recovery_window_does_not_launch(self) -> None:
+        self.controller.tick(snapshot(), 2000)
+        self.controller.tick(snapshot(), 2300)
+        self.controller.tick(snapshot(reason="recovering"), 2600)
+        assert "launch" not in self.backend.actions
+        self.controller.tick(snapshot(reason="recovering", valid=True), 2900)
+        assert "launch" not in self.backend.actions
+
+
+if __name__ == "__main__":
+    unittest.main()
