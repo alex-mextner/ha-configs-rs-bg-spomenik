@@ -240,6 +240,102 @@ class RecoveryTests(unittest.TestCase):
         assert receipt["status"] == "not_started"
         assert receipt["retry_unit"] == "ha-plant-omp-" + identity + ".service"
 
+    def test_reboot_can_resume_exactly_one_root_session_once(self) -> None:
+        identity = "3" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        (directory / "sessions").mkdir(parents=True)
+        session = directory / "sessions/main.jsonl"
+        session.write_text(
+            json.dumps({"type": "session", "id": "saved-main"})
+            + "\n"
+            + json.dumps(
+                {
+                    "type": "message",
+                    "message": {"role": "user", "content": "Repair sensor"},
+                }
+            )
+            + "\n"
+        )
+        (directory / "host_receipt.json").write_text(
+            json.dumps({"status": "started", "boot_id": "old-boot"})
+        )
+        responses = [
+            subprocess.CompletedProcess([], 0, "[]"),
+            subprocess.CompletedProcess(
+                [], 0, "LoadState=not-found\nActiveState=inactive\n"
+            ),
+        ]
+        with (
+            patch.object(module.subprocess, "run", side_effect=responses),
+            patch.object(module, "boot_id", return_value="new-boot", create=True),
+        ):
+            receipt = module.SystemBackend(Path(self.tmp.name)).reconcile(
+                {"id": identity}
+            )
+        assert receipt["status"] == "resume_available"
+        assert receipt["resume_session"] == str(session)
+
+    def test_reboot_does_not_resume_completed_or_explicitly_stopped_turn(self) -> None:
+        session = Path(self.tmp.name) / "main.jsonl"
+        initial = [
+            {"type": "session", "id": "saved"},
+            {
+                "type": "message",
+                "message": {"role": "user", "content": "Repair sensor"},
+            },
+        ]
+        endings = [
+            {
+                "type": "custom",
+                "customType": "session_exit",
+                "data": {"kind": "normal"},
+            },
+            {
+                "type": "custom",
+                "customType": "session_exit",
+                "data": {"kind": "signal"},
+            },
+            {
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Finished"}],
+                    "stopReason": "stop",
+                },
+            },
+            {
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "toolCall", "id": "t1"}],
+                    "stopReason": "aborted",
+                },
+            },
+        ]
+        for ending in endings:
+            session.write_text(
+                "\n".join(json.dumps(entry) for entry in [*initial, ending]) + "\n"
+            )
+            assert not module.session_unfinished(session)
+
+    def test_same_boot_missing_process_does_not_override_user_stop(self) -> None:
+        identity = "4" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        (directory / "sessions").mkdir(parents=True)
+        (directory / "sessions/main.jsonl").write_text('{"type":"session"}\n')
+        (directory / "host_receipt.json").write_text(
+            json.dumps({"status": "started", "boot_id": "same-boot"})
+        )
+        response = subprocess.CompletedProcess([], 0, "[]")
+        with (
+            patch.object(module.subprocess, "run", return_value=response),
+            patch.object(module, "boot_id", return_value="same-boot", create=True),
+        ):
+            receipt = module.SystemBackend(Path(self.tmp.name)).reconcile(
+                {"id": identity}
+            )
+        assert receipt["status"] == "interrupted"
+
     def test_short_recovery_window_does_not_launch(self) -> None:
         self.controller.tick(snapshot(), 2000)
         self.controller.tick(snapshot(), 2300)

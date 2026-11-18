@@ -73,7 +73,11 @@ The host wrapper runs as a separate `Type=exec` transient service in
 `omp.slice`, using the existing OMP memory limits. It stays alive until the rig
 hosted session ends, with a 25-minute outer runtime limit and a 20-minute OMP
 budget. The periodic monitor can finish without killing the repair session.
-A draft report cannot end the service while OMP is still working.
+A draft report cannot end the service while OMP is still working. After a confirmed
+host reboot, an unfinished root conversation can resume once using its exact saved
+session file. A completed or stopped turn, a cancellation marker, multiple root
+sessions or an uncertain process state prevents automatic resume. The same incident
+never creates a replacement conversation after an interruption.
 
 Status distinguishes scheduled/pending launch from observed OMP start. Each
 incident keeps sanitized observations, actual remedies, its brief, saved OMP
