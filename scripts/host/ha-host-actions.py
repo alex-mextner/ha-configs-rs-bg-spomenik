@@ -41,6 +41,11 @@ _fireplace_spec = importlib.util.spec_from_file_location(
 _fireplace_module = importlib.util.module_from_spec(_fireplace_spec)
 _fireplace_spec.loader.exec_module(_fireplace_module)
 FireplaceError = _fireplace_module.FireplaceError
+_manifest_spec = importlib.util.spec_from_file_location(
+    'ha_kodi_youtube_manifest', Path(__file__).with_name('ha_kodi_youtube_manifest.py'))
+_manifest_module = importlib.util.module_from_spec(_manifest_spec)
+_manifest_spec.loader.exec_module(_manifest_module)
+ManifestError = _manifest_module.ManifestError
 _FIREPLACE = None
 _FIREPLACE_LOCK = threading.Lock()
 
@@ -689,9 +694,36 @@ def kodi_jsonrpc_quit() -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+def _kodi_active_state() -> str:
+    """Read the unit phase before cancelling an unfinished start."""
+    proc = run(
+        ["systemctl", "show", KODI_UNIT, "--property=ActiveState", "--value"],
+        timeout=3,
+    )
+    state = proc.stdout.strip()
+    if proc.returncode != 0 or not state:
+        error_message = "Kodi unit state could not be read"
+        raise RuntimeError(error_message)
+    return state
+
+
 def stop_kodi() -> dict[str, Any]:
     if not kodi_running():
-        return {"kodi": "not_running"}
+        state = _kodi_active_state()
+        if state == "activating":
+            stop = run(["sudo", "-n", "systemctl", "stop", KODI_UNIT], timeout=20)
+            return {
+                "kodi": (
+                    "stopped"
+                    if _kodi_active_state() in {"inactive", "failed"}
+                    else "stop_requested"
+                ),
+                "method": "systemctl_stop",
+                "jsonrpc": None,
+                "systemctl_returncode": stop.returncode,
+            }
+        if state not in {"active", "reloading"}:
+            return {"kodi": "not_running"}
 
     rpc_result = kodi_jsonrpc_quit()
     # Kodi needs a few seconds to shut down on this board; killing the unit mid-shutdown also
@@ -1393,6 +1425,178 @@ SCAN_WAIT = 20.0
 _scan_lock = threading.Lock()
 _scan_state: dict[str, Any] = {"running": None, "started_at": None, "last": None}
 
+# Managed DHCP source. The LAN's serving DHCP is dnsmasq (docker, host network); the
+# router's own DHCP server is disabled by design and is written only in the rare
+# fallback case where dnsmasq is dead AND the router verifiably serves DHCP.
+DNSMASQ_CONF = Path(os.environ.get("DNSMASQ_CONF") or Path.home() / ".local/share/home-lan/dhcp/dnsmasq-dhcp.conf")
+DNSMASQ_CONTAINER = os.environ.get("DNSMASQ_CONTAINER", "home-lan-dhcp")
+DNSMASQ_DC = Path(os.environ.get("DNSMASQ_DC") or Path.home() / ".local/share/home-lan/dc")
+IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+
+
+def _dhcp_host_mac(line: str) -> str | None:
+    """MAC of a `dhcp-host=` line (inline `# kind` comments are ignored), else None."""
+    body = line.split("#", 1)[0].strip()
+    if not body.startswith("dhcp-host="):
+        return None
+    mac = body[len("dhcp-host="):].split(",")[0].strip().lower()
+    return mac if MAC_RE.match(mac) else None
+
+
+def _dnsmasq_container_running() -> bool:
+    try:
+        proc = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", DNSMASQ_CONTAINER],
+            text=True, capture_output=True, timeout=10, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
+def _dnsmasq_pins() -> dict[str, str]:
+    """Current pins as {mac: ip}, parsed from the dnsmasq config (no docker calls)."""
+    try:
+        text = DNSMASQ_CONF.read_text()
+    except OSError as exc:
+        raise RuntimeError(f"dnsmasq_conf_unreadable: {exc}") from exc
+    pins: dict[str, str] = {}
+    for line in text.splitlines():
+        mac = _dhcp_host_mac(line)
+        if not mac:
+            continue
+        fields = line.split("#", 1)[0].strip()[len("dhcp-host="):].split(",")
+        ip = next((f.strip() for f in fields[1:] if IPV4_RE.match(f.strip())), None)
+        if ip:
+            pins[mac] = ip
+    return pins
+
+
+def _router_dhcp_serving() -> bool:
+    """True only if the router CLI verifiably reports its DHCP server enabled."""
+    try:
+        proc = router_cmd(["dhcp", "show", "--json"], timeout=45)
+    except Exception:  # noqa: BLE001 - any failure here means "not a fallback source".
+        return False
+    if proc.returncode != 0:
+        return False
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(data, dict) and data.get("enabled") is True
+
+
+def _pin_target() -> str:
+    """Which DHCP source pin/unpin writes to; hard-fails when none is manageable."""
+    if DNSMASQ_CONF.is_file() and _dnsmasq_container_running():
+        return "dnsmasq"
+    if _router_dhcp_serving():
+        return "router"
+    raise RuntimeError("no_managed_dhcp_source: dnsmasq not manageable and router DHCP is off/unreachable")
+
+
+def _dnsmasq_validate() -> None:
+    try:
+        proc = subprocess.run(
+            ["docker", "exec", DNSMASQ_CONTAINER, "dnsmasq", "--test", "--conf-file=/etc/dnsmasq-dhcp.conf"],
+            text=True, capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"dnsmasq_config_invalid: {exc}") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"dnsmasq_config_invalid: {(proc.stderr or proc.stdout).strip()[-300:]}")
+
+
+def _dnsmasq_restart() -> None:
+    try:
+        proc = subprocess.run(
+            [str(DNSMASQ_DC), "--profile", "dhcp", "restart", "dhcp"],
+            text=True, capture_output=True, timeout=120, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"dnsmasq_restart_failed: {exc}") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"dnsmasq_restart_failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
+    for _ in range(10):
+        if _dnsmasq_container_running():
+            return
+        time.sleep(1.0)
+    raise RuntimeError("dnsmasq_not_running_after_restart")
+
+
+def _dnsmasq_apply(new_text: str, dry_run: bool, action: str) -> dict[str, Any]:
+    if dry_run:
+        return {"dry_run": True, "changed": True}
+    # The conf is bind-mounted read-only into the container, so it MUST be rewritten
+    # in place: an inode-replacing edit (temp+rename) stays invisible inside the
+    # container. copy2 backups also truncate in place, which is what a restore needs.
+    backup = DNSMASQ_CONF.with_name(f"{DNSMASQ_CONF.name}.bak-bridge-{datetime.now():%Y%m%dT%H%M%S}")
+    shutil.copy2(DNSMASQ_CONF, backup)
+    DNSMASQ_CONF.write_text(new_text)
+    try:
+        _dnsmasq_validate()
+        _dnsmasq_restart()
+    except Exception:
+        shutil.copy2(backup, DNSMASQ_CONF)  # in-place restore
+        try:
+            _dnsmasq_restart()
+        except Exception as exc:  # noqa: BLE001 - the original error matters more.
+            print(f"dnsmasq {action}: restart after restore failed: {exc!r}", flush=True)
+        raise
+    return {"source": "dnsmasq", "backup": backup.name}
+
+
+def _dnsmasq_reserve(mac: str, ip: str, name: str, dry_run: bool) -> dict[str, Any]:
+    pins = _dnsmasq_pins()
+    if pins.get(mac) == ip:
+        return {"source": "dnsmasq", "unchanged": True, "reserved_ip": ip}
+    other = next((m for m, p in pins.items() if p == ip), None)
+    if other:
+        raise RuntimeError(f"ip_taken:{other}")
+    # dnsmasq requires a syntactically valid hostname (no spaces/unicode) in the
+    # third field; the free-form card name is slugified and dropped if it empties out.
+    host = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:40] if name else ""
+    line = f"dhcp-host={mac},{ip}" + (f",{host}" if host else "")
+    try:
+        text = DNSMASQ_CONF.read_text()
+    except OSError as exc:
+        raise RuntimeError(f"dnsmasq_conf_unreadable: {exc}") from exc
+    lines = text.splitlines()
+    replaced = False
+    for idx, existing in enumerate(lines):
+        if _dhcp_host_mac(existing) == mac:
+            # Repin: replace the line in place, keeping its position and neighbours.
+            lines[idx] = line
+            replaced = True
+            break
+    if replaced:
+        new_text = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    else:
+        base = text if text.endswith("\n") else text + "\n"
+        new_text = base + line + "\n"
+    return {"source": "dnsmasq", "changed": True, "line": line, **_dnsmasq_apply(new_text, dry_run, "pin")}
+
+
+def _dnsmasq_unreserve(mac: str, dry_run: bool) -> dict[str, Any]:
+    if mac not in _dnsmasq_pins():
+        raise InvalidInput("not_reserved")
+    try:
+        text = DNSMASQ_CONF.read_text()
+    except OSError as exc:
+        raise RuntimeError(f"dnsmasq_conf_unreadable: {exc}") from exc
+    # Drop only the dhcp-host line; any comment above it may stay.
+    lines = [ln for ln in text.splitlines() if _dhcp_host_mac(ln) != mac]
+    new_text = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    return {"source": "dnsmasq", "changed": True, **_dnsmasq_apply(new_text, dry_run, "unpin")}
+
+
+def _self_lan_ip() -> str:
+    """This host's LAN address (UDP connect only does a route lookup, no traffic)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.168.0.1", 53))
+        return s.getsockname()[0]
+
 
 class InvalidInput(ValueError):
     """Bad request data (reported to HA as HTTP 400)."""
@@ -1482,6 +1686,19 @@ def network_inventory(payload: dict[str, Any]) -> dict[str, Any]:
         for device in data["devices"]:
             for service in device.get("services") or []:
                 service["favicon_data_url"] = None
+    # dnsmasq is the serving DHCP: its pins are authoritative over the inventory DB's
+    # stale reserved_ip rows. Overlay silently — a missing conf must not break the view.
+    try:
+        pins = _dnsmasq_pins()
+    except RuntimeError:
+        pins = {}
+    for device in data["devices"]:
+        mac = str(device.get("mac") or "").lower()
+        if mac in pins:
+            device["reserved_ip"] = pins[mac]
+            device["reserved_source"] = "dnsmasq"
+        elif device.get("reserved_ip"):
+            device["reserved_source"] = "router"
     data["scan"] = {"running": _scan_state["running"], "started_at": _scan_state["started_at"], "last": _scan_state["last"]}
     return data
 
@@ -1668,7 +1885,11 @@ def network_pin(payload: dict[str, Any]) -> dict[str, Any]:
     name = valid_name(payload.get("name"))
     dry_run = is_dry_run(payload)
     with _write_lock:
-        out = {"action": "pin", "mac": mac, "ip": ip, "dry_run": dry_run, **_reserve(mac, ip, name, dry_run)}
+        if _pin_target() == "dnsmasq":
+            out = {"action": "pin", "mac": mac, "ip": ip, "dry_run": dry_run,
+                   **_dnsmasq_reserve(mac, ip, name, dry_run)}
+        else:  # router fallback — only reached when the router verifiably serves DHCP.
+            out = {"action": "pin", "mac": mac, "ip": ip, "dry_run": dry_run, **_reserve(mac, ip, name, dry_run)}
         if not dry_run:
             out["inventory"] = _refresh_after_write()
     return out
@@ -1678,19 +1899,38 @@ def network_unpin(payload: dict[str, Any]) -> dict[str, Any]:
     mac = valid_mac(payload.get("mac"))
     dry_run = is_dry_run(payload)
     with _write_lock:
-        out = {"action": "unpin", "mac": mac, "dry_run": dry_run, **_unreserve(mac, dry_run)}
+        if _pin_target() == "dnsmasq":
+            # Unpinning this host's own LAN IP would cut HA off the network.
+            if _dnsmasq_pins().get(mac) == _self_lan_ip():
+                raise InvalidInput("protected_reservation")
+            out = {"action": "unpin", "mac": mac, "dry_run": dry_run, **_dnsmasq_unreserve(mac, dry_run)}
+        else:
+            out = {"action": "unpin", "mac": mac, "dry_run": dry_run, **_unreserve(mac, dry_run)}
         if not dry_run:
             out["inventory"] = _refresh_after_write()
     return out
 
 
 def _reserved_devices() -> dict[str, dict[str, Any]]:
-    """Current reservations from the local inventory DB (no router traffic)."""
+    """Current reservations: dnsmasq pins overlaid with router-inventory rows
+    (which carry extras like is_self). No router traffic beyond the local DB."""
+    try:
+        reserved = {mac: {"mac": mac, "reserved_ip": ip, "source": "dnsmasq"}
+                    for mac, ip in _dnsmasq_pins().items()}
+    except RuntimeError:
+        reserved = {}
     proc = router_cmd(["inventory", "list", "--json", "--filter", "reserved", "--no-favicons"], timeout=20)
     if proc.returncode != 0:
         raise RuntimeError(f"router inventory failed ({proc.returncode}): {proc.stderr.strip()[-300:]}")
     data = json.loads(proc.stdout)
-    return {str(d.get("mac")): d for d in data.get("devices") or [] if d.get("reserved_ip")}
+    for d in data.get("devices") or []:
+        if not d.get("reserved_ip"):
+            continue
+        row = dict(d)
+        existing = reserved.get(str(d.get("mac")))
+        row["source"] = existing["source"] if existing else "router"
+        reserved[str(d.get("mac"))] = row
+    return reserved
 
 
 def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1704,6 +1944,7 @@ def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
     if old_mac == mac:
         raise InvalidInput("same_device")
     with _write_lock:
+        target = _pin_target()
         old = _reserved_devices().get(old_mac)
         if not old:
             raise InvalidInput("not_reserved")
@@ -1711,20 +1952,23 @@ def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
             # This server's LAN IP is hardcoded in HA's config (internal_url, go2rtc).
             raise InvalidInput("protected_reservation")
         old_ip = valid_ip(old.get("reserved_ip"))
+        if target == "dnsmasq" and old_ip == _self_lan_ip():
+            raise InvalidInput("protected_reservation")
         out: dict[str, Any] = {
-            "action": "pin-replace", "replace_mac": old_mac, "replace_ip": old_ip,
+            "action": "pin-replace", "source": target, "replace_mac": old_mac, "replace_ip": old_ip,
             "mac": mac, "ip": ip, "dry_run": dry_run,
         }
-        print(f"network pin-replace: {old_mac} {old_ip} -> {mac} {ip} (dry_run={dry_run})", flush=True)
-        out["unreserve"] = _unreserve(old_mac, dry_run)
+        print(f"network pin-replace: {old_mac} {old_ip} -> {mac} {ip} via {target} (dry_run={dry_run})", flush=True)
+        unres, res = (_dnsmasq_unreserve, _dnsmasq_reserve) if target == "dnsmasq" else (_unreserve, _reserve)
+        out["unreserve"] = unres(old_mac, dry_run)
         try:
-            out["reserve"] = _reserve(mac, ip, name, dry_run)
+            out["reserve"] = res(mac, ip, name, dry_run)
         except Exception as exc:
             if dry_run:
                 raise
             print(f"network pin-replace: reserve failed ({exc!r}); restoring {old_mac} {old_ip}", flush=True)
             try:
-                _reserve(old_mac, old_ip, "", False)
+                res(old_mac, old_ip, "", False)
                 rollback = "restored"
             except Exception as exc2:  # noqa: BLE001 - report both failures.
                 rollback = f"FAILED: {exc2}"
@@ -1817,6 +2061,15 @@ def network_summary(query: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError(f"router inventory failed ({proc.returncode}): {proc.stderr.strip()[-300:]}")
     data = json.loads(proc.stdout)
     devices = data.get("devices") or []
+    # dnsmasq pins are the serving truth for reserved_count (local conf read only).
+    try:
+        pins = _dnsmasq_pins()
+    except RuntimeError:
+        pins = {}
+    for d in devices:
+        mac = str(d.get("mac") or "").lower()
+        if mac in pins:
+            d["reserved_ip"] = pins[mac]
     online = [d for d in devices if d.get("online")]
     day_ago = time.time() - 86400
 
@@ -1846,13 +2099,53 @@ def network_summary(query: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fireplace_rpc(method: str, params: dict[str, Any], deadline: float) -> Any:
-    remaining = deadline - time.monotonic()
+    started = time.monotonic()
+
+    def audit(outcome: str, error: BaseException | None = None) -> None:
+        # Coalesce repeated read failures; never emit each successful poll.
+        if method not in {"Player.Open", "Player.Stop", "Player.SetRepeat"}:
+            logged = _fireplace_rpc.__dict__.setdefault("failure_logged_at", {})
+            key = (method, outcome, type(error).__name__)
+            failure_log_interval = 5.0
+            if started - logged.get(key, float("-inf")) < failure_log_interval:
+                return
+            logged[key] = started
+        _audit(
+            "fireplace_rpc",
+            method=method,
+            outcome=outcome,
+            elapsed=round(time.monotonic() - started, 3),
+            error_class=type(error).__name__ if error is not None else "-",
+        )
+
+    remaining = deadline - started
     if remaining <= 0:
-        raise FireplaceError("deadline")
-    response = kodi_jsonrpc(method, params, timeout=min(1.0, remaining))
+        error_message = "deadline"
+        raise _fireplace_module.RpcNotDispatchedError(error_message)
+    call_timeout = 8.0 if method in {"Player.Open", "Player.Stop", "Player.SetRepeat"} else 1.0
+    try:
+        response = kodi_jsonrpc(method, params, timeout=min(call_timeout, remaining))
+    except urllib.error.HTTPError as exc:
+        audit("rejected", exc)
+        exc.close()
+        error_message = "rpc_rejected"
+        raise FireplaceError(error_message) from exc
+    except OSError as exc:
+        audit("transport_unconfirmed", exc)
+        error_message = "rpc_transport_unconfirmed"
+        raise _fireplace_module.RpcTransportError(error_message) from exc
     body = response.get("body")
-    if not response.get("ok") or not isinstance(body, dict) or "error" in body or "result" not in body:
-        raise FireplaceError("rpc_unavailable")
+    if (
+        not response.get("ok")
+        or not isinstance(body, dict)
+        or "error" in body
+        or "result" not in body
+    ):
+        audit("rejected")
+        error_message = "rpc_unavailable"
+        raise FireplaceError(error_message)
+    if method in {"Player.Open", "Player.Stop", "Player.SetRepeat"}:
+        audit("acknowledged")
     return body["result"]
 
 
@@ -1861,24 +2154,43 @@ def _fireplace_controller():
     with _FIREPLACE_LOCK:
         if _FIREPLACE is None:
             _FIREPLACE = _fireplace_module.FireplaceController(
-                _fireplace_rpc, CONFIG_DIR / "fireplace-owner.json")
+                _fireplace_rpc, CONFIG_DIR / "fireplace-owner.json"
+            )
+            _FIREPLACE.start_monitor()
         return _FIREPLACE
 
 
 def kodi_fireplace(payload: dict[str, Any]) -> dict[str, Any]:
-    # No URL, filename, player ID or arbitrary RPC is accepted from clients.
-    if (set(payload) != {"action"} or not isinstance(payload.get("action"), str)
-            or payload["action"] not in {"start", "stop"}):
+    if (
+        set(payload) not in ({"action"}, {"action", "request_id"})
+        or not isinstance(payload.get("action"), str)
+        or payload["action"] not in {"start", "stop"}
+        or "request_id" in payload
+        and (
+            payload["action"] != "start"
+            or not isinstance(payload["request_id"], str)
+            or re.fullmatch(r"[A-Za-z0-9_.:+-]{1,96}", payload["request_id"]) is None
+        )
+    ):
         raise InvalidInput("invalid_fireplace_action")
     controller = _fireplace_controller()
-    return controller.start() if payload["action"] == "start" else controller.stop()
+    return (
+        controller.start(payload.get("request_id"))
+        if payload["action"] == "start"
+        else controller.stop()
+    )
 
 
 def kodi_fireplace_status() -> dict[str, Any]:
     return _fireplace_controller().status()
 
 
+def kodi_youtube_manifest(query: dict[str, list[str]]) -> bytes:
+    return _manifest_module.read_manifest(CONFIG_DIR / "youtube", query)
+
+
 ROUTES = {
+    ("GET", "/kodi/youtube/manifest"): kodi_youtube_manifest,
     ("POST", "/projector/on"): projector_on,
     ("POST", "/projector/off"): projector_off,
     ("GET", "/kodi/status"): kodi_status,
@@ -1927,6 +2239,7 @@ BODY_ROUTES = {
     ("POST", "/network/stats"),
 }
 QUERY_ROUTES = {
+    ("GET", "/kodi/youtube/manifest"),
     ("GET", "/network/inventory"),
     ("GET", "/network/summary"),
     ("GET", "/network/history"),
@@ -2032,10 +2345,22 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result = route()
             status = 200
-            self.send_json(status, {"ok": True, **result})
-        except FireplaceError as exc:
-            status, error_class = 409, type(exc).__name__
+            if route_key == ("GET", "/kodi/youtube/manifest"):
+                self.send_response(status)
+                self.send_header("Content-Type", "application/dash+xml")
+                self.send_header("Content-Length", str(len(result)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(result)
+            else:
+                self.send_json(status, {"ok": True, **result})
+        except ManifestError as exc:
+            status, error_class = 404, type(exc).__name__
             self.send_json(status, {"ok": False, "error": str(exc)})
+        except FireplaceError as exc:
+            status, error_class = 503, type(exc).__name__
+            proof = _FIREPLACE.status() if _FIREPLACE is not None else {"state": "error"}
+            self.send_json(status, {**proof, "ok": False, "error": str(exc)})
         except KeyboardFailure as exc:
             status = 422 if exc.code == "invalid_input" else 409
             error_class = type(exc).__name__
