@@ -1,15 +1,21 @@
+# Not enabled on purpose: started by the /home/ultra mount (home-ultra.mount.wants), like
+# ha-compose.service, so a late or missing WD500 never blocks or fails boot and the bridge
+# comes up whenever the disk does. Do not `systemctl enable`.
+# Bridge script, token and router DB live on /home/ultra; that is why it hangs off the mount.
 [Unit]
 Description=Home Assistant host action bridge
-After=graphical-session.target
-
+# Binds 172.20.0.1 (docker bridge of homeassistant_ha-net), which exists only once compose is up.
+After=docker.service ha-compose.service network-online.target home-ultra.mount
+Wants=network-online.target
+# Stops with the disk instead of hanging on a dead mount.
+BindsTo=home-ultra.mount
+StartLimitIntervalSec=infinity
 [Service]
 Type=simple
+User=ultra
 Environment=HA_HOST_ACTIONS_BIND=172.20.0.1
 Environment=HA_HOST_ACTIONS_PORT=8787
 ExecStart=/home/ultra/.local/bin/ha-host-actions.py
-Restart=on-failure
+Restart=always
 RestartSec=3
 LimitNOFILE=65536
-
-[Install]
-WantedBy=default.target
