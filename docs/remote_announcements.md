@@ -198,10 +198,53 @@ selected music queue; the cue sends no generic audio URL, pause, play or power
 command. The speakers' firmware may briefly duck music on their native sound
 channel.
 
+Yandex's local mode reports a volume change to Home Assistant only when the speaker
+pushes its own state, and that push can follow the acknowledged command. A cue
+therefore waits up to one second for the lowered level to appear in Home Assistant
+and never sends audio without having seen it; a missing level drops the cue as
+`quiet_volume_unconfirmed`. A cue dropped after its lowering command was sent but
+never shown still sends the matching restore, as long as Home Assistant still
+shows the original level and no human volume or mute change was seen.
+
+After a cue or spoken label sends its restore, the next one waits up to one second
+(a cue never past its three-second queue age) for Home Assistant to show a level
+other than the temporary one; otherwise the stale temporary level would be taken
+as the speaker's own volume. If it does not appear, the cue is dropped as
+`speaker_volume_echo_pending`, and the label fails with the same reason. The record
+ends with the first state change that shows the original level, a mute or any
+other level. After confirmed restoration, a later human level is trusted. When
+the lowering itself was never shown, Home Assistant still shows the original
+level, which is a correct baseline, so the next cue or label does not wait. The
+record stays armed and ignores state changes that merely keep that level (for
+example a media position update). Its exact matching command-echo events remain
+owned by the previous playback, so they cannot suppress the next playback's
+recovery as an apparent human change. Different human levels and mute still win.
+When Home Assistant shows exactly the previous playback's restored level while
+this cue's own lowering is still unseen, the original level still counts as
+unchanged, so differing feedback delays cannot leave the speaker quiet.
+The record starts to refuse as soon as Home Assistant shows the temporary level
+and ends with the first state change that then shows the original one, a mute or
+another level. If that never arrives, cues and labels stay refused: a human
+choosing the temporary level cannot be distinguished from its delayed echo, and
+elapsed time is not evidence of physical restoration. Original and temporary
+levels closer than the 0.025 volume tolerance are not tracked. AISIS cues do not
+take the unseen path. A mute that Home Assistant shows later than the restored
+volume is not tracked either.
+
+If a lowering provider ignores cancellation after an acknowledgement timeout,
+the controller does not race it with a restore. The manager retains recovery
+ownership without holding the playback lock, refuses new cues and labels while
+it is pending, and observes human changes until that provider actually settles.
+Only then may a guarded restore run with its own bounded recovery reserve, even
+after the original attempt's deadline. Bounded shutdown retains this recovery
+owner; it does not issue new audio. A visible human volume or mute change prevents
+restoration of the original level.
+
 Cues and existing spoken announcements share one playback lock through recovery.
-The cue controller has a three-second attempt budget, including a 0.6-second
-recovery reserve. Native acknowledgement must finish before the separately
-reserved 1.25-second quiet completion interval. Even an ambiguous acknowledgement
+The cue controller has a 3.6-second attempt budget, including a 0.6-second
+recovery reserve and the one-second readback wait. Native acknowledgement must
+finish before the separately reserved 1.25-second quiet completion interval. Even
+an ambiguous acknowledgement
 failure retains that interval before restoration, unless an observed Yandex
 speech-completion event proves the sound has ended. Cancelled provider calls remain
 tracked by the existing service-call owner. Bounded shutdown retains the cue task
