@@ -22,7 +22,14 @@ IDENTITY_LIFETIME = 30.0
 MAX_IDENTITIES = 256
 QUIET_VOLUME = 0.1
 VOLUME_TOLERANCE = 0.025
-CUE_BUDGET = 3.0
+# Yandex's local mode shows a volume change in Home Assistant only when the
+# speaker pushes its own state, which can follow the acknowledged command by
+# longer than the acknowledgement took. The quiet readback, and the readback of
+# an earlier restore, may take this long before a cue gives up.
+STATE_ECHO_SECONDS = 1.0
+# 0.4 s lowering acknowledgement, STATE_ECHO_SECONDS readback, 0.35 s native
+# acknowledgement, CUE_SETTLE_SECONDS settle interval and 0.6 s recovery reserve.
+CUE_BUDGET = 3.6
 # The official Yandex preview is 1.032 seconds. AISIS's native IoT sound has
 # no completion event; this is a bounded settle wait, not a measured duration.
 CUE_SETTLE_SECONDS = 1.25
@@ -257,7 +264,10 @@ async def _confirm_quiet(manager: Manager, playback: SpeechPlayback) -> None:
         if not quiet.is_set():
             await asyncio.wait_for(
                 quiet.wait(),
-                min(0.4, max(0.0, playback.work_deadline - time.monotonic())),
+                min(
+                    STATE_ECHO_SECONDS,
+                    max(0.0, playback.work_deadline - time.monotonic()),
+                ),
             )
     except TimeoutError as error:
         reason = "quiet_volume_unconfirmed"
@@ -266,16 +276,29 @@ async def _confirm_quiet(manager: Manager, playback: SpeechPlayback) -> None:
         unsubscribe()
 
 
-def _playback(
-    manager: Manager, playback_type: type[SpeechPlayback]
+async def _playback(
+    manager: Manager, playback_type: type[SpeechPlayback], item: RejectedPress
 ) -> tuple[str, SpeechPlayback]:
     # This runtime-only import leaves queue tests independent of HA installation.
     from homeassistant.core import SupportsResponse  # noqa: PLC0415
 
-    if manager.services.pending:
+    if manager.services.pending or manager.volume_recovery_tasks:
         reason = "speaker_service_recovery_pending"
         raise CueNotReadyError(reason)
-    backend, entity = manager.speaker()
+    chosen = manager.speaker()
+    # A baseline read while an earlier restore is still unseen would adopt the
+    # lowered level as the speaker's own volume.
+    await manager.await_restore_echo(
+        chosen[1],
+        min(
+            STATE_ECHO_SECONDS,
+            max(0.0, MAX_AGE - (time.monotonic() - item.received_at)),
+        ),
+    )
+    if manager.speaker() != chosen:
+        reason = "speaker_changed_before_quiet"
+        raise CueNotReadyError(reason)
+    backend, entity = chosen
     before = manager.hass.states.get(entity)
     if (
         before is None
@@ -301,13 +324,15 @@ def _playback(
     elif not manager.hass.services.has_service("aisis_speaker", "send_directive"):
         reason = "aisis_native_sound_service_unavailable"
         raise CueNotReadyError(reason)
-    return backend, playback_type(
+    playback = playback_type(
         before,
         applied,
         pause=False,
         verify_volume=backend == "aisis",
         budget=CUE_BUDGET,
     )
+    playback.previous_restore = manager.restore_echo.get(entity)
+    return backend, playback
 
 
 async def _settle(backend: str, playback: SpeechPlayback) -> str:
@@ -393,21 +418,26 @@ async def play_rejection(
             return CueResult("not_delivered", {"drop_reason": "closed"})
         if time.monotonic() - item.received_at > MAX_AGE:
             return CueResult("not_delivered", {"drop_reason": "expired"})
-        backend, playback = _playback(manager, playback_type)
+        backend, playback = await _playback(manager, playback_type, item)
         unsubscribe = async_track_state_change_event(
             manager.hass, [playback.entity], playback.observe
         )
         try:
             if playback.applied < playback.old_volume:
-                # The shared recovery helper owns this temporary decrease.
+                # The shared recovery helper owns this temporary decrease, even
+                # if Home Assistant never shows it.
                 playback.raised = True
-                changed = await manager.call(
-                    "volume_set",
-                    playback.entity,
-                    volume_level=playback.applied,
-                    deadline=playback.work_deadline,
-                    guard=lambda: _may_lower(manager, playback),
-                )
+                playback.restore_unconfirmed_lowering = backend == "yandex"
+                try:
+                    changed = await manager.call(
+                        "volume_set",
+                        playback.entity,
+                        volume_level=playback.applied,
+                        deadline=playback.work_deadline,
+                        guard=lambda: _may_lower(manager, playback),
+                    )
+                finally:
+                    playback.pending_lowering = tuple(manager.services.pending)
                 if not changed:
                     playback.raised = False
                     reason = "speaker_changed_before_quiet"

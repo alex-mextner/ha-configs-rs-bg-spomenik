@@ -15,6 +15,7 @@ from homeassistant.core import SupportsResponse
 
 from custom_components import remote_announcements as integration
 from custom_components.remote_announcements import rejection
+from custom_components.remote_announcements.providers import ProviderNotReadyError
 
 
 class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -34,14 +35,96 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.manager = self.fixture.manager
         self.hass = self.fixture.hass
         self.entity = self.fixture.entity
+        self.echo_handles: list[asyncio.TimerHandle] = []
+        self.device_volume = self.hass.states.get(self.entity).attributes[
+            "volume_level"
+        ]
+        self.native_device_volumes: list[float] = []
 
     async def asyncTearDown(self) -> None:
+        for handle in self.echo_handles:
+            handle.cancel()
         await self.manager.rejections.stop(0.1)
         await self.fixture.asyncTearDown()
 
     async def reject(self, press_id="press:1") -> None:
         self.manager.rejections.submit("device_off", press_id)
         await self.manager.rejections.drain()
+
+    def publish_volume(self, level: float) -> None:
+        """Publish the speaker's volume to Home Assistant the way its state push does."""
+        state = self.hass.states.get(self.entity)
+        self.hass.states.async_set(
+            self.entity,
+            state.state,
+            {**state.attributes, "volume_level": level, "is_volume_muted": level == 0},
+        )
+
+    def lag_volume_feedback(self, delay) -> None:
+        """
+        Model Yandex local mode: the speaker obeys at once, Home Assistant follows.
+
+        `device_volume` is the level the speaker really plays at. Home Assistant
+        learns each commanded level `delay` seconds later: a number, None for
+        never, or a function of the level. A cue is therefore audible at the
+        device's real level regardless of what the Home Assistant state claims.
+        """
+        loop = asyncio.get_running_loop()
+        original_native = self.fixture.native
+
+        async def volume_set(call) -> None:
+            self.fixture.calls.append((call.service, dict(call.data)))
+            level = call.data["volume_level"]
+            self.device_volume = level
+            seconds = delay(level) if callable(delay) else delay
+            if seconds == 0:
+                self.publish_volume(level)
+            elif seconds is not None:
+                self.echo_handles.append(
+                    loop.call_later(seconds, self.publish_volume, level)
+                )
+
+        async def native(call) -> dict[str, str]:
+            self.native_device_volumes.append(self.device_volume)
+            return await original_native(call)
+
+        self.hass.services.async_register("media_player", "volume_set", volume_set)
+        self.hass.services.async_register(
+            "yandex_station",
+            "send_command",
+            native,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
+    def hold_lowering(
+        self, *, human_after_apply: float | None = None
+    ) -> tuple[asyncio.Event, asyncio.Event]:
+        """Keep a physical lowering alive even after its caller cancels it."""
+        release, started = asyncio.Event(), asyncio.Event()
+
+        async def late_lowering(call) -> None:
+            self.fixture.calls.append((call.service, dict(call.data)))
+            level = call.data["volume_level"]
+            if level == 0.1:
+                started.set()
+                while not release.is_set():
+                    with suppress(asyncio.CancelledError):
+                        await release.wait()
+            self.device_volume = level
+            self.publish_volume(level)
+            if level == 0.1 and human_after_apply is not None:
+                self.device_volume = human_after_apply
+                self.publish_volume(human_after_apply)
+
+        self.hass.services.async_register("media_player", "volume_set", late_lowering)
+        return release, started
+
+    def volume_commands(self) -> list[float]:
+        return [
+            data["volume_level"]
+            for name, data in self.fixture.calls
+            if name == "volume_set"
+        ]
 
     def spoken_status(self) -> tuple[str, dict[str, Any]]:
         """Snapshot speech diagnostics independently of rejection feedback."""
@@ -57,7 +140,7 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await self.reject()
         self.assertEqual(self.spoken_status(), before)
         self.assertEqual(
-            self.manager.public_status["rejection_controller_budget_seconds"], 3.0
+            self.manager.public_status["rejection_controller_budget_seconds"], 3.6
         )
         self.assertGreaterEqual(
             self.manager.public_status["rejection_controller_elapsed_ms"], 0
@@ -346,7 +429,11 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         self.hass.services.async_register("media_player", "volume_set", ignore_volume)
         await self.reject()
-        self.assertEqual([name for name, _ in self.fixture.calls], ["volume_set"])
+        # Without readback there is no sound, and the unseen lowering is undone.
+        self.assertEqual(
+            [(name, data["volume_level"]) for name, data in self.fixture.calls],
+            [("volume_set", 0.1), ("volume_set", 0.2)],
+        )
         self.assertEqual(
             self.hass.states.get(self.entity).attributes["volume_level"], 0.2
         )
@@ -566,6 +653,379 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.attributes["media_content_id"], "aisis-track")
         self.assertEqual(state.attributes["volume_level"], 0.4)
         self.assertFalse(self.manager.aisis_volume_recovery)
+
+    async def test_quiet_readback_later_than_the_old_window_still_delivers_the_cue(
+        self,
+    ) -> None:
+        # The speaker is quiet 0.6 s after the command; only its state push lags.
+        self.lag_volume_feedback(0.6)
+        with patch.object(rejection, "CUE_SETTLE_SECONDS", 0.05):
+            await self.reject()
+        self.assertEqual(
+            [name for name, _ in self.fixture.calls],
+            ["volume_set", "send_command", "volume_set"],
+        )
+        self.assertEqual(self.native_device_volumes, [0.1])
+        self.assertEqual(self.device_volume, 0.2)
+        self.assertIsNone(self.manager.public_status["rejection_drop_reason"])
+        self.assertEqual(self.manager.public_status["rejection_sent"], 1)
+
+    async def test_lowering_that_never_reaches_state_drops_the_cue_and_is_undone(
+        self,
+    ) -> None:
+        self.lag_volume_feedback(None)
+        await self.reject()
+        self.assertEqual(self.native_device_volumes, [])
+        self.assertEqual(
+            self.manager.public_status["rejection_drop_reason"],
+            "quiet_volume_unconfirmed",
+        )
+        self.assertEqual(self.volume_commands(), [0.1, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+
+    async def test_state_push_after_the_cue_was_dropped_does_not_leave_speaker_quiet(
+        self,
+    ) -> None:
+        # Later than any bounded confirmation window the controller may use.
+        self.lag_volume_feedback(1.4)
+        await self.reject()
+        self.assertEqual(self.native_device_volumes, [])
+        self.assertEqual(self.device_volume, 0.2)
+        await asyncio.sleep(2.0)
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.2
+        )
+
+    async def test_human_volume_during_unconfirmed_lowering_is_not_overridden(
+        self,
+    ) -> None:
+        self.lag_volume_feedback(None)
+        asyncio.get_running_loop().call_later(0.1, self.publish_volume, 0.7)
+        await self.reject()
+        self.assertEqual(self.native_device_volumes, [])
+        self.assertEqual(self.volume_commands(), [0.1])
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.7
+        )
+
+    async def test_lost_lowering_acknowledgement_is_undone_without_sound(self) -> None:
+        self.lag_volume_feedback(None)
+
+        async def lost_acknowledgement(call) -> None:
+            self.fixture.calls.append((call.service, dict(call.data)))
+            self.device_volume = call.data["volume_level"]
+            if self.device_volume < 0.15:
+                await asyncio.sleep(5)
+
+        self.hass.services.async_register(
+            "media_player", "volume_set", lost_acknowledgement
+        )
+        await self.reject()
+        self.assertEqual(self.native_device_volumes, [])
+        self.assertEqual(
+            self.manager.public_status["rejection_drop_reason"], "ServiceTimeoutError"
+        )
+        self.assertEqual(self.volume_commands(), [0.1, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+
+    async def test_cancel_resistant_lowering_finishes_before_its_restore(self) -> None:
+        self.lag_volume_feedback(None)
+        release, started = self.hold_lowering()
+        cue = asyncio.create_task(self.reject("press:1"))
+        await started.wait()
+        try:
+            await asyncio.sleep(0.6)
+            self.assertEqual(self.volume_commands(), [0.1])
+            await self.reject("press:2")
+            self.assertEqual(self.native_device_volumes, [])
+            self.assertEqual(self.volume_commands(), [0.1])
+            # Recovery must survive beyond the original controller deadline.
+            await asyncio.sleep(3.1)
+        finally:
+            release.set()
+            await cue
+            await asyncio.sleep(0.1)
+        self.assertEqual(self.volume_commands(), [0.1, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+
+    async def test_human_volume_after_late_lowering_is_not_overridden(self) -> None:
+        self.lag_volume_feedback(None)
+        release, started = self.hold_lowering(human_after_apply=0.7)
+        cue = asyncio.create_task(self.reject())
+        await started.wait()
+        try:
+            await asyncio.sleep(0.6)
+            self.assertEqual(self.volume_commands(), [0.1])
+        finally:
+            release.set()
+            await cue
+            await asyncio.sleep(0.1)
+        self.assertEqual(self.volume_commands(), [0.1])
+        self.assertEqual(self.device_volume, 0.7)
+
+    async def test_close_retains_ordered_recovery_of_cancel_resistant_lowering(
+        self,
+    ) -> None:
+        self.lag_volume_feedback(None)
+        release, started = self.hold_lowering()
+        cue = asyncio.create_task(self.reject())
+        await started.wait()
+        try:
+            await asyncio.sleep(0.6)
+            began = time.monotonic()
+            await self.manager.close()
+            self.assertLess(time.monotonic() - began, 0.4)
+            self.assertEqual(self.volume_commands(), [0.1])
+        finally:
+            release.set()
+            await cue
+            await asyncio.sleep(0.1)
+        self.assertEqual(self.volume_commands(), [0.1, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+        self.assertFalse(self.manager.volume_recovery_tasks)
+        self.assertFalse(self.manager.restore_echo)
+
+    async def test_back_to_back_cues_are_never_sent_on_a_stale_quiet_state(
+        self,
+    ) -> None:
+        # The first cue's restore is acknowledged before Home Assistant sees it,
+        # so the second cue starts while the state still shows the quiet level.
+        self.lag_volume_feedback(0.3)
+        with patch.object(rejection, "CUE_SETTLE_SECONDS", 0.05):
+            self.manager.rejections.submit("device_off", "press:1")
+            self.manager.rejections.submit("device_off", "press:2")
+            await self.manager.rejections.drain()
+        self.assertEqual(self.native_device_volumes, [0.1, 0.1])
+        self.assertEqual(self.manager.public_status["rejection_sent"], 2)
+        self.assertEqual(self.manager.public_status["rejection_dropped"], 0)
+        self.assertEqual(self.device_volume, 0.2)
+        await asyncio.sleep(0.8)
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.2
+        )
+
+    async def test_unconfirmed_restore_drops_the_next_cue_instead_of_guessing(
+        self,
+    ) -> None:
+        # Home Assistant never shows the restored level, so the quiet-looking
+        # state cannot be trusted as the next cue's baseline.
+        self.lag_volume_feedback(lambda level: 0.05 if level < 0.15 else None)
+        with patch.object(rejection, "CUE_SETTLE_SECONDS", 0.05):
+            self.manager.rejections.submit("device_off", "press:1")
+            self.manager.rejections.submit("device_off", "press:2")
+            await self.manager.rejections.drain()
+        self.assertEqual(self.native_device_volumes, [0.1])
+        self.assertEqual(self.manager.public_status["rejection_sent"], 1)
+        self.assertEqual(self.manager.public_status["rejection_dropped"], 1)
+        self.assertEqual(self.volume_commands(), [0.1, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+
+    async def test_human_volume_after_a_cue_ends_the_restore_wait(self) -> None:
+        self.lag_volume_feedback(lambda level: 0.05 if level < 0.15 else None)
+        with patch.object(rejection, "CUE_SETTLE_SECONDS", 0.05):
+            await self.reject("press:1")
+            self.device_volume = 0.4
+            self.publish_volume(0.4)
+            started = time.monotonic()
+            await self.reject("press:2")
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(self.native_device_volumes, [0.1, 0.1])
+        self.assertEqual(self.volume_commands(), [0.1, 0.2, 0.1, 0.4])
+
+    async def test_confirmed_restore_does_not_block_a_level_chosen_later(self) -> None:
+        self.lag_volume_feedback(0.05)
+        with patch.object(rejection, "CUE_SETTLE_SECONDS", 0.05):
+            await self.reject("press:1")
+            await asyncio.sleep(0.2)
+            # The restore is long visible; the human now picks the quiet level.
+            self.device_volume = 0.1
+            self.publish_volume(0.1)
+            started = time.monotonic()
+            await self.reject("press:2")
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(self.native_device_volumes, [0.1, 0.1])
+        self.assertEqual(self.volume_commands(), [0.1, 0.2])
+
+    async def test_unchanged_state_is_not_taken_for_a_seen_restore(self) -> None:
+        # Every volume command shows up later than any readback window, so the
+        # first cue's restore is sent while Home Assistant still shows the
+        # original level. That level is a true baseline, never a reason to play
+        # louder than the quiet level.
+        self.lag_volume_feedback(1.4)
+        with patch.object(rejection, "CUE_SETTLE_SECONDS", 0.05):
+            self.manager.rejections.submit("device_off", "press:1")
+            self.manager.rejections.submit("device_off", "press:2")
+            await self.manager.rejections.drain()
+        self.assertTrue(all(level == 0.1 for level in self.native_device_volumes))
+        self.assertEqual(self.manager.public_status["rejection_dropped"], 1)
+        self.assertEqual(self.device_volume, 0.2)
+
+    async def test_previous_restore_echo_does_not_skip_the_next_cue_recovery(
+        self,
+    ) -> None:
+        # Acknowledgements and state pushes are separate; without speech events
+        # the previous restore arrives during the next cue's real settle wait.
+        self.lag_volume_feedback(1.4)
+        self.fixture.missing_speech_events = True
+        self.manager.rejections.submit("device_off", "press:1")
+        self.manager.rejections.submit("device_off", "press:2")
+        await self.manager.rejections.drain()
+        self.assertEqual(self.native_device_volumes, [0.1])
+        self.assertEqual(self.manager.public_status["rejection_dropped"], 1)
+        self.assertEqual(self.volume_commands(), [0.1, 0.2, 0.1, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+        await asyncio.sleep(1.5)
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.2
+        )
+
+    def lag_scripted_feedback(self, arrivals) -> None:
+        """State push n arrives arrivals[n] seconds after the start."""
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        commands = 0
+
+        def delay(_level: float) -> float:
+            nonlocal commands
+            arrival = arrivals[commands]
+            commands += 1
+            return max(0.0, start + arrival - loop.time())
+
+        self.lag_volume_feedback(delay)
+
+    async def test_varying_feedback_delay_does_not_leave_the_speaker_quiet(
+        self,
+    ) -> None:
+        # The first cue's lowering echo marks the second cue as overridden, its
+        # restore echo is ours, and the second cue's own lowering echo lands after
+        # its settle wait: the restore must still happen.
+        self.lag_scripted_feedback([1.4, 2.4, 2.8, 4.0])
+        self.fixture.missing_speech_events = True
+        self.manager.rejections.submit("device_off", "press:1")
+        self.manager.rejections.submit("device_off", "press:2")
+        await self.manager.rejections.drain()
+        self.assertEqual(self.volume_commands(), [0.1, 0.2, 0.1, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+        await asyncio.sleep(4.2)
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.2
+        )
+
+    async def test_human_volume_after_varying_delay_restore_echo_still_wins(
+        self,
+    ) -> None:
+        self.lag_scripted_feedback([1.4, 2.4, 2.8, 4.0])
+        self.fixture.missing_speech_events = True
+        self.manager.rejections.submit("device_off", "press:1")
+        self.manager.rejections.submit("device_off", "press:2")
+
+        def human_volume() -> None:
+            self.device_volume = 0.7
+            self.publish_volume(0.7)
+
+        self.echo_handles.append(
+            asyncio.get_running_loop().call_later(2.5, human_volume)
+        )
+        await self.manager.rejections.drain()
+        self.assertEqual(self.volume_commands(), [0.1, 0.2, 0.1])
+        self.assertEqual(self.device_volume, 0.7)
+
+    async def test_human_volume_during_overlapping_echoes_still_wins(self) -> None:
+        self.lag_volume_feedback(1.4)
+        self.fixture.missing_speech_events = True
+        self.manager.rejections.submit("device_off", "press:1")
+        self.manager.rejections.submit("device_off", "press:2")
+        loop = asyncio.get_running_loop()
+
+        def human_volume() -> None:
+            self.device_volume = 0.7
+            self.publish_volume(0.7)
+
+        handle = loop.call_later(1.8, human_volume)
+        self.echo_handles.append(handle)
+        await self.manager.rejections.drain()
+        self.assertEqual(self.native_device_volumes, [0.1])
+        self.assertEqual(self.volume_commands(), [0.1, 0.2, 0.1])
+        self.assertEqual(self.device_volume, 0.7)
+
+    async def test_spoken_label_after_a_cue_does_not_adopt_the_lowered_level(
+        self,
+    ) -> None:
+        # Only the cue's restore is slow to appear in Home Assistant.
+        self.lag_volume_feedback(lambda level: 0.3 if level == 0.2 else 0)
+        with patch.object(rejection, "CUE_SETTLE_SECONDS", 0.05):
+            await self.reject()
+        await self.manager.announce("tv")
+        self.assertEqual(self.volume_commands(), [0.1, 0.2, 0.4, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+        await asyncio.sleep(0.5)
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.2
+        )
+
+    async def test_metadata_update_does_not_confirm_a_restore_that_is_still_unseen(
+        self,
+    ) -> None:
+        # The lowering is shown only after the quiet window; the restore never is.
+        self.lag_volume_feedback(lambda level: 1.4 if level < 0.15 else None)
+        await self.reject("press:1")
+        await asyncio.sleep(0.1)
+        state = self.hass.states.get(self.entity)
+        self.hass.states.async_set(
+            self.entity, state.state, {**state.attributes, "media_position": 7}
+        )
+        # The lowering's push has now landed, after that unrelated update.
+        await asyncio.sleep(0.5)
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.1
+        )
+        await self.reject("press:2")
+        self.assertEqual(self.native_device_volumes, [])
+        self.assertEqual(self.manager.public_status["rejection_dropped"], 2)
+        self.assertEqual(self.device_volume, 0.2)
+
+    async def test_label_is_not_played_on_a_speaker_chosen_before_the_echo_wait(
+        self,
+    ) -> None:
+        self.lag_volume_feedback(lambda level: 0.6 if level == 0.2 else 0)
+        with patch.object(rejection, "CUE_SETTLE_SECONDS", 0.05):
+            await self.reject()
+        label = asyncio.create_task(self.manager.announce("tv"))
+        await asyncio.sleep(0.1)
+        self.hass.states.async_set(self.config["backend_entity"], "AISIS")
+        self.hass.states.async_set(self.config["aisis_connected_entity"], "on")
+        self.hass.states.async_set(
+            self.config["aisis_entity"], "playing", {"volume_level": 0.4}
+        )
+        with self.assertRaises(ProviderNotReadyError):
+            await label
+        self.assertEqual(self.volume_commands(), [0.1, 0.2])
+
+    async def test_lost_state_push_does_not_block_a_later_label_forever(self) -> None:
+        # The speaker never pushes the lowered level, so Home Assistant keeps
+        # showing the original one, which stays a true baseline.
+        self.lag_volume_feedback(lambda level: None if level < 0.15 else 0)
+        await self.reject()
+        await self.manager.announce("tv")
+        self.assertEqual(self.volume_commands(), [0.1, 0.2, 0.4, 0.2])
+        self.assertEqual(self.device_volume, 0.2)
+
+    async def test_unavailable_state_is_not_taken_for_the_lowered_level_being_shown(
+        self,
+    ) -> None:
+        self.lag_volume_feedback(lambda level: 1.4 if level < 0.15 else None)
+        await self.reject("press:1")
+        await asyncio.sleep(0.1)
+        state = self.hass.states.get(self.entity)
+        self.hass.states.async_set(self.entity, "unavailable")
+        self.hass.states.async_set(self.entity, state.state, dict(state.attributes))
+        await asyncio.sleep(0.5)
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.1
+        )
+        await self.reject("press:2")
+        self.assertEqual(self.native_device_volumes, [])
+        self.assertEqual(self.manager.public_status["rejection_dropped"], 2)
 
 
 if __name__ == "__main__":
