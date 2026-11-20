@@ -566,7 +566,8 @@ class NetworkDevicesCard extends HTMLElement {
   _slotCap() { const n = Number(this._pref('slots')); return Number.isFinite(n) && n > 0 ? n : null; }
   _reserved() { return (this._data?.devices || []).filter(d => d.reserved_ip); }
   _startPin(d) {
-    const cap = this._slotCap();
+    // The slot cap is the router's; dnsmasq (the managed DHCP source) has none.
+    const cap = this._reserved().some(x => x.reserved_source === 'dnsmasq') ? null : this._slotCap();
     const full = cap && !d.reserved_ip && this._reserved().length >= cap;
     this._confirm = full ? {mac: d.mac, action: 'replace', capacity: cap, choice: null} : {mac: d.mac, action: 'pin'};
     this._editing = null; this._renderList();
