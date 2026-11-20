@@ -18,7 +18,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
         with:
           python-version: "3.14"
       - name: Run maintained regressions and offline web bridge tests
@@ -45,7 +45,7 @@ jobs:
             --with pytest==8.4.2 --with aiohttp==3.14.3 \
             --with playwright==1.63.0 \
             python3 -m pytest -q docker/chatgpt-web/test_bridge.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: ha-maintained-regressions-${{ github.run_id }}-${{ github.run_attempt }}
