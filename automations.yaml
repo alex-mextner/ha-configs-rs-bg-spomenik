@@ -29,3 +29,124 @@
       target:
         entity_id: switch.motion_detection
   mode: single
+- id: '1795314013659'
+  alias: 'Согреть спальню утром '
+  description: >-
+    В 10:15 включить грелку, если в гостиной холоднее 20 °C и Ultra или Лена
+    непрерывно дома не менее пяти минут. Уже работающий цикл не продлевается.
+  triggers:
+    - trigger: time
+      at: '10:15:00'
+      weekday: [sun, sat, fri, thu, wed, tue, mon]
+  conditions:
+    - condition: template
+      value_template: "{{ is_number(states('sensor.ekf_connect_ir_temperatura')) }}"
+    - condition: numeric_state
+      entity_id: sensor.ekf_connect_ir_temperatura
+      below: 20
+    - condition: or
+      conditions:
+        - condition: state
+          entity_id: person.ultra
+          state: home
+          for: '00:05:00'
+        - condition: state
+          entity_id: person.lena
+          state: home
+          for: '00:05:00'
+    - condition: state
+      entity_id: switch.grelka
+      state: 'off'
+  actions:
+    - action: switch.turn_on
+      target:
+        entity_id: switch.grelka
+  mode: single
+- id: '1795314250795'
+  alias: 'Хватит греть спальню '
+  description: >-
+    Выключить через 20 минут от подтверждённого включения или выше 25 °C.
+    Сохранённое время выключения переживает перезапуск; восстановление связи
+    не продлевает нагрев. При неизвестном сроке или температуре выключить.
+  triggers:
+    - trigger: state
+      entity_id: switch.grelka
+      to: 'on'
+      id: heater_on
+    - trigger: state
+      entity_id: switch.grelka
+      to: 'off'
+      id: heater_off
+    - trigger: numeric_state
+      entity_id: sensor.ekf_connect_ir_temperatura
+      above: 25
+      id: too_warm
+    - trigger: template
+      value_template: "{{ not is_number(states('sensor.ekf_connect_ir_temperatura')) }}"
+      id: sensor_invalid
+    - trigger: time
+      at: input_datetime.bedroom_heater_off_deadline
+      id: deadline
+    - trigger: homeassistant
+      event: start
+      id: startup
+    - trigger: event
+      event_type: automation_reloaded
+      id: reload
+    - trigger: time_pattern
+      seconds: '/30'
+      id: watchdog
+  variables:
+    observed_relay_changed: >-
+      {{ as_timestamp(states.switch.grelka.last_changed, 0)
+         if states.switch.grelka is not none else 0 }}
+  conditions: []
+  actions:
+    - condition: template
+      value_template: >-
+        {{ (as_timestamp(states.switch.grelka.last_changed, 0)
+            if states.switch.grelka is not none else 0)
+           == observed_relay_changed }}
+    - choose:
+        - conditions:
+            - condition: template
+              value_template: >-
+                {{ trigger.id == 'heater_on'
+                   and trigger.from_state is not none
+                   and trigger.from_state.state == 'off'
+                   and is_state('switch.grelka', 'on')
+                   and trigger.to_state.last_changed == states.switch.grelka.last_changed }}
+          sequence:
+            - action: input_datetime.set_datetime
+              target:
+                entity_id: input_datetime.bedroom_heater_off_deadline
+              data:
+                timestamp: "{{ (as_timestamp(trigger.to_state.last_changed) + 1200) | int }}"
+        - conditions:
+            - condition: template
+              value_template: "{{ trigger.id == 'heater_off' and is_state('switch.grelka', 'off') }}"
+          sequence:
+            - action: input_datetime.set_datetime
+              target:
+                entity_id: input_datetime.bedroom_heater_off_deadline
+              data:
+                datetime: '2000-01-01 00:00:00'
+    - condition: state
+      entity_id: switch.grelka
+      state: 'on'
+    - condition: template
+      value_template: >-
+        {% set temperature = states('sensor.ekf_connect_ir_temperatura') %}
+        {% set deadline = state_attr('input_datetime.bedroom_heater_off_deadline', 'timestamp') %}
+        {% set now_ts = as_timestamp(now()) %}
+        {{ trigger.id == 'too_warm'
+           or not is_number(temperature)
+           or (temperature | float(0)) > 25
+           or not is_number(deadline)
+           or (deadline | float(0)) <= now_ts
+           or (deadline | float(0)) > now_ts + 1200 }}
+    - action: switch.turn_off
+      target:
+        entity_id: switch.grelka
+  mode: queued
+  max: 10
