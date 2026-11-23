@@ -160,9 +160,10 @@ def prepare_provider(source: bytes) -> bytes:
     return source
 
 
-def write_verified(path: Path, source: bytes) -> None:
+def write_verified(path: Path, source: bytes, *, create: bool = False) -> None:
     """Atomically replace a verified module while preserving its mode."""
-    if path.read_bytes() == source:
+    previous = path.read_bytes() if not create or path.exists() else None
+    if previous == source:
         LOGGER.info(
             "Guard already present; verified %s SHA256 %s",
             path.name,
@@ -177,7 +178,10 @@ def write_verified(path: Path, source: bytes) -> None:
             mode="wb", prefix=".ma-reconnect-", dir=path.parent, delete=False
         ) as temp:
             temp_path = Path(temp.name)
-            os.fchmod(temp.fileno(), stat.S_IMODE(path.stat().st_mode))
+            os.fchmod(
+                temp.fileno(),
+                stat.S_IMODE(path.stat().st_mode) if previous is not None else 0o644,
+            )
             temp.write(source)
             temp.flush()
             os.fsync(temp.fileno())

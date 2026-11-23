@@ -3,6 +3,7 @@
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import subprocess
@@ -130,10 +131,30 @@ class WireTests(unittest.TestCase):
         )
 
     def test_intent_log_is_minimal_and_rejected_command_is_not_accepted(self) -> None:
-        line = '[music_assistant.ha_recovery_intent] HA_RECOVERY_INTENT {"phase":"accepted","command":"player_queues/stop","player_ids":[],"queue_ids":["group"],"observed_at":1000}'
-        event = log_events(line, {})[0]
-        self.assertEqual(event["queue_ids"], ["group"])
-        self.assertEqual(log_events(line.replace('"accepted"', '"rejected"'), {}), [])
+        key = b"k" * 32
+        for phase in ("accepted", "rejected"):
+            payload = {
+                "phase": phase,
+                "command": "player_queues/stop",
+                "player_ids": [],
+                "queue_ids": ["group"],
+                "observed_at": 1000,
+            }
+            encoded = json.dumps(
+                payload, sort_keys=True, separators=(",", ":")
+            ).encode()
+            payload["signature"] = hmac.digest(
+                key, b"HA_RECOVERY_INTENT\0" + encoded, "sha256"
+            ).hex()
+            line = (
+                "[music_assistant.ha_recovery_intent] HA_RECOVERY_INTENT "
+                + json.dumps(payload)
+            )
+            records = log_events(line, {}, key)
+            if phase == "accepted":
+                self.assertEqual(records[0]["queue_ids"], ["group"])
+            else:
+                self.assertEqual(records, [])
 
     def test_metadata_cannot_forge_intent_or_authentication_reason(self) -> None:
         player = {"studio": {"provider": "airplay", "uri": "spotify://track/403"}}
@@ -364,15 +385,17 @@ class SocketReceiptTests(unittest.IsolatedAsyncioTestCase):
                 message = "fixture"
                 raise ConnectionError(message)
 
-            async def sleep(delay) -> None:
+            async def wait_for(awaitable, delay) -> None:
+                awaitable.close()
                 delays.append(delay)
                 if len(delays) == 5:
                     raise asyncio.CancelledError
+                raise TimeoutError
 
             with (
                 patch.object(source, "session", session),
                 patch.object(source, "transport"),
-                patch.object(events.asyncio, "sleep", sleep),
+                patch.object(events.asyncio, "wait_for", wait_for),
                 self.assertRaises(asyncio.CancelledError),
             ):
                 await source.reconnect("ma")
@@ -560,6 +583,7 @@ class SocketReceiptTests(unittest.IsolatedAsyncioTestCase):
         class BaselineSocket:
             def __init__(self) -> None:
                 self.reply_sequences = {"players/all": 10, "player_queues/all": 8}
+                self.call = AsyncMock(return_value=[])
 
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -608,7 +632,21 @@ class SocketReceiptTests(unittest.IsolatedAsyncioTestCase):
                 await source.reseed_after_maintenance()
             seed.assert_awaited_once_with(source.sockets["ma"])
             ha.call.assert_awaited_once_with("config_entries/get")
-            self.assertEqual(emit.call_args.args[0]["scope"], "ha.integration:entry")
+            payloads = [call.args[0] for call in emit.call_args_list]
+            self.assertTrue(
+                any(row.get("scope") == "ha.integration:entry" for row in payloads)
+            )
+            self.assertTrue(
+                any(row.get("scopes") == ["ha.integration:entry"] for row in payloads)
+            )
+            self.assertEqual(
+                {
+                    row["channel"]
+                    for row in payloads
+                    if row.get("kind") == "transport" and row.get("connected")
+                },
+                {"ha", "ma"},
+            )
 
 
 if __name__ == "__main__":

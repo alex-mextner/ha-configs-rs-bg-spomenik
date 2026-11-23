@@ -4,15 +4,23 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
+import os
 import re
+import stat
 import subprocess
 import time
+import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 from ha_smart_home_common import atomic_json, durable_delivery, protocol_v1
 
@@ -24,6 +32,42 @@ LOSS_REASONS = {
     "subscription_released",
     "authority_vacant_after_restart",
 }
+
+
+@contextmanager
+def loss_lock(root: Path) -> Iterator[None]:
+    """Serialize only loss read/modify/write; never hold it over native IPC."""
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(
+        root / "subscriber-loss.lock",
+        os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+        0o600,
+    )
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            message = "untrusted_plant_loss_lock"
+            raise PermissionError(message)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def read_loss(root: Path) -> dict:
+    """Keep damaged evidence for diagnosis and accept retained native redelivery."""
+    path = root / "subscriber-loss.json"
+    try:
+        value = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (ValueError, TypeError):
+        value = None
+    if isinstance(value, dict):
+        return value
+    path.replace(root / ("subscriber-loss.corrupt-" + uuid.uuid4().hex))
+    LOG.warning("Corrupt plant subscriber loss quarantined")
+    return {}
 
 
 class LocalBackend(Protocol):
@@ -85,12 +129,10 @@ class SharedBackend:
             / ("subscription-event" + suffix + ".json")
         )
 
-    def apply_loss(self, incident: dict) -> None:
+    def apply_loss(self, incident: dict) -> bool:
         """Consume only shared positive-death evidence matching this delivery."""
-        path = self.local.root / "subscriber-loss.json"
-        if not path.exists():
-            return
-        loss = json.loads(path.read_text())
+        with loss_lock(self.local.root):
+            loss = read_loss(self.local.root)
         receipt = incident.get("launch_receipt", {})
         if (
             loss.get("source") == SOURCE
@@ -99,8 +141,11 @@ class SharedBackend:
             and loss.get("subscriber_id") == receipt.get("subscriber_id")
             and isinstance(loss.get("event_id"), str)
         ):
+            changed = incident.get("subscription_revision") != loss["event_id"]
             incident["subscription_revision"] = loss["event_id"]
             incident["subscription_native_ack"] = loss.get("native_ack_required", True)
+            return changed
+        return False
 
     def prepare_event(
         self, path: Path, incident: dict, observation: dict
@@ -196,14 +241,29 @@ class SharedBackend:
         }
 
     def reconcile(self, incident: dict) -> dict:
-        """Retrieve the same immutable native receipt after an ambiguous response."""
-        return self.launch(incident, incident.get("evidence", {}))
+        """Observe admitted work; keep uncertain publication under domain backoff."""
+        if self.apply_loss(incident):
+            # Positive loss gets one immediate revision. A failed admission then
+            # resumes the existing controller's bounded producer retry schedule.
+            incident["launch_retry_at"] = time.time() + 300
+            return self.launch(incident, incident.get("evidence", {}))
+        path = self.event_path(incident)
+        receipt_path = path.with_suffix(".receipt.json")
+        prior = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
+        event = json.loads(path.read_text()) if path.exists() else {}
+        if durable_delivery(prior, SOURCE, event.get("event_id")):
+            return self.launch(incident, incident.get("evidence", {}))
+        return (
+            {"status": "not_started"}
+            if path.exists()
+            else self.local.reconcile(incident)
+        )
 
     def acknowledge_closed(self, result: dict) -> None:
         """Acknowledge loss without a new launch when fresh domain health permits."""
-        path = self.local.root / "subscriber-loss.json"
-        if result.get("status") == "healthy" and path.exists():
-            event = json.loads(path.read_text())
+        if result.get("status") == "healthy":
+            with loss_lock(self.local.root):
+                event = read_loss(self.local.root)
             if (
                 event.get("source") == SOURCE
                 and isinstance(event.get("event_id"), str)
@@ -257,7 +317,8 @@ def acknowledge_loss(event_id: str, root: Path) -> bool:
     """Keep an ambiguous ack retryable; never turn it into a sensor failure."""
     try:
         path = root / "subscriber-loss.json"
-        before = json.loads(path.read_text()) if path.exists() else {}
+        with loss_lock(root):
+            before = read_loss(root)
         if before.get("event_id") == event_id and before.get("acknowledged"):
             return True
         response = subprocess.run(  # noqa: S603 - fixed shared acknowledgement command.
@@ -276,11 +337,13 @@ def acknowledge_loss(event_id: str, root: Path) -> bool:
         ):
             LOG.warning("Subscriber acknowledgement deferred")
             return False
-        current = json.loads(path.read_text()) if path.exists() else {}
-        if current.get("event_id") == event_id:
-            atomic_json(
-                path, {**current, "acknowledged": True, "acknowledged_at": time.time()}
-            )
+        with loss_lock(root):
+            current = read_loss(root)
+            if current.get("event_id") == event_id:
+                atomic_json(
+                    path,
+                    {**current, "acknowledged": True, "acknowledged_at": time.time()},
+                )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         LOG.warning("Subscriber acknowledgement pending: %s", type(error).__name__)
         return False
@@ -311,14 +374,16 @@ def process_watch_line(
         or event.get("reason") not in LOSS_REASONS
     ):
         return
-    path = root / "subscriber-loss.json"
-    prior = json.loads(path.read_text()) if path.exists() else {}
-    if prior.get("event_id") == event.get("event_id") and prior.get("acknowledged"):
-        return
-    atomic_json(path, event)
     # This is a read-only source observation, not a fresh ADC measurement.
     # The existing controller retains every threshold and remedy count.
     try:
+        with loss_lock(root):
+            prior = read_loss(root)
+            if prior.get("event_id") == event.get("event_id") and prior.get(
+                "acknowledged"
+            ):
+                return
+            atomic_json(root / "subscriber-loss.json", event)
         result = Controller(root / "state.json", backend).tick(
             local.observe(), time.time()
         )

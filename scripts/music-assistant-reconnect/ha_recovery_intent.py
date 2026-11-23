@@ -3,14 +3,28 @@
 
 from __future__ import annotations
 
+import contextlib
+import hmac
 import json
 import logging
+import os
 import re
+import secrets
+import stat
+import tempfile
 import time
 import uuid
+from pathlib import Path
 
-VERSION = 2
+VERSION = 3
+KEY_BYTES = 32
+KEY_MODE = 0o600
 LOGGER = logging.getLogger("music_assistant.ha_recovery_intent")
+LOG_FORMATS = {
+    "HA_RECOVERY_INTENT": "HA_RECOVERY_INTENT %s",
+    "HA_RECOVERY_HASS_ORIGIN": "HA_RECOVERY_HASS_ORIGIN %s",
+}
+KEY_PATH = Path(tempfile.gettempdir()) / f"ha-recovery-intent-{os.getuid()}.key"
 IDENTITY = re.compile(r"[A-Za-z0-9_.:-]{1,160}\Z")
 CONTROLS = {
     "stop",
@@ -49,6 +63,53 @@ HA_SERVICES = {
 }
 
 
+def create_signing_key() -> None:
+    """Publish a complete private key with an exclusive link; never replace one."""
+    descriptor, name = tempfile.mkstemp(dir=KEY_PATH.parent, prefix=".ha-intent-key-")
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(secrets.token_bytes(KEY_BYTES))
+            stream.flush()
+            os.fsync(stream.fileno())
+        with contextlib.suppress(FileExistsError):
+            os.link(temporary, KEY_PATH)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def read_signing_key() -> bytes:
+    """Share one owned container-local key across MA and the read-only collector."""
+    try:
+        descriptor = os.open(KEY_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        create_signing_key()
+        descriptor = os.open(KEY_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != KEY_MODE
+        ):
+            message = "untrusted_intent_key"
+            raise PermissionError(message)
+        key = stream.read(KEY_BYTES + 1)
+    if len(key) != KEY_BYTES:
+        message = "invalid_intent_key"
+        raise ValueError(message)
+    return key
+
+
+def log_record(marker: str, payload: dict) -> None:
+    """Authenticate only minimal telemetry, without changing ordinary MA logs."""
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    signature = hmac.digest(
+        read_signing_key(), marker.encode() + b"\0" + encoded, "sha256"
+    ).hex()
+    LOGGER.info(LOG_FORMATS[marker], json.dumps({**payload, "signature": signature}))
+
+
 def log_hass_origin(result: object, domain: str, service: str, target: object) -> None:
     """Correlate successful MA-origin HA calls using HA's exact returned context."""
     try:
@@ -82,16 +143,14 @@ def log_hass_origin(result: object, domain: str, service: str, target: object) -
             )
         ):
             return
-        LOGGER.info(
-            "HA_RECOVERY_HASS_ORIGIN %s",
-            json.dumps(
-                {
-                    "context_id": context["id"],
-                    "domain": domain,
-                    "service": service,
-                    "entity_ids": sorted(set(entities)),
-                }
-            ),
+        log_record(
+            "HA_RECOVERY_HASS_ORIGIN",
+            {
+                "context_id": context["id"],
+                "domain": domain,
+                "service": service,
+                "entity_ids": sorted(set(entities)),
+            },
         )
     except Exception:  # noqa: BLE001 - optional provenance cannot alter HA service results.
         return
@@ -153,9 +212,7 @@ def begin_intent(
                 r"ha-recovery:[a-f0-9]{32}", message_id
             ):
                 payload["origin_tag"] = message_id
-            LOGGER.info(
-                "HA_RECOVERY_INTENT %s", json.dumps({**payload, "phase": "pending"})
-            )
+            log_record("HA_RECOVERY_INTENT", {**payload, "phase": "pending"})
     except Exception:  # noqa: BLE001 - telemetry cannot alter command authorization or results.
         # Telemetry must not weaken permission checks or break a command. A missing
         # record is conservatively handled by the event consumer's quiet guards.
@@ -166,7 +223,8 @@ def begin_intent(
 
 def finish_intent(payload: dict | None) -> None:
     """Only a successfully completed API handler produces accepted telemetry."""
-    if payload:
-        LOGGER.info(
-            "HA_RECOVERY_INTENT %s", json.dumps({**payload, "phase": "accepted"})
-        )
+    try:
+        if payload:
+            log_record("HA_RECOVERY_INTENT", {**payload, "phase": "accepted"})
+    except Exception:  # noqa: BLE001 - optional telemetry cannot change a successful command result.
+        return

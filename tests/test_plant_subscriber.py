@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Alex Mextner
 """Plant detection keeps its domain policy and delegates only agent ownership."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -42,6 +43,157 @@ class PlantSubscriberTests(unittest.TestCase):
             self.assertTrue(
                 json.loads((root / "subscriber-loss.json").read_text())["acknowledged"]
             )
+
+    def test_failed_admission_reconcile_does_not_bypass_controller_backoff(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            local = types.SimpleNamespace(
+                root=Path(directory),
+                remote_host="odroidn2",
+                reconcile=lambda _: {"status": "not_started"},
+            )
+            backend = shared.SharedBackend(local)
+            incident = {
+                "id": "a" * 20,
+                "started_at": 1000,
+                "actions": [],
+                "launch_retry_at": 1300,
+            }
+            with patch.object(
+                shared.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, "{}"),
+            ) as run:
+                backend.launch(incident, {})
+                result = backend.reconcile(incident)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(result["status"], "not_started")
+            self.assertEqual(incident["launch_retry_at"], 1300)
+
+    def test_real_loss_revision_durable_delivery_then_ack_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            incident_id = hashlib.sha256(
+                f"{plant.CARE_ENTITY}:1000.000000".encode()
+            ).hexdigest()[: plant.IDENTITY_LENGTH]
+            incident = {
+                "id": incident_id,
+                "started_at": 1000,
+                "first_seen": 1000,
+                "launch_claimed_at": 1000,
+                "launch_retry_at": 1300,
+                "actions": [],
+                "launch_receipt": {"status": "started", "subscriber_id": "dead"},
+            }
+            (root / "state.json").write_text(
+                json.dumps(
+                    {"active": incident_id, "incidents": {incident_id: incident}}
+                )
+            )
+            snapshot = {
+                "care": {
+                    "state": "sensor_error",
+                    "attributes": {
+                        "reliability_valid": False,
+                        "reliability_reason": "saturated",
+                        "reliability_incident_started_at": 1000,
+                    },
+                }
+            }
+            local = types.SimpleNamespace(
+                root=root,
+                remote_host="odroidn2",
+                observe=lambda: snapshot,
+                reconcile=lambda _: {"status": "not_started"},
+            )
+            backend = shared.SharedBackend(local)
+            commands = []
+            loss = {
+                "protocol_version": 1,
+                "type": "subscriber_lost",
+                "source": "plant-sensors",
+                "reason": "process_exited",
+                "event_id": "loss-real",
+                "subscriber_id": "dead",
+            }
+
+            def native(argv, **_kwargs: object) -> subprocess.CompletedProcess:
+                commands.append(argv[1])
+                if argv[1] == "publish":
+                    path = Path(argv[argv.index("--event-file") + 1])
+                    event = json.loads(path.read_text())
+                    self.assertEqual(event["phase"], "updated")
+                    self.assertEqual(event["payload"]["subscriber_loss"], "loss-real")
+                    receipt = {
+                        "protocol_version": 1,
+                        "status": "delivered",
+                        "durable": True,
+                        "source": "plant-sensors",
+                        "event_id": event["event_id"],
+                        "digest": "a" * 64,
+                        "subscriber_id": "replacement",
+                    }
+                else:
+                    self.assertEqual(argv[1], "watch-ack")
+                    self.assertEqual(
+                        len(
+                            list(
+                                (root / "incidents" / incident_id).glob(
+                                    "*.receipt.json"
+                                )
+                            )
+                        ),
+                        1,
+                    )
+                    receipt = {
+                        "protocol_version": 1,
+                        "status": "acknowledged",
+                        "source": "plant-sensors",
+                        "event_id": "loss-real",
+                    }
+                return subprocess.CompletedProcess(argv, 0, json.dumps(receipt))
+
+            with patch.object(shared.subprocess, "run", native):
+                shared.process_watch_line(json.dumps(loss), root, local, backend)
+                shared.process_watch_line(json.dumps(loss), root, local, backend)
+            self.assertEqual(commands, ["publish", "watch-ack"])
+            state = json.loads((root / "state.json").read_text())
+            self.assertEqual(
+                state["incidents"][incident_id]["launch_receipt"][
+                    "subscription_status"
+                ],
+                "delivered",
+            )
+            self.assertTrue(
+                json.loads((root / "subscriber-loss.json").read_text())["acknowledged"]
+            )
+
+    def test_retained_loss_replaces_quarantined_corrupt_prior_record(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "subscriber-loss.json").write_text('{"broken"')
+            local = types.SimpleNamespace(root=root, observe=dict)
+            backend = shared.SharedBackend(local)
+            loss = {
+                "protocol_version": 1,
+                "type": "subscriber_lost",
+                "source": "plant-sensors",
+                "reason": "process_exited",
+                "event_id": "new",
+                "subscriber_id": "dead",
+            }
+            with patch.object(
+                plant.Controller,
+                "tick",
+                return_value={"status": "waiting_for_integration"},
+            ):
+                shared.process_watch_line(json.dumps(loss), root, local, backend)
+            self.assertEqual(
+                json.loads((root / "subscriber-loss.json").read_text())["event_id"],
+                "new",
+            )
+            self.assertEqual(len(list(root.glob("subscriber-loss.corrupt-*"))), 1)
 
     def test_watch_malformed_records_do_not_block_and_cleanup_is_bounded(self) -> None:
         class Process:

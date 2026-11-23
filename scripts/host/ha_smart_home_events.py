@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -16,19 +17,23 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from http import HTTPStatus
 from pathlib import Path
 
 from ha_smart_home_common import (
     CONFIG,
+    HA_MAINTENANCE,
     LOCAL_STATE,
     MAINTENANCE,
     active_claim,
     atomic_json,
+    ending_intent,
     failure_reason,
     ha_token,
     identity,
     ma_token,
     maintenance_status,
+    marker_snapshot,
     normalize_player,
     normalize_queue,
     refresh_queue_sources,
@@ -37,7 +42,7 @@ from ha_smart_home_recovery import LOG, init_log
 from ha_smart_home_watch import watch_marker
 
 CONTAINER = "homeassistant-music-assistant-1"
-INTENT_MARKER = "HA_RECOVERY_INTENT "
+ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 TRUSTED_INTENT = re.compile(
     r"^[^\n\[\]]{0,200}\[music_assistant\.ha_recovery_intent\]"
     r"\s+HA_RECOVERY_INTENT (.+)$"
@@ -51,6 +56,15 @@ MAX_PENDING_ORIGINS = 256
 MAX_COMMAND_LENGTH = 100
 INTENT_RETENTION_SECONDS = 600
 MAX_LOG_DELAY = 5
+INTENT_VERSION = 3
+SIGNING_KEY_BYTES = 32
+INTEGRATION_DOMAINS = (
+    "music_assistant",
+    "yandex_station",
+    "yandex_smart_home",
+    "ekf_appliances",
+    "aisis_speaker",
+)
 
 
 @dataclass(frozen=True)
@@ -66,6 +80,67 @@ def require_lists(*values: object) -> None:
     if not all(isinstance(value, list) for value in values):
         message = "invalid_reconciliation"
         raise TypeError(message)
+
+
+def stream_failure(error: Exception) -> str:
+    """Distinguish a lost transport from explicit auth and protocol evidence."""
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(error, PermissionError) or status in {
+        HTTPStatus.UNAUTHORIZED,
+        HTTPStatus.FORBIDDEN,
+    }:
+        return "auth"
+    if (
+        type(status) is int
+        and HTTPStatus.BAD_REQUEST <= status < HTTPStatus.INTERNAL_SERVER_ERROR
+    ):
+        return "configuration"
+    if (
+        isinstance(error, (OSError, TimeoutError))
+        or type(error).__name__
+        in {
+            "ConnectionClosed",
+            "ConnectionClosedOK",
+            "ConnectionClosedError",
+            "InvalidMessage",
+        }
+        or (type(status) is int and status >= HTTPStatus.INTERNAL_SERVER_ERROR)
+    ):
+        return "network"
+    if isinstance(error, (json.JSONDecodeError, asyncio.QueueFull, TypeError)):
+        return "code"
+    return failure_reason(type(error).__name__)
+
+
+def integration_scopes(entries: list, config: dict) -> list:
+    """List every configured monitored scope, including transitional states."""
+    return [
+        "ha.integration:" + entry["entry_id"]
+        for entry in entries
+        if entry.get("domain") in config.get("integration_domains", INTEGRATION_DOMAINS)
+    ]
+
+
+def require_inventory(records: object, key: str) -> None:
+    """Never infer removal from a malformed supposedly complete enumeration."""
+    require_lists(records)
+    if not all(
+        isinstance(record, dict) and identity(record.get(key)) for record in records
+    ):
+        message = "invalid_inventory_identity"
+        raise TypeError(message)
+
+
+def usable_inventory(records: object, key: str) -> tuple[list, bool]:
+    """Keep valid current records without declaring a partial enumeration complete."""
+    require_lists(records)
+    valid = [
+        record
+        for record in records
+        if isinstance(record, dict) and identity(record.get(key))
+    ]
+    return valid, len(valid) == len(records)
 
 
 HA_CONTROLS = {
@@ -84,12 +159,49 @@ HA_CONTROLS = {
 }
 
 
-def log_events(line: str, players: dict) -> list:
-    """Normalize scoped live errors; URLs and untrusted error text stay local."""
+def signed_record(raw: str, marker: str, key: bytes | None) -> str | None:
+    """Metadata and multiline log text cannot impersonate accepted-control telemetry."""
+    if key is None or len(key) != SIGNING_KEY_BYTES:
+        return None
+    try:
+        payload = json.loads(raw)
+        signature = payload.pop("signature")
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        expected = hmac.digest(key, marker.encode() + b"\0" + encoded, "sha256").hex()
+        if isinstance(signature, str) and hmac.compare_digest(signature, expected):
+            return json.dumps(payload)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def private_log_event(line: str, signing_key: bytes | None) -> list | None:
+    """Parse a recognized private marker independently of ordinary fault logs."""
     if match := TRUSTED_INTENT.fullmatch(line):
-        return intent_record(match[1])
+        raw = signed_record(match[1], "HA_RECOVERY_INTENT", signing_key)
+        return intent_record(raw) if raw else []
     if match := TRUSTED_HASS_ORIGIN.fullmatch(line):
-        return hass_origin_record(match[1])
+        raw = signed_record(match[1], "HA_RECOVERY_HASS_ORIGIN", signing_key)
+        return hass_origin_record(raw) if raw else []
+    return None
+
+
+def player_log_matches(line: str, player_id: str, player: dict) -> bool:
+    """Match only the exact current local URI or configured transport identity."""
+    uri = player.get("uri")
+    return bool(
+        (isinstance(uri, str) and uri and "(" + uri + ")" in line)
+        or "Removing player " + player_id + " " in line
+        or "transport for " + player_id + " " in line
+    )
+
+
+def log_events(line: str, players: dict, signing_key: bytes | None = None) -> list:
+    """Normalize scoped live errors; URLs and untrusted error text stay local."""
+    line = ANSI_CSI.sub("", line)
+    private = private_log_event(line, signing_key)
+    if private is not None:
+        return private
     if not any(
         marker in line
         for marker in (
@@ -104,13 +216,7 @@ def log_events(line: str, players: dict) -> list:
     events = []
     seen = set()
     for pid, player in players.items():
-        uri = player.get("uri")
-        uri_match = isinstance(uri, str) and bool(uri) and "(" + uri + ")" in line
-        player_match = (
-            "Removing player " + pid + " " in line
-            or "transport for " + pid + " " in line
-        )
-        if not uri_match and not player_match:
+        if not player_log_matches(line, pid, player):
             continue
         target = player.get("id", pid)
         if target in seen:
@@ -162,6 +268,7 @@ def intent_record(raw: str) -> list:
         {
             "kind": "intent",
             "command": command,
+            "phase": data["phase"],
             "intent_at": data.get("observed_at"),
             "origin_tag": identity(data.get("origin_tag")),
             "player_ids": [v for x in data.get("player_ids", []) if (v := identity(x))],
@@ -190,6 +297,7 @@ def provider_events(configs: list) -> list:
                 "domain": identity(config.get("domain")),
                 "reason": failure_reason(error) if valid else "unknown",
                 "recovered": not bool(error) if valid else False,
+                "retired": enabled is False,
             }
         )
     return result
@@ -213,23 +321,17 @@ def entity_targets(value: object) -> list:
 
 def integration_events(entries: list, config: dict) -> list:
     """Map enabled critical entries without interpreting unknown state as health."""
-    domains = config.get(
-        "integration_domains",
-        [
-            "music_assistant",
-            "yandex_station",
-            "yandex_smart_home",
-            "ekf_appliances",
-            "aisis_speaker",
-        ],
-    )
+    domains = config.get("integration_domains", INTEGRATION_DOMAINS)
     result = []
     for entry in entries:
-        if entry.get("disabled_by") or entry.get("domain") not in domains:
+        if entry.get("domain") not in domains:
             continue
         iid = identity(entry.get("entry_id"))
         state = entry.get("state")
-        if not iid or state not in {"loaded", "setup_error", "setup_retry"}:
+        disabled = bool(entry.get("disabled_by"))
+        if not iid or (
+            not disabled and state not in {"loaded", "setup_error", "setup_retry"}
+        ):
             continue
         result.append(
             {
@@ -237,7 +339,8 @@ def integration_events(entries: list, config: dict) -> list:
                 "scope": "ha.integration:" + iid,
                 "provider": "ha:" + str(entry["domain"]),
                 "reason": "network" if state == "setup_retry" else "configuration",
-                "recovered": state == "loaded",
+                "recovered": disabled or state == "loaded",
+                "retired": disabled,
             }
         )
     return result
@@ -329,9 +432,15 @@ class Source:
         self.players: dict[str, dict] = {}
         self.queues: dict[str, dict] = {}
         self.connected: dict[str, bool] = {}
+        self.transport_reasons: dict[str, str] = {}
+        self.reconnect_wakes = {channel: asyncio.Event() for channel in ("ma", "ha")}
         self.intent_ready = False
+        self.signing_key: bytes | None = None
         self.intents: dict[str, float] = {}
+        self.stop_intents: dict[str, float] = {}
+        self.playback_complete = False
         self.maintenance = None
+        self.reseed_owed = False
         self.provider_refresh: asyncio.Task | None = None
         self.sockets: dict[str, Socket] = {}
         self.seeded: dict[str, bool] = {}
@@ -339,7 +448,38 @@ class Source:
         self.baseline_sequences: dict[str, int] = {}
         self.pending_ha: dict[str, dict] = {}
         self.ha_origins: dict[str, dict] = {}
+        self.restore_intents()
         self.save_intents()
+
+    def restore_intents(self) -> None:
+        """Retain recent user control across collector restart within the same boot."""
+        try:
+            raw, _ = marker_snapshot(LOCAL_STATE / "intents.json")
+            data = json.loads(raw)
+        except (OSError, ValueError):
+            return
+        if (
+            not isinstance(data, dict)
+            or data.get("clock") != "boot_monotonic"
+            or data.get("boot_id") != self.boot_id
+        ):
+            return
+        self.intents = self.recent_intents(data.get("targets"))
+        self.stop_intents = self.recent_intents(data.get("stop_targets"))
+
+    @staticmethod
+    def recent_intents(records: object) -> dict:
+        """Discard malformed or expired control history without inferring intent."""
+        if not isinstance(records, dict):
+            return {}
+        now = time.monotonic()
+        return {
+            key: stamp
+            for key, stamp in records.items()
+            if identity(key)
+            and type(stamp) in (int, float)
+            and 0 <= now - stamp < INTENT_RETENTION_SECONDS
+        }
 
     def save_intents(self) -> None:
         """Keep control intent in this boot's uptime, never a cross-host wall clock."""
@@ -349,6 +489,7 @@ class Source:
                 "clock": "boot_monotonic",
                 "boot_id": self.boot_id,
                 "targets": self.intents,
+                "stop_targets": self.stop_intents,
                 "pending_targets": sorted(
                     {
                         pid
@@ -378,6 +519,8 @@ class Source:
         active = maintenance_status() in {"active", "unknown"}
         if active != self.maintenance:
             self.maintenance = active
+            if active:
+                self.reseed_owed = True
             self._write({"kind": "maintenance", "active": active}, time.time())
         stamp = time.time() if observed_at is None else observed_at
         if payload.get("kind") == "ha_origin":
@@ -409,9 +552,16 @@ class Source:
         )
         for target in payload.get("player_ids", []) + payload.get("queue_ids", []):
             self.intents[target] = observed_mono
+            if ending_intent(payload):
+                self.stop_intents[target] = observed_mono
         self.intents = {
             k: v
             for k, v in self.intents.items()
+            if time.monotonic() - v < INTENT_RETENTION_SECONDS
+        }
+        self.stop_intents = {
+            k: v
+            for k, v in self.stop_intents.items()
             if time.monotonic() - v < INTENT_RETENTION_SECONDS
         }
         self.save_intents()
@@ -463,6 +613,7 @@ class Source:
     ) -> None:
         """Publish a connection transition independently from player failure."""
         self.connected[channel] = connected
+        self.transport_reasons[channel] = reason
         self.status()
         self.emit(
             {
@@ -517,29 +668,76 @@ class Source:
     async def providers(self, socket: Socket) -> None:
         """Refresh provider errors only on startup or a providers-updated event."""
         configs = await socket.call("config/providers")
-        if not isinstance(configs, list):
-            msg = "invalid_provider_inventory"
-            raise TypeError(msg)
+        require_inventory(configs, "instance_id")
         for event in provider_events(configs):
             self.emit(event)
+        self.emit(
+            {
+                "kind": "inventory",
+                "family": "providers",
+                "complete": True,
+                "scopes": ["provider:" + config["instance_id"] for config in configs],
+            }
+        )
+
+    def integrations(self, entries: list) -> None:
+        """Emit complete HA inventory and its enabled/disabled state transitions."""
+        require_inventory(entries, "entry_id")
+        for event in integration_events(entries, self.config):
+            self.emit(event)
+        self.emit(
+            {
+                "kind": "inventory",
+                "family": "integrations",
+                "complete": True,
+                "scopes": integration_scopes(entries, self.config),
+            }
+        )
 
     async def read_playback(self, socket: Socket) -> tuple[dict, dict]:
         """Fetch one playback baseline or explicit lifecycle reconciliation."""
         queues, players = await asyncio.gather(
             socket.call("player_queues/all"), socket.call("players/all")
         )
-        require_lists(queues, players)
+        queues, queues_complete = usable_inventory(queues, "queue_id")
+        players, players_complete = usable_inventory(players, "player_id")
+        self.playback_complete = queues_complete and players_complete
         normalized = {q["id"]: q for raw in queues if (q := normalize_queue(raw))["id"]}
         selected = {}
         for raw in players:
             if raw.get("player_id") not in self.config.get("players", {}):
                 continue
             clean = normalize_player(raw, normalized, time.time())
+            if self.announcing(clean["id"], raw):
+                clean["announcement"] = True
             selected[clean["id"]] = {
                 **clean,
                 "uri": (raw.get("current_media") or {}).get("uri"),
             }
         return normalized, selected
+
+    async def configured_players(self, socket: Socket) -> dict:
+        """Use saved parent configuration to prove removal or disablement."""
+        records = await socket.call(
+            "config/players",
+            {
+                "include_unavailable": True,
+                "include_disabled": True,
+                "include_values": False,
+            },
+        )
+        records, complete = usable_inventory(records, "player_id")
+        complete = complete and all(type(row.get("enabled")) is bool for row in records)
+        return {
+            "kind": "inventory",
+            "family": "players",
+            "complete": complete,
+            "scopes": [
+                "player:" + row["player_id"]
+                for row in records
+                if row.get("enabled") is not False
+            ],
+        }
 
     async def seed_ma(self, socket: Socket) -> None:
         """Seed a new baseline that cannot manufacture an interruption."""
@@ -556,8 +754,10 @@ class Source:
                     "kind": "snapshot",
                     "players": public_players(self.players),
                     "queues": list(self.queues.values()),
+                    "runtime_complete": self.playback_complete,
                 }
             )
+        self.emit(await self.configured_players(socket))
         await self.providers(socket)
         self.seeded["ma"] = True
 
@@ -570,31 +770,46 @@ class Source:
             "players": [],
             "faults": [],
             "maintenance": maintenance_status(),
+            "inventories": {},
+            "scope_ids": {},
         }
         try:
             if "ma" in self.sockets and self.seeded.get("ma"):
                 await self.reconcile_ma(payload, self.sockets["ma"])
             if "ha" in self.sockets and self.seeded.get("ha"):
                 entries = await self.sockets["ha"].call("config_entries/get")
-                require_lists(entries)
+                require_inventory(entries, "entry_id")
                 payload["faults"].extend(integration_events(entries, self.config))
+                payload["inventories"]["integrations"] = True
+                payload["scope_ids"]["integrations"] = integration_scopes(
+                    entries, self.config
+                )
             payload["intents"] = dict(self.intents)
+            payload["stop_intents"] = dict(self.stop_intents)
             payload["status"] = (
                 "fresh"
                 if all(self.seeded.get(key) for key in ("ma", "ha"))
                 else "incomplete"
             )
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError, TimeoutError):
+        except Exception:  # noqa: BLE001 - one explicit remote read cannot terminate the live event source.
             payload["status"] = "incomplete"
         self.emit(payload)
 
     async def reconcile_ma(self, payload: dict, socket: Socket) -> None:
         """Read current MA state without draining or replacing live event history."""
         _, players = await self.read_playback(socket)
-        configs = await socket.call("config/providers")
-        require_lists(configs)
         payload["players"] = public_players(players)
+        inventory = await self.configured_players(socket)
+        payload["inventories"]["players"] = inventory["complete"]
+        payload["inventories"]["playback"] = self.playback_complete
+        payload["scope_ids"]["players"] = inventory["scopes"]
+        configs = await socket.call("config/providers")
+        require_inventory(configs, "instance_id")
         payload["faults"] = provider_events(configs)
+        payload["inventories"]["providers"] = True
+        payload["scope_ids"]["providers"] = [
+            "provider:" + config["instance_id"] for config in configs
+        ]
 
     async def ma_event(
         self, socket: Socket, message: dict, stamp: float | Moment, sequence: int = 0
@@ -632,6 +847,7 @@ class Source:
             player.pop("uri", None)
             player["available"] = False
             self.emit({"kind": "player", "player": player}, stamp)
+            self.emit(await self.configured_players(socket))
         elif kind == "providers_updated":
             await self.providers(socket)
         elif kind == "application_shutdown":
@@ -641,13 +857,42 @@ class Source:
         """Handle enabled integration faults and explicit HA playback controls."""
         event = message.get("event", {})
         if isinstance(event, list):
-            entries = [change.get("entry", {}) for change in event]
-            for payload in integration_events(entries, self.config):
-                self.emit(payload, stamp)
+            self.integration_changes(event, stamp)
             return
         if event.get("event_type") != "call_service":
             return
         self.ha_control(event, stamp)
+
+    def integration_changes(self, changes: list, stamp: float | Moment) -> None:
+        """Distinguish HA's full initial subscription from later scoped deltas."""
+        entries = [change.get("entry", {}) for change in changes]
+        if all(change.get("type") is None for change in changes):
+            self.integrations(entries)
+            return
+        for change in changes:
+            entry = change.get("entry", {})
+            if (
+                change.get("type") == "removed"
+                and entry.get("domain")
+                in self.config.get("integration_domains", INTEGRATION_DOMAINS)
+                and identity(entry.get("entry_id"))
+            ):
+                self.emit(
+                    {
+                        "kind": "fault",
+                        "scope": "ha.integration:" + entry["entry_id"],
+                        "retired": True,
+                        "recovered": True,
+                    },
+                    stamp,
+                )
+        retained = [
+            change.get("entry", {})
+            for change in changes
+            if change.get("type") != "removed"
+        ]
+        for payload in integration_events(retained, self.config):
+            self.emit(payload, stamp)
 
     def ha_control(self, event: dict, stamp: float | Moment) -> None:
         """Hold possible user controls until exact native provenance resolves."""
@@ -673,6 +918,7 @@ class Source:
         payload = {
             "kind": "intent",
             "command": "ha:" + data["service"],
+            "phase": "observed",
             "player_ids": players,
             "queue_ids": [],
         }
@@ -775,6 +1021,7 @@ class Source:
             {
                 "kind": "intent",
                 "command": pending["command"],
+                "phase": "observed",
                 "player_ids": pending["player_ids"],
                 "queue_ids": [],
             }
@@ -837,6 +1084,7 @@ class Source:
                         "subscribe_events", {"event_type": "call_service"}
                     )
                     await socket.call("config_entries/subscribe")
+                    self.integrations(await socket.call("config_entries/get"))
                     self.seeded["ha"] = True
                 self.transport(channel, connected=True)
                 await self.consume(socket, reader, channel)
@@ -865,7 +1113,9 @@ class Source:
     async def reconnect(self, channel: str) -> None:
         """Use one-shot backoff only after a known connection failure."""
         delay = 1
+        wake = self.reconnect_wakes[channel]
         while True:
+            wake.clear()
             self.seeded[channel] = False
             try:
                 await self.session(channel)
@@ -876,13 +1126,12 @@ class Source:
                 self.transport(
                     channel,
                     connected=False,
-                    reason="auth"
-                    if isinstance(error, PermissionError)
-                    else failure_reason(type(error).__name__),
+                    reason=stream_failure(error),
                 )
                 LOG.warning("Stream %s failed: %s", channel, type(error).__name__)
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 30)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(wake.wait(), delay)
+                delay = 1 if wake.is_set() else min(delay * 2, 30)
 
     async def logs(self) -> None:
         """Subscribe only to new container output; old errors are never replayed."""
@@ -957,7 +1206,7 @@ class Source:
             if not self.connected.get("logs"):
                 self.transport("logs", connected=True)
             if 0 <= time.time() - stamp <= MAX_LOG_DELAY:
-                for event in log_events(body, self.log_players()):
+                for event in log_events(body, self.log_players(), self.signing_key):
                     self.emit(event, stamp)
 
     async def check_intent(self) -> None:
@@ -968,8 +1217,9 @@ class Source:
             CONTAINER,
             "/app/venv/bin/python",
             "-c",
-            "from music_assistant.helpers.ha_recovery_intent import VERSION; "
-            "print(VERSION)",
+            "import json; from music_assistant.helpers.ha_recovery_intent "
+            "import VERSION, read_signing_key; "
+            "print(json.dumps({'version': VERSION, 'key': read_signing_key().hex()}))",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -979,8 +1229,17 @@ class Source:
             if process.returncode is None:
                 process.kill()
                 await process.wait()
-        self.intent_ready = process.returncode == 0 and output.strip() == b"2"
-        self.status()
+        self.signing_key = None
+        try:
+            telemetry = json.loads(output)
+            if process.returncode == 0 and telemetry.get("version") == INTENT_VERSION:
+                candidate = bytes.fromhex(telemetry.get("key", ""))
+                if len(candidate) == SIGNING_KEY_BYTES:
+                    self.signing_key = candidate
+        except (ValueError, TypeError, AttributeError):
+            pass
+        self.intent_ready = self.signing_key is not None
+        self.transport("intent", connected=self.intent_ready, reason="code")
 
     async def run(self) -> None:
         """Start persistent streams; each connection proves its own readiness."""
@@ -993,6 +1252,7 @@ class Source:
                 self.reconnect("ha"),
                 self.logs(),
                 watch_marker(MAINTENANCE, self.maintenance_event),
+                watch_marker(HA_MAINTENANCE, self.maintenance_event),
                 self.parent_lifetime(),
             )
         ]
@@ -1025,10 +1285,16 @@ class Source:
                     "maintenance_fault": True,
                 }
             )
+            if not active and self.reseed_owed:
+                self.reseed_owed = False
+                await self.reseed_after_maintenance()
             return
-        was_active = self.maintenance
+        changed = active != self.maintenance
         self.maintenance = active
-        self._write({"kind": "maintenance", "active": active}, time.time())
+        if active:
+            self.reseed_owed = True
+        if changed:
+            self._write({"kind": "maintenance", "active": active}, time.time())
         if not active:
             self.emit(
                 {
@@ -1038,43 +1304,44 @@ class Source:
                     "recovered": True,
                 }
             )
-            if was_active:
+            if self.reseed_owed:
+                self.reseed_owed = False
                 await self.reseed_after_maintenance()
 
     async def reseed_after_maintenance(self) -> None:
         """Recover every suppressed HA/MA edge from one current snapshot."""
         for channel, connected in tuple(self.connected.items()):
-            self.transport(channel, connected=connected)
+            if channel not in {"ha", "ma"}:
+                self.transport(
+                    channel,
+                    connected=connected,
+                    reason=self.transport_reasons.get(channel, "network"),
+                )
         for channel in ("ma", "ha"):
             socket = self.sockets.get(channel)
             if socket is None:
+                self.reconnect_wakes[channel].set()
                 continue
             try:
                 if channel == "ma":
                     await self.seed_ma(socket)
                 else:
                     entries = await socket.call("config_entries/get")
-                    require_lists(entries)
-                    for event in integration_events(entries, self.config):
-                        self.emit(event)
-            except (
-                OSError,
-                ValueError,
-                RuntimeError,
-                TimeoutError,
-                TypeError,
-            ) as error:
+                    self.integrations(entries)
+                self.transport(channel, connected=True)
+            except Exception as error:  # noqa: BLE001 - failed reseed reconnects only its socket, preserving the source.
                 self.transport(
                     channel,
                     connected=False,
-                    reason=failure_reason(type(error).__name__),
+                    reason=stream_failure(error),
                 )
                 LOG.warning(
                     "Maintenance reseed deferred for %s: %s",
                     channel,
                     type(error).__name__,
                 )
-                await socket.ws.close()
+                with contextlib.suppress(Exception):
+                    await socket.ws.close()
 
     async def parent_lifetime(self) -> None:
         """Read only explicit lifecycle refresh requests; EOF ends this source."""

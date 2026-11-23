@@ -18,6 +18,11 @@ A recovered event cancels obsolete repair work. Observe Music Assistant's natura
 reconnect for network glitches; never repeatedly restart or reload a healthy
 service. Do not start idle players, change a queue, or resume playback the user
 stopped. Preserve active user work and maintenance locks.
+For a necessary planned HA restart, use the canonical
+`/home/ultra/homeassistant/scripts/ha_safe_reload.sh` after its normal checks;
+its scoped marker remains held until actual HA readiness. Never bypass that
+marker with a raw Docker restart. MA deployment retains its separate owned
+maintenance lock and immediate idle-queue preflight.
 
 Never change Home Assistant `.storage` or any runtime database manually. Use
 supported APIs. Keep credentials on their original host and sanitize evidence.

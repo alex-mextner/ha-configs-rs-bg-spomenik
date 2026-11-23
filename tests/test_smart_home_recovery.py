@@ -158,7 +158,10 @@ class InterruptionTests(unittest.TestCase):
         self.send(
             "intent", at=1002, player_ids=["studio"], queue_ids=[], command="media_stop"
         )
-        self.assertEqual(self.engine.due(1005), [])
+        self.assertEqual(
+            [action["type"] for action in self.engine.due(1005)], ["publish"]
+        )
+        self.assertIsNone(self.engine.state["incidents"]["player:studio"]["closed"])
 
     def test_offline_player_followed_by_queue_idle_remains_interrupted(self) -> None:
         self.broken()
@@ -179,7 +182,10 @@ class InterruptionTests(unittest.TestCase):
             at=1001,
             queue={"id": "studio", "state": "playing", "item_id": "track-2"},
         )
-        self.assertEqual(self.engine.due(1005), [])
+        self.assertEqual(
+            [action["type"] for action in self.engine.due(1005)], ["publish"]
+        )
+        self.assertIsNone(self.engine.state["incidents"]["player:studio"]["closed"])
 
     def test_queue_source_change_with_same_item_cancels_notice(self) -> None:
         self.broken()

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # HA Fail-Safe Manager
 # Usage: ./ha_fail_safe.sh [action]
 # Actions: check, fix-orphaned, restart, status
@@ -338,7 +338,9 @@ restart_ha() {
 
     log "Restarting container: $container"
     record_restart_attempt
-    if ! docker restart "$container" 2>&1 | tee -a "$LOG"; then
+    if ! (set -o pipefail
+        python3 "$(dirname "${BASH_SOURCE[0]}")/host/ha_smart_home_maintenance.py" \
+            --container "$container" 2>&1 | tee -a "$LOG"); then
         log "✗ Docker restart command failed"
         return 1
     fi

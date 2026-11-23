@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from ha_smart_home_common import refresh_queue_sources
+from ha_smart_home_common import ending_intent, refresh_queue_sources
 
 LOG = logging.getLogger("ha_smart_home_recovery")
 FRESHNESS = 10
@@ -58,20 +58,47 @@ def incident_broken(
         current = evidence.get("connected", {}).get(scope.removeprefix("monitor:"))
         return not current if type(current) is bool else None
     if scope.startswith("player:"):
-        pid = scope.removeprefix("player:")
-        player = players.get(pid, {})
-        prior = incident.get("playback", {}).get(pid, {})
-        return interrupted_player(
-            player, prior, evidence.get("intents", {}).get(pid, 0)
-        )
+        return player_incident_broken(scope, incident, evidence, players)
     if scope == "maintenance:stale":
         status = evidence.get("maintenance")
         return status == "stale" if status in {"stale", "absent"} else None
+    family = "providers" if scope.startswith("provider:") else "integrations"
+    scopes = evidence.get("scope_ids", {}).get(family)
+    if (
+        scope.startswith(("provider:", "ha.integration:"))
+        and evidence.get("inventories", {}).get(family) is True
+        and isinstance(scopes, list)
+        and scope not in scopes
+    ):
+        return False
     return None
+
+
+def player_incident_broken(
+    scope: str, incident: dict, evidence: dict, players: dict
+) -> bool | None:
+    """Require complete inventory to retire a missing physical playback scope."""
+    pid = scope.removeprefix("player:")
+    player = players.get(pid, {})
+    scopes = evidence.get("scope_ids", {}).get("players")
+    if (
+        evidence.get("inventories", {}).get("players") is True
+        and isinstance(scopes, list)
+        and scope not in scopes
+    ):
+        return False
+    prior = incident.get("playback", {}).get(pid, {})
+    stops = evidence.get("stop_intents", {})
+    intent_at = max(stops.get(pid, 0), stops.get(prior.get("queue_id"), 0))
+    return interrupted_player(player, prior, intent_at)
 
 
 def interrupted_player(player: dict, prior: dict, intent_at: float) -> bool | None:
     """Keep unknown playback evidence distinct from actual recovery."""
+    if player.get("announcement"):
+        return None
+    if player.get("enabled") is False:
+        return False
     if player.get("available") is False:
         return True
     if player.get("available") is not True or player.get("state") not in {
@@ -223,13 +250,26 @@ class Engine:
             return []
         return [self._publish(incident, "recovered", now)]
 
-    def _cancel(self, player_id: str) -> None:
+    def _cancel_audio(self, player_id: str) -> None:
+        """Cancel automatic effects without claiming an unavailable device recovered."""
         self.restore.pop(player_id, None)
-        pending = self.pending.pop(player_id, None)
+        self.pending.pop(player_id, None)
+
+    def _cancel_unpublished(self, player_id: str) -> None:
+        """Planned maintenance cancels only work not yet handed to a repair agent."""
+        pending = self.pending.get(player_id)
+        self._cancel_audio(player_id)
         incident = self.state["incidents"].get("player:" + player_id)
         if pending and incident and not incident.get("published"):
             incident["closed"] = pending["interrupted_at"]
             incident.pop("dispatch_at", None)
+
+    def _end_available_playback(self, player_id: str, now: float) -> list:
+        self._cancel_audio(player_id)
+        player = self.players.get(player_id, {})
+        if player.get("available") is True and not player.get("announcement"):
+            return self._close("player:" + player_id, now)
+        return []
 
     def _interrupt(self, previous: dict, now: float) -> list:
         identity = previous["id"]
@@ -274,29 +314,35 @@ class Engine:
         self.players[identity] = player
         if player.get("available") is True and player.get("state") == "playing":
             self.faults.pop("player:" + identity, None)
-        if not previous:
-            return []
-        if player.get("state") == "paused" or player.get("enabled") is False:
-            self._cancel(identity)
-            self.intents[identity] = now + 30
-        elif player.get("item_id") != previous.get("item_id") or player.get(
-            "queue_id"
-        ) != previous.get("queue_id"):
-            self._cancel(identity)
-        elif player.get("available") is True and player.get("state") == "playing":
-            self._cancel(identity)
             self.stopped.pop(identity, None)
+            return self._end_available_playback(identity, now)
+        if player.get("enabled") is False:
+            self._cancel_audio(identity)
             return self._close("player:" + identity, now)
-        else:
-            if (
-                previous.get("available") is False
-                and player.get("available") is True
-                and identity in self.restore
-            ):
-                self.restore[identity]["ready"] = True
-                return self._resume_actions(now)
-            return self._player_failure(previous, player, now)
-        return []
+        if not previous or previous.get("announcement"):
+            return []
+        return self._player_transition(previous, player, now)
+
+    def _player_transition(self, previous: dict, player: dict, now: float) -> list:
+        """Interpret an ordinary transition only after a trusted playback baseline."""
+        identity = player["id"]
+        canceled = player.get("state") == "paused"
+        if canceled:
+            self.intents[identity] = now + 30
+        if (
+            canceled
+            or player.get("item_id") != previous.get("item_id")
+            or player.get("queue_id") != previous.get("queue_id")
+        ):
+            return self._end_available_playback(identity, now)
+        if (
+            previous.get("available") is False
+            and player.get("available") is True
+            and identity in self.restore
+        ):
+            self.restore[identity]["ready"] = True
+            return self._resume_actions(now)
+        return self._player_failure(previous, player, now)
 
     def _player_failure(self, previous: dict, player: dict, now: float) -> list:
         if previous.get("state") == "playing" and player.get("state") == "idle":
@@ -323,14 +369,15 @@ class Engine:
     def _queue(self, queue: dict, now: float) -> list:
         identity = queue.get("id")
         self.queues[identity] = queue
+        actions = []
         for pid, pending in {**self.restore, **self.pending}.items():
             if pending["queue_id"] == identity and (
                 queue.get("state") == "paused"
                 or queue.get("item_id") != pending["item_id"]
             ):
-                self._cancel(pid)
+                actions.extend(self._end_available_playback(pid, now))
         changed = refresh_queue_sources(self.players, queue)
-        return self._refresh_pending_causes(changed, now)
+        return actions + self._refresh_pending_causes(changed, now)
 
     def _refresh_pending_causes(self, players: list[str], now: float) -> list:
         """Late current-item metadata can resolve an already proven interruption."""
@@ -350,17 +397,31 @@ class Engine:
                 )
         return actions + (self.due(now) if scopes else [])
 
-    def _intent(self, event: dict, now: float) -> list:
+    def _intent_targets(self, event: dict) -> set[str]:
+        """Resolve physical endpoints from current and interrupted queue identity."""
         players = set(event.get("player_ids", []))
         queues = set(event.get("queue_ids", []))
         players.update(
             pid for pid, p in self.players.items() if p.get("queue_id") in queues
         )
-        for pid in players:
+        players.update(
+            pid
+            for incident in self.state["incidents"].values()
+            if incident.get("closed") is None
+            for pid, prior in incident.get("playback", {}).items()
+            if prior.get("queue_id") in queues
+        )
+        return players
+
+    def _intent(self, event: dict, now: float) -> list:
+        actions = []
+        for pid in self._intent_targets(event):
             self.intents[pid] = now + 30
-            self._cancel(pid)
+            self._cancel_audio(pid)
+            if ending_intent(event):
+                actions.extend(self._end_available_playback(pid, now))
             self.stopped.pop(pid, None)
-        return []
+        return actions
 
     def intent_pending(self, player_id: str) -> bool:
         """Tentative HA commands inhibit effects without discarding a native restore."""
@@ -380,6 +441,8 @@ class Engine:
         scope, provider = event.get("scope"), event.get("provider")
         if not isinstance(scope, str):
             return []
+        if event.get("retired"):
+            return self._retire(scope, now)
         if event.get("recovered"):
             return self._recover_fault(scope, provider, now)
         reason = event.get("reason") if event.get("reason") in REASONS else "unknown"
@@ -411,6 +474,36 @@ class Engine:
                 waiting["ready"] = True
         return self._close(scope, now) + self._resume_actions(now)
 
+    def _retire(self, scope: str, now: float) -> list:
+        """End a removed/disabled scope without resuming its playback."""
+        self.faults.pop(scope, None)
+        incident = self.state["incidents"].get(scope, {})
+        for pid, pending in {**self.restore, **self.pending}.items():
+            if pending.get("incident_id") == incident.get("id"):
+                self._cancel_audio(pid)
+        return self._close(scope, now)
+
+    def _inventory(self, event: dict, now: float) -> list:
+        """Close removed scopes only after a complete authoritative enumeration."""
+        prefix = {
+            "providers": "provider:",
+            "integrations": "ha.integration:",
+            "players": "player:",
+        }.get(event.get("family"))
+        scopes = event.get("scopes")
+        if (
+            not prefix
+            or event.get("complete") is not True
+            or not isinstance(scopes, list)
+        ):
+            return []
+        return [
+            action
+            for scope in self.state["incidents"]
+            if scope.startswith(prefix) and scope not in scopes
+            for action in self._retire(scope, now)
+        ]
+
     def _correlate_playback_fault(self, event: dict, now: float) -> list:
         actions = []
         if event.get("playback_fault"):
@@ -441,23 +534,19 @@ class Engine:
         return actions
 
     def _snapshot(self, event: dict, now: float) -> list:
-        self.players = {
-            p["id"]: p
-            for p in event.get("players", [])
-            if isinstance(p, dict) and "id" in p
-        }
-        self.queues = {
-            q["id"]: q
-            for q in event.get("queues", [])
-            if isinstance(q, dict) and "id" in q
-        }
+        self.players = index_records(event.get("players", []), "id")
+        self.queues = index_records(event.get("queues", []), "id")
         self.pending.clear()
         self.restore.clear()
         self.faults.clear()
         self.stopped.clear()
+        return self._snapshot_recovery(now)
+
+    def _snapshot_recovery(self, now: float) -> list:
+        """Use a baseline only to close known work, never to create interruption."""
         actions = []
         for player in self.players.values():
-            if (
+            if player.get("enabled") is False or (
                 player.get("available") is True
                 and player.get("state") == "playing"
                 and not player.get("announcement")
@@ -493,15 +582,15 @@ class Engine:
             self.maintenance = event.get("active") is True
             if self.maintenance:
                 for pid in list(self.pending):
-                    self._cancel(pid)
+                    self._cancel_unpublished(pid)
             self.pending.clear()
             self.restore.clear()
             self.players.clear()
             return []
-        if kind == "snapshot":
-            return self._snapshot(event, now)
         if self.maintenance and not event.get("maintenance_fault"):
             return []
+        if kind == "snapshot":
+            return self._snapshot(event, now)
         nested = {"player": self._player, "queue": self._queue}.get(kind)
         if nested:
             return nested(event.get(kind, {}), now)
@@ -510,6 +599,7 @@ class Engine:
             "intent_pending": self._intent_pending,
             "intent_resolved": self._intent_resolved,
             "fault": self._fault,
+            "inventory": self._inventory,
             "transport": self._transport,
         }.get(kind)
         return handler(event, now) if handler else []
