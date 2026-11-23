@@ -95,7 +95,8 @@ finish those existing workers.
 
 Install `ha_plant_repair_subscriber.py`, `ha_smart_home_common.py`, the reviewed
 plant standing instructions at the exact absolute profile path (owned, mode 0600
-or 0644), and a mode-0600 `plant-sensors` profile beside the Ubuntu controller. Enable `ha-plant-repair-subscriber.service` for the shared
+or 0644), and the mode-0600 profile at
+`~/.config/agent-tools/subscriptions/profiles/plant-sensors.json`. Enable `ha-plant-repair-subscriber.service` for the shared
 native lifecycle event stream. A positively confirmed loss is recorded, then an
 ordinary read-only sensor observation determines whether the same unresolved
 incident needs a new event revision. Unknown liveness does not authorize a second
@@ -105,6 +106,12 @@ startup-vacancy reconciliation. If a read-only observation is temporarily
 unavailable, the shared watch retains and redelivers its unacknowledged loss on a
 concrete retry deadline; no new healthy polling loop is introduced. Domain
 decisions are flushed before the native loss is acknowledged.
+The watcher and ordinary sensor timer serialize loss read/modify/write through
+the same private lock. Each atomic write uses a unique sibling temporary file.
+Before durable broker admission, immutable producer retries retain the existing
+five-minute to one-hour domain backoff; after admission the shared watch owns
+delivery retries. A positively lost subscriber receives one immediate domain
+revision after a fresh sensor observation.
 
 The existing care integration remains the only authority for physical recovery.
 The standing brief forbids watering, calibration shortcuts, household audio,
@@ -119,11 +126,14 @@ Run the focused stdlib test file:
 
 ```sh
 python3 tests/plant_recovery/test_recovery.py
+python3 tests/test_plant_subscriber.py
 ```
 
 It covers bounded first aid, healthy saturation, restart limits, transport delays,
 actual measurement spacing, retained evidence, malformed payloads, missing optional
-entities, durable deduplication, failed dispatch, shared delivery ownership, and legacy live-cgroup reconciliation
-for pre-migration workers. New dispatches use shared subscriptions; reboot does
+entities, durable deduplication, failed dispatch, and legacy live-cgroup reconciliation
+for pre-migration workers. `test_plant_subscriber.py` covers shared durable
+delivery, lost-subscriber revision/ack ordering, corrupt-loss recovery and
+producer backoff. New dispatches use shared subscriptions; reboot does
 not imply that a previously completed private session is resumed.
 Full suites and adversarial runs use established CI or RunPod, not production hosts.

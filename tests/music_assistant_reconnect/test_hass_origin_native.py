@@ -35,6 +35,7 @@ class NativeHassOriginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(actual, result)
         self.assertEqual(log.call_count, 1)
         payload = json.loads(log.call_args.args[1])
+        self.assertRegex(payload.pop("signature"), r"^[a-f0-9]{64}$")
         self.assertEqual(
             payload,
             {

@@ -11,7 +11,6 @@ import json
 import math
 import time
 import uuid
-from datetime import datetime
 from pathlib import Path
 
 from ha_smart_home_common import atomic_json, durable_delivery, identity, protocol_v1
@@ -31,6 +30,7 @@ BROKER = str(Path.home() / ".local/bin/agent-sub")
 STATE_SCHEMA = 2
 RECEIPT_RETENTION = 7 * 86400
 PRUNE_INTERVAL = 3600
+ADMISSION_BACKOFF_STEPS = 7
 LOSS_REASONS = {
     "process_exited",
     "subscription_released",
@@ -72,13 +72,19 @@ class SourceClock:
             "source_monotonic": original,
             "source_offset": source_offset,
         }
-        if isinstance(event.get("intents"), dict):
-            result["intents"] = {
-                key: stamp - source_offset
-                for key, stamp in event["intents"].items()
-                if valid_number(stamp)
-            }
+        self._intent_times(result, source_offset)
         return result
+
+    @staticmethod
+    def _intent_times(event: dict, source_offset: float) -> None:
+        """Map each intent family through the same captured source-clock offset."""
+        for field in ("intents", "stop_intents"):
+            if isinstance(event.get(field), dict):
+                event[field] = {
+                    key: stamp - source_offset
+                    for key, stamp in event[field].items()
+                    if valid_number(stamp)
+                }
 
 
 def valid_number(value: object) -> bool:
@@ -97,6 +103,20 @@ def validate_state(state: dict) -> None:
             raise TypeError(msg)
     for incident in state.get("incidents", {}).values():
         validate_incident(incident)
+    attempts = state.get("admission_attempts", 0)
+    if type(attempts) is not int or not 0 <= attempts <= ADMISSION_BACKOFF_STEPS:
+        message = "admission_backoff_schema"
+        raise ValueError(message)
+    retries = state.get("admission_retries", {})
+    if not isinstance(retries, dict) or any(
+        not isinstance(value, dict)
+        or type(value.get("attempts")) is not int
+        or not 0 <= value["attempts"] <= ADMISSION_BACKOFF_STEPS
+        or (value.get("due") is not None and not valid_number(value["due"]))
+        for value in retries.values()
+    ):
+        message = "admission_retry_schema"
+        raise ValueError(message)
     validate_delivery_state(state)
 
 
@@ -253,6 +273,14 @@ class Runtime:
         self.player_locks: dict[str, asyncio.Lock] = {}
         self.deadline: asyncio.TimerHandle | None = None
         self.retry_at: float | None = None
+        self.admission_attempts = 0
+        self.admission_retries = self.engine.state.setdefault("admission_retries", {})
+        for event_id in list(self.admission_retries):
+            if event_id not in self.engine.state["outbox"]:
+                del self.admission_retries[event_id]
+        for retry in self.admission_retries.values():
+            if retry.get("due") is None:
+                retry["due"] = 0  # a prior process cannot still own an in-flight call
         self.stored: str | None = None
         self.source_writer: asyncio.StreamWriter | None = None
         self.refresh_deadline: float | None = None
@@ -476,25 +504,62 @@ class Runtime:
             )
 
     def _broker_receipt(self, action: dict, result: dict) -> None:
-        if not protocol_v1(result):
-            result = {
-                "status": "pending",
-                "reason": "unsupported_subscription_protocol",
-            }
+        valid = protocol_v1(result)
+        if not valid:
+            result = {}
         self._store_broker_receipts(action, result)
-        retry = result.get("retry_at")
-        try:
-            due = (
-                datetime.fromisoformat(retry).timestamp() if retry else time.time() + 5
+        if action["type"] == "publish":
+            self._failed_admission(action["event"]["event_id"])
+        else:
+            self._reconcile_admission(result)
+        self._admission_deadline()
+
+    def _reconcile_admission(self, result: dict) -> None:
+        """Retry only unresolved due producer work after shared reconciliation."""
+        due = self._due_admissions()
+        if isinstance(result.get("receipts"), list):
+            for event_id in due:
+                self.admission_retries.setdefault(event_id, {"attempts": 0})["due"] = (
+                    None
+                )
+            self.submit([self.engine.state["outbox"][event_id] for event_id in due])
+        else:
+            for event_id in due:
+                self._failed_admission(event_id)
+
+    def _due_admissions(self) -> list[str]:
+        """Select concrete producer work; accepted shared deliveries are absent."""
+        return [
+            event_id
+            for event_id in self.engine.state["outbox"]
+            if event_id not in self.admission_retries
+            or (
+                self.admission_retries[event_id].get("due") is not None
+                and self.admission_retries[event_id]["due"] <= time.time()
             )
-        except (TypeError, ValueError):
-            due = time.time() + 5
-        self.retry_at = (
-            max(time.time() + 1, due) if self.engine.state["outbox"] else None
+        ]
+
+    def _failed_admission(self, event_id: str) -> None:
+        if event_id not in self.engine.state["outbox"]:
+            return
+        retry = self.admission_retries.setdefault(event_id, {"attempts": 0})
+        retry["attempts"] = min(retry["attempts"] + 1, ADMISSION_BACKOFF_STEPS)
+        retry["due"] = time.time() + min(5 * 2 ** min(retry["attempts"] - 1, 6), 300)
+
+    def _admission_deadline(self) -> None:
+        """Keep each event's retry independent from unrelated successful handoffs."""
+        self.admission_attempts = max(
+            (row["attempts"] for row in self.admission_retries.values()), default=0
         )
-        if action["type"] == "reconcile" and "receipts" in result:
-            # Reconciliation precedes retries of an ambiguous immutable publish.
-            self.submit(list(self.engine.state["outbox"].values()))
+        self.engine.state["admission_attempts"] = self.admission_attempts
+        self.retry_at = min(
+            (
+                row["due"]
+                for row in self.admission_retries.values()
+                if row.get("due") is not None
+            ),
+            default=None,
+        )
 
     def _store_broker_receipts(self, action: dict, result: dict) -> None:
         """Store only receipts with an actual event identity."""
@@ -516,6 +581,7 @@ class Runtime:
         if durable_delivery(receipt, "smart-home", event_id):
             # The shared spool owns retries after its durable receipt.
             self.engine.state["outbox"].pop(event_id, None)
+            self.admission_retries.pop(event_id, None)
         atomic_json(
             self.root
             / "receipts"
@@ -607,9 +673,8 @@ class Runtime:
             if event_id and durable_delivery(receipt, "smart-home", event_id):
                 # A shared observer receipt is not completion of our CLI task.
                 self._store_delivery(event_id, receipt)
+                self._admission_deadline()
                 self.save()
-                if not self.engine.state["outbox"]:
-                    self.retry_at = None
 
     def _effect_receipt(self, data: tuple) -> None:
         self.receipt(*data)

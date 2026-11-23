@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "scripts/music-assistant-reconnect/**"
+      - "scripts/host/ha_smart_home_*.py"
       - "tests/music_assistant_reconnect/**"
       - "ha.docker-compose.yaml"
       - ".github/workflows/ma-reconnect.yml"
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - "scripts/music-assistant-reconnect/**"
+      - "scripts/host/ha_smart_home_*.py"
       - "tests/music_assistant_reconnect/**"
       - "ha.docker-compose.yaml"
       - ".github/workflows/ma-reconnect.yml"
@@ -43,6 +45,7 @@ jobs:
             --entrypoint /bin/bash \
             --volume "$PWD/scripts/music-assistant-reconnect:/opt/music-assistant-reconnect:ro" \
             --volume "$PWD/tests/music_assistant_reconnect:/tests:ro" \
+            --volume "$PWD/scripts/host:/consumer:ro" \
             ghcr.io/music-assistant/server:2.10.4@sha256:37a9a2776e838a754c9f5b38c432567389952304e7cb8f6b44b6cd28043de6de \
             -c '
               set -Eeuo pipefail
@@ -56,7 +59,7 @@ jobs:
               mkdir "$fixtures/webserver"
               cp /app/venv/lib/python3.14/site-packages/music_assistant/controllers/webserver/controller.py "$fixtures/webserver/"
               cp /app/venv/lib/python3.14/site-packages/music_assistant/controllers/webserver/websocket_client.py "$fixtures/webserver/"
-              export PYTHONPATH=/opt/music-assistant-reconnect
+              export PYTHONPATH=/opt/music-assistant-reconnect:/consumer
               export MA_CLIENT_ORIGINAL="$fixtures/client.py"
               export MA_PROVIDER_ORIGINAL="$fixtures/provider.py"
               export MA_WEBSERVER_ORIGINAL="$fixtures/webserver"

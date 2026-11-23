@@ -75,6 +75,15 @@ CI preserves a complete sanitized execution log.
   cancellation, subsequent initialization and actual MA loader retry rules.
 - `test_patch_guard.py`: original/v1 migration, idempotence, unknown-source
   refusal, both-input preflight, interrupted atomic replacement and file modes.
+- `test_intent_formatter_native.py`: real MA colored console formatter and
+  authenticated version-3 private telemetry, including rejection with a wrong
+  key. The fixture runs logger setup only in an isolated temporary process.
+
+Private intent/origin records use a complete create-once mode-0600 local key;
+MA and the local collector share it without an import-time overwrite. The key
+never enters logs, event payloads or the repository. This prevents untrusted
+media metadata or multiline text from forging accepted controls. Source parsing
+removes console ANSI sequences before verifying the minimal signed payload.
 
 The handshake cases fail on the original deployed source and pass against
 isolated patched copies. No household HA connection or audio is used.

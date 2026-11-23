@@ -8,7 +8,10 @@ import hashlib
 import json
 import os
 import re
+import stat
+import tempfile
 import time
+import uuid
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -22,11 +25,41 @@ LOCAL_STATE = Path(
     )
 )
 MAINTENANCE = HOME / ".ma-maintenance.lock"
+HA_MAINTENANCE = HOME / ".ha-maintenance.lock"
 QUASAR = "http://192.168.0.56:31116"
 ENTRIES = HOME / "homeassistant/.storage/core.config_entries"
 MAX_RESPONSE = 4 * 1024 * 1024
 MAX_HARDWARE_RESPONSE = 65536
+MAX_MARKER = 8192
+PROCESS_START_INDEX = 19
 IDENTITY = re.compile(r"[A-Za-z0-9_.:-]{1,160}\Z")
+ENDING_COMMANDS = {
+    "stop",
+    "pause",
+    "clear",
+    "next",
+    "previous",
+    "skip",
+    "play_index",
+    "play_media",
+    "select_source",
+    "transfer",
+    "media_stop",
+    "media_pause",
+    "media_next_track",
+    "media_previous_track",
+    "turn_off",
+}
+
+
+def ending_intent(payload: dict) -> bool:
+    """Only completed stop/source changes can end an available playback incident."""
+    command = payload.get("command")
+    return (
+        payload.get("phase") in {"accepted", "observed"}
+        and isinstance(command, str)
+        and command.rsplit("/", 1)[-1].removeprefix("ha:") in ENDING_COMMANDS
+    )
 
 
 def identity(value: object) -> str | None:
@@ -56,14 +89,128 @@ def protocol_v1(message: object) -> bool:
     )
 
 
-def maintenance_status(path: Path = MAINTENANCE) -> str:
+def maintenance_status(path: Path | None = None) -> str:
+    """Combine explicit HA/MA ownership; an unmarked outage is not planned."""
+    statuses = {
+        lock_status(item)
+        for item in ([path] if path else [MAINTENANCE, HA_MAINTENANCE])
+    }
+    return next(
+        value for value in ("active", "unknown", "stale", "absent") if value in statuses
+    )
+
+
+def lock_status(path: Path) -> str:
     """Recognize the existing exclusive-create owner without deleting its lock."""
     try:
-        raw = path.read_text()
+        raw, _ = marker_snapshot(path)
+        text = raw.decode()
     except FileNotFoundError:
         return "absent"
-    except OSError:
+    except (OSError, ValueError):
         return "unknown"
+    if text.startswith("{"):
+        return structured_owner_status(text)
+    return legacy_owner_status(text)
+
+
+def marker_snapshot(path: Path) -> tuple[bytes, tuple[int, int]]:
+    """Read a bounded owned regular marker without following or blocking on files."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        metadata = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_uid != os.getuid()
+            or metadata.st_mode & 0o022
+            or metadata.st_size > MAX_MARKER
+        ):
+            message = "maintenance_marker_untrusted"
+            raise ValueError(message)
+        raw = os.read(descriptor, MAX_MARKER + 1)
+        if len(raw) > MAX_MARKER:
+            message = "maintenance_marker_oversized"
+            raise ValueError(message)
+        return raw, (metadata.st_dev, metadata.st_ino)
+    finally:
+        os.close(descriptor)
+
+
+def host_authority() -> str:
+    """Bind reclaim decisions to this installation, not a reusable hostname."""
+    machine = Path("/etc/machine-id").read_text().strip()
+    if re.fullmatch(r"[a-f0-9]{32}", machine) is None:
+        message = "host_authority_unavailable"
+        raise ValueError(message)
+    return hashlib.sha256(machine.encode()).hexdigest()
+
+
+def process_start(pid: int) -> str:
+    """Read the Linux process incarnation without relying on command-name matching."""
+    raw = (Path("/proc") / str(pid) / "stat").read_text()
+    fields = raw.rsplit(") ", 1)[-1].split()
+    if (
+        len(fields) <= PROCESS_START_INDEX
+        or not fields[PROCESS_START_INDEX].isdecimal()
+    ):
+        message = "process_identity_unavailable"
+        raise ValueError(message)
+    return fields[PROCESS_START_INDEX]
+
+
+def maintenance_owner() -> dict:
+    """Create the exact local owner identity used by the scoped restart helper."""
+    return {
+        "schema_version": 1,
+        "owner": "smart-home-maintenance",
+        "host_id": host_authority(),
+        "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        "pid": os.getpid(),
+        "process_start": process_start(os.getpid()),
+        "nonce": uuid.uuid4().hex,
+    }
+
+
+def valid_owner(owner: object) -> bool:
+    """Foreign, manual or malformed ownership never grants reclaim authority."""
+    return (
+        isinstance(owner, dict)
+        and type(owner.get("schema_version")) is int
+        and owner["schema_version"] == 1
+        and owner.get("owner") == "smart-home-maintenance"
+        and isinstance(owner.get("host_id"), str)
+        and re.fullmatch(r"[a-f0-9]{64}", owner["host_id"]) is not None
+        and isinstance(owner.get("boot_id"), str)
+        and re.fullmatch(r"[a-f0-9-]{36}", owner["boot_id"]) is not None
+        and type(owner.get("pid")) is int
+        and owner["pid"] > 0
+        and isinstance(owner.get("process_start"), str)
+        and owner["process_start"].isdecimal()
+        and isinstance(owner.get("nonce"), str)
+        and re.fullmatch(r"[a-f0-9]{32}", owner["nonce"]) is not None
+    )
+
+
+def structured_owner_status(raw: str) -> str:
+    """Only this host's prior boot or ended exact process proves stale ownership."""
+    try:
+        owner = json.loads(raw)
+        if not valid_owner(owner) or owner["host_id"] != host_authority():
+            return "unknown"
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        if owner["boot_id"] != boot:
+            return "stale"
+        try:
+            current = process_start(owner["pid"])
+        except FileNotFoundError:
+            return "stale"
+        return "active" if current == owner["process_start"] else "stale"
+    except (OSError, ValueError):
+        return "unknown"
+
+
+def legacy_owner_status(raw: str) -> str:
+    """Preserve observation of the existing MA account/deployment lock formats."""
     owner = re.fullmatch(
         r"owner=chatgpt-ma-reconnect pid=([1-9][0-9]*) id=[a-f0-9-]+\n?", raw
     )
@@ -73,6 +220,11 @@ def maintenance_status(path: Path = MAINTENANCE) -> str:
             r"owner=music-accounts pid=([1-9][0-9]*) since=[^\n ]+ cmd=[^\n]*\n?", raw
         )
         expected = b"ma_accounts.sh"
+    if owner is None:
+        owner = re.fullmatch(
+            r"owner=smart-home-maintenance pid=([1-9][0-9]*) id=[a-f0-9]+\n?", raw
+        )
+        expected = b"ha_smart_home_maintenance.py"
     if not owner:
         return "unknown"
     process = Path("/proc") / owner[1] / "cmdline"
@@ -122,13 +274,18 @@ def active_claim(claim: dict) -> bool:
 def atomic_json(path: Path, value: dict) -> None:
     """Durably replace one private state file before external effects."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_suffix(".pending")
-    fd = os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        json.dump(value, stream, ensure_ascii=False, allow_nan=False)
-        stream.flush()
-        os.fsync(stream.fileno())
-    temporary.replace(path)
+    fd, name = tempfile.mkstemp(
+        dir=path.parent, prefix=path.name + ".", suffix=".pending"
+    )
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(value, stream, ensure_ascii=False, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(directory)
@@ -177,7 +334,9 @@ def ha_token() -> str:
     for line in (HOME / ".env").read_text().splitlines():
         key, separator, value = line.strip().removeprefix("export ").partition("=")
         if separator and key.strip() == "HA_TOKEN":
-            return value.strip().strip("'\"")
+            token = value.strip().strip("'\"")
+            if token:
+                return token
     msg = "ha_credential_missing"
     raise RuntimeError(msg)
 

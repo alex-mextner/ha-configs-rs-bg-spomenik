@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import sys
-import tempfile
 from pathlib import Path
 
 from apply_guard import fail, replace_once, write_verified
+
+EXPECTED_ARGUMENTS = 2
 
 ORIGINALS = {
     "controller.py": "f5d327916a49ba0d31a8c492638b92b9767bfa9b973d173a48f947c99a8c1226",
@@ -23,10 +23,11 @@ PATCHED = {
         "16d60a56330a8dd36a30abd0d8512e69adb42b7ae49b04047d8e4e96d560a96f"
     ),
 }
-HELPER_SHA256 = "013c51e6adfb63cd7621d2ee96222a83558c406bcc73cce8a94b6d747f72e5a1"
-PREVIOUS_HELPER_SHA256 = (
-    "e7d7567d6427477864e4cfb51f0a5d81a1a1c8482c28ca58d725f5ed91ddfd2e"
-)
+HELPER_SHA256 = "a173adc7357f5ead80e46557eebc31c32b093b08c1f8459d48ae14551e347993"
+PREVIOUS_HELPER_SHA256 = {
+    "e7d7567d6427477864e4cfb51f0a5d81a1a1c8482c28ca58d725f5ed91ddfd2e",
+    "013c51e6adfb63cd7621d2ee96222a83558c406bcc73cce8a94b6d747f72e5a1",
+}
 
 
 def transform(source: bytes, name: str) -> bytes:
@@ -78,6 +79,8 @@ def prepare(source: bytes, name: str) -> bytes:
 
 def main() -> None:
     """Validate every file before any write, then atomically install the hook."""
+    if len(sys.argv) != EXPECTED_ARGUMENTS:
+        fail("Usage: apply_intent_guard.py MUSIC_ASSISTANT_PACKAGE")
     root = Path(sys.argv[1])
     helper = Path(__file__).with_name("ha_recovery_intent.py").read_bytes()
     if hashlib.sha256(helper).hexdigest() != HELPER_SHA256:
@@ -89,21 +92,10 @@ def main() -> None:
     target = root / "helpers/ha_recovery_intent.py"
     if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() not in {
         HELPER_SHA256,
-        PREVIOUS_HELPER_SHA256,
+        *PREVIOUS_HELPER_SHA256,
     }:
         fail("Unexpected existing intent helper")
-    if target.exists():
-        write_verified(target, helper)
-    else:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", dir=target.parent, prefix=".ha-intent-", delete=False
-        ) as stream:
-            temporary = Path(stream.name)
-            os.fchmod(stream.fileno(), 0o644)
-            stream.write(helper)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(target)
+    write_verified(target, helper, create=True)
     for name, source in sources.items():
         write_verified(root / "controllers/webserver" / name, source)
 
