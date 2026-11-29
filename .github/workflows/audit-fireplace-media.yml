@@ -40,6 +40,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/fireplace-audit-venv/bin/python" -m unittest discover -s tests -p test_fireplace_media_audit.py -v
       - name: Analyze complete recordings
+        if: github.event_name == 'workflow_dispatch'
         run: |
           "$RUNNER_TEMP/fireplace-audit-venv/bin/python" scripts/ci/audit_fireplace_media.py --manifest scripts/ci/fireplace-media-candidates.json --output "$RUNNER_TEMP/fireplace-audit"
       - name: Preserve receipts and bounded review media

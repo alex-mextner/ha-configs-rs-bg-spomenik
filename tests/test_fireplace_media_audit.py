@@ -1,6 +1,8 @@
 """Independent controls for repeated motion and sound, never static-wall pHashes."""
 import importlib.util
 import unittest
+import tempfile
+import subprocess
 from pathlib import Path
 import numpy as np
 
@@ -50,6 +52,47 @@ class RepeatedMediaControls(unittest.TestCase):
     def test_silence_cannot_be_approved_as_nonrepeating_audio(self):
         result = audit.audio_repeats(np.zeros(120000, dtype=np.float32), 1000)
         self.assertEqual(result["status"], "insufficient_signal")
+
+
+    def test_long_repeat_is_measured_instead_of_reported_absent(self):
+        rng = np.random.default_rng(104)
+        period = rng.normal(0, 1, 14804).astype(np.float32)
+        result = audit.sequence_repeats(np.tile(period, 3), 4, 0.985)
+        self.assertEqual(result["status"], "repeat_detected")
+        self.assertTrue(any(abs(m["lag_seconds"] - 3701) < 0.01 for m in result["matches"]))
+
+    def test_private_input_hash_mismatch_stops_before_decode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "input.mp4").write_bytes(b"altered")
+            files = [{"filename": "input.mp4", "sha256": "0" * 64, "bytes": 7}]
+            with self.assertRaisesRegex(ValueError, "SHA256"):
+                audit.validate_input_files(files, directory)
+
+    def test_encoded_short_video_and_audio_cycles(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            work = output / "work"
+            work.mkdir()
+            rng = np.random.default_rng(781)
+            cycle = np.full((28, 36, 64), 75, dtype=np.uint8)
+            cycle[:, 16:32, 24:40] = rng.integers(0, 255, (28, 16, 16), dtype=np.uint8)
+            np.tile(cycle, (12, 1, 1)).tofile(work / "fixture.gray")
+            sound = rng.normal(0, 0.1, 131072).astype("<f4")
+            np.tile(sound, 6).tofile(work / "fixture.f32")
+            source = work / "fixture.mp4"
+            subprocess.run(audit.ffmpeg() + [
+                "-f", "rawvideo", "-pix_fmt", "gray", "-s", "64x36", "-r", "4",
+                "-i", str(work / "fixture.gray"), "-f", "f32le", "-ar", "8000",
+                "-ac", "1", "-i", str(work / "fixture.f32"), "-t", "84",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "32k", str(source)
+            ], check=True, capture_output=True, timeout=30)
+            frames, _ = audit.decode_video(source, work, [0, 0, 1, 1], output)
+            video = audit.video_repeats(frames, 4)
+            audio = audit.audio_repeats(audit.decode_audio(source, work, output), 1000)
+            self.assertTrue(any(abs(m["lag_seconds"] - 7) < 0.3 for m in video["matches"]))
+            self.assertTrue(any(abs(m["lag_seconds"] - 16.384) < 0.003 for m in audio["matches"]))
 
 if __name__ == "__main__":
     unittest.main()
