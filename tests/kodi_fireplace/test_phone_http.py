@@ -116,10 +116,13 @@ class PhoneHttpTests(unittest.TestCase):
             with self.subTest(route=route):
                 handler = Mock()
                 self.host["ROUTES"][(method, route.split("?", 1)[0])] = handler
-                status, _, body = self.request(method, route, payload, authorized=False)
-                self.assertEqual(status, 403)
-                self.assertEqual(json.loads(body)["error"], "forbidden")
-                handler.assert_not_called()
+                for headers in ({}, {"X-HA-Host-Token": "wrong-token"}):
+                    status, _, body = self.request(
+                        method, route, payload, authorized=False, headers=headers
+                    )
+                    self.assertEqual(status, 403)
+                    self.assertEqual(json.loads(body)["error"], "forbidden")
+                    handler.assert_not_called()
 
     def test_capabilities_acknowledges_unbound_state_without_claiming_ready(
         self,
@@ -137,6 +140,15 @@ class PhoneHttpTests(unittest.TestCase):
             {"ok": False, "protocol": 1, "error": "queue_parent_superseded"},
         )
 
+    def test_unstructured_rejection_does_not_expose_provider_payload(self) -> None:
+        self.action.side_effect = CastRejected(
+            "https://private-provider.test/?secret=fixture"
+        )
+        status, _, body = self.request("POST", "/kodi/cast", b"{}")
+        self.assertEqual(status, 409)
+        self.assertNotIn(b"private-provider", body)
+        self.assertNotIn(b"secret=fixture", body)
+
     def test_unknown_phone_error_does_not_expose_provider_payload(self) -> None:
         self.action.side_effect = RuntimeError("private-signed-provider-url")
         status, _, body = self.request("POST", "/kodi/cast", b"{}")
@@ -145,11 +157,13 @@ class PhoneHttpTests(unittest.TestCase):
         self.assertNotIn(b"private-signed", body)
 
     def test_oversized_phone_body_is_rejected_before_route(self) -> None:
-        status, _, _ = self.request(
-            "POST", "/kodi/cast", b"{}", headers={"Content-Length": "32769"}
-        )
-        self.assertEqual(status, 409)
-        self.action.assert_not_called()
+        for length in ("32769", "-1", "not-an-integer"):
+            with self.subTest(length=length):
+                status, _, _ = self.request(
+                    "POST", "/kodi/cast", b"{}", headers={"Content-Length": length}
+                )
+                self.assertEqual(status, 409)
+                self.action.assert_not_called()
 
     def test_phone_body_must_be_one_json_object(self) -> None:
         for body in (b"[]", b"{", b""):

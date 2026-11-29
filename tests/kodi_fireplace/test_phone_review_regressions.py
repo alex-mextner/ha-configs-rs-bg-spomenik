@@ -93,7 +93,7 @@ class FireplaceDeliveryReview(real_fixture.RealFireplacePhoneTests):
         self.jobs.pop()()
         raw = self.phone.host._read
 
-        def unavailable(*_args: Any) -> None:
+        def unavailable(*_args: Any, **_kwargs: Any) -> None:
             message = "rpc_unavailable"
             raise real_fixture.rotation_fixture.fireplace.FireplaceError(message)
 
@@ -108,11 +108,12 @@ class FireplaceDeliveryReview(real_fixture.RealFireplacePhoneTests):
     def test_review_missing_installed_provider_disables_capability_without_rpc(
         self,
     ) -> None:
+        self.assertTrue(self.binding.capabilities()["ready"])
         self.kodi.calls.clear()
         self.power.calls.clear()
         (
             self.root / ".kodi/addons/plugin.video.smarttube/resources/lib/innertube.py"
-        ).unlink(missing_ok=True)
+        ).unlink()
         self.assertFalse(self.binding.capabilities()["ready"])
         self.assertEqual(self.kodi.calls, [])
         self.assertEqual(self.power.calls, [])
@@ -120,6 +121,7 @@ class FireplaceDeliveryReview(real_fixture.RealFireplacePhoneTests):
     def test_review_old_installed_adapter_disables_readiness_without_resolving(
         self,
     ) -> None:
+        self.assertTrue(self.binding.capabilities()["ready"])
         self.kodi.calls.clear()
         self.power.calls.clear()
         (self.root / ".kodi/addons/plugin.video.hayoutube/default.py").write_text(

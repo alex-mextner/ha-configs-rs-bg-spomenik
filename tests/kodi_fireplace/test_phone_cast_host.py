@@ -175,7 +175,7 @@ class NativeGuardCases(unittest.TestCase):
         self.assertEqual(["claim"], [call[0] for call in self.coordinator.calls])
 
     def test_new_intent_during_native_read_blocks_mutation(self) -> None:
-        self.coordinator.reject_check = 2
+        self.coordinator.reject_check = self.coordinator.checks + 2
         with self.assertRaises(cast.CastRejected):
             self.host.mutate(
                 self.request,
@@ -185,6 +185,10 @@ class NativeGuardCases(unittest.TestCase):
                 {"playerid": 1},
                 deadline=self.deadline,
             )
+        self.assertEqual(
+            [name for name, *_ in self.reads],
+            ["Player.GetActivePlayers", "Player.GetItem"],
+        )
         self.assertEqual(["claim"], [call[0] for call in self.coordinator.calls])
 
     def test_external_or_multiple_players_do_not_receive_global_controls(self) -> None:

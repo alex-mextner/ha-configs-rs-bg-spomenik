@@ -5,21 +5,27 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import time
 from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import ha_kodi_youtube_manifest as manifest
-import ha_youtube_cast as cast
-import ha_youtube_cast_backend as backend
-import ha_youtube_cast_bridge as bridge
-import test_phone_coordinator as shared_fixture
-import test_rotation as rotation_fixture
-from ha_youtube_cast_runtime import write_private_json
-from phone_endpoint_fixture import Endpoints
-from phone_installation_fixture import install_dependencies
-from source_fixtures import reviewed
+# Standalone discovery must find the same sibling modules as full discovery.
+HOST = Path(__file__).resolve().parents[2] / "scripts/host"
+sys.path.insert(0, str(HOST))
+
+import ha_kodi_youtube_manifest as manifest  # noqa: E402
+import ha_youtube_cast as cast  # noqa: E402
+import ha_youtube_cast_backend as backend  # noqa: E402
+import ha_youtube_cast_bridge as bridge  # noqa: E402
+import test_phone_coordinator as shared_fixture  # noqa: E402
+import test_rotation as rotation_fixture  # noqa: E402
+from ha_youtube_cast_runtime import write_private_json  # noqa: E402
+from phone_endpoint_fixture import Endpoints  # noqa: E402
+from phone_installation_fixture import install_dependencies  # noqa: E402
+from source_fixtures import reviewed  # noqa: E402
 
 
 class Kodi(rotation_fixture.Kodi):
@@ -203,6 +209,7 @@ class RealFireplacePhoneTests(rotation_fixture.FixtureBase):
         self,
     ) -> None:
         self.start_fireplace("first")
+        self.kodi.repeat = "one"
         self.binding.action({"action": "start", "request": asdict(self.request)})
         self.jobs.pop()()
         self.kodi.started -= 1
