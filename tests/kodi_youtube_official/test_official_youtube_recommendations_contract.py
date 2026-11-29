@@ -7,13 +7,11 @@ import ast
 import hashlib
 import importlib.util
 import os
-import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.request import urlopen
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 _REPAIR_SPEC = importlib.util.spec_from_file_location(
@@ -294,31 +292,11 @@ class RecommendationContract(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.temporary = tempfile.TemporaryDirectory(
-            prefix="youtube-recommendations-contract-"
-        )
         configured = os.environ.get("KODI_YOUTUBE_RECOMMENDATIONS_ZIP")
-        if configured:
-            path = Path(configured)
-        else:
-            path = Path(cls.temporary.name) / "upstream.zip"
-            with urlopen(repair.UPSTREAM_URL, timeout=30) as response:  # noqa: S310 - fixed public HTTPS source, then exact checksum.
-                raw = response.read(2_097_153)
-            if len(raw) > 2_097_152:
-                message = "Upstream release exceeds the bounded download size"
-                raise ValueError(message)
-            if hashlib.sha256(raw).hexdigest() != UPSTREAM_SHA:
-                message = "Upstream release checksum mismatch"
-                raise ValueError(message)
-            path.write_bytes(raw)
-            directory = Path(cls.temporary.name) / "candidate"
-            receipt = repair.build(path, directory)
-            path = directory / receipt["artifact_name"]
-        cls.upstream = load_upstream(path)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.temporary.cleanup()
+        if not configured:
+            message = "Dedicated hosted contract archive is required"
+            raise unittest.SkipTest(message)
+        cls.upstream = load_upstream(Path(configured))
 
     def browse(self, rows: list[tuple[str, list[str | None]]]) -> dict[str, Any]:
         result = {

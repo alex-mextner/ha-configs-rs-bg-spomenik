@@ -9,7 +9,6 @@ import html
 import importlib.util
 import os
 import re
-import tempfile
 import unittest
 import zipfile
 from pathlib import Path
@@ -17,7 +16,6 @@ from random import choice
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote
-from urllib.request import urlopen
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 _REPAIR_SPEC = importlib.util.spec_from_file_location(
@@ -183,6 +181,7 @@ def load_upstream(archive_path: Path) -> tuple[type, type]:
             "_process_adaptive_streams",
             "_process_progressive_streams",
             "_process_hls",
+            "_process_mpd",
             "_get_stream_format",
             "_generate_cpn",
             "_player_error_hook",
@@ -277,23 +276,11 @@ class OfficialYouTubeAdaptiveContract(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        supplied = os.environ.get("KODI_YOUTUBE_CONTRACT_ZIP")
-        if supplied:
-            cls.archive_path = Path(supplied)
-            return
-        directory = tempfile.TemporaryDirectory(prefix="youtube-vr-contract-")
-        cls.addClassCleanup(directory.cleanup)
-        root = Path(directory.name)
-        original = root / "upstream.zip"
-        with urlopen(repair.UPSTREAM_URL, timeout=20) as reply:  # noqa: S310 - fixed public HTTPS source, then exact checksum.
-            limit = 2 * 1024 * 1024
-            data = reply.read(limit + 1)
-        if len(data) > limit:
-            message = "Upstream release exceeds the bounded download size"
-            raise ValueError(message)
-        original.write_bytes(data)
-        receipt = repair.build(original, root / "candidate")
-        cls.archive_path = root / "candidate" / receipt["artifact_name"]
+        configured = os.environ.get("KODI_YOUTUBE_CONTRACT_ZIP")
+        if not configured:
+            message = "Dedicated hosted contract archive is required"
+            raise unittest.SkipTest(message)
+        cls.archive_path = Path(configured)
 
     def setUp(self) -> None:
         player_class, self.request_class = load_upstream(self.archive_path)
@@ -466,3 +453,88 @@ class OfficialYouTubeAdaptiveContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def _prepare_vr_only_fixture(self, fallback: str) -> list[tuple[str, str | None]]:
+        calls = self._prepare_history_fixture()
+        original_request = self.client.request
+        self.client._response_hook_text = None
+        self.manifest_inputs: list[tuple[object, object]] = []
+        original_manifest = self.client._generate_mpd_manifest
+
+        def manifest_boundary(
+            video: object, audio: object, subtitles: object
+        ) -> tuple[object, object]:
+            self.manifest_inputs.append((video, audio))
+            if not video or not audio:
+                return None, None
+            return original_manifest(video, audio, subtitles)
+
+        def request_boundary(*args: Any, **kwargs: Any) -> Any:
+            if args:
+                self.assertEqual(args, ("https://fixture.invalid/vr/master.m3u8",))
+                return "#EXTM3U\n#EXT-X-VERSION:3\n"
+            name = kwargs["client_name"]
+            if name != "android_vr":
+                calls.append((name, kwargs["has_auth"]))
+                return {
+                    "playabilityStatus": {
+                        "status": "LOGIN_REQUIRED",
+                        "reason": "Sign in to confirm your age",
+                    }
+                }
+            response = original_request(**kwargs)
+            if fallback == "hls":
+                response["streamingData"]["hlsManifestUrl"] = (
+                    "https://fixture.invalid/vr/master.m3u8"
+                )
+            elif fallback == "progressive":
+                response["streamingData"]["formats"] = [
+                    {"itag": 18, "url": "https://fixture.invalid/vr/combined"}
+                ]
+            return response
+
+        self.client.request = request_boundary
+        self.client._generate_mpd_manifest = manifest_boundary
+        return calls
+
+    def _vr_only_streams(self) -> dict[str, Any]:
+        streams, _item = self.client.load_stream_info(
+            VIDEO_ID,
+            ask_for_quality=False,
+            audio_only=False,
+            incognito=False,
+            use_mpd=True,
+        )
+        return {stream["url"]: stream for stream in streams}
+
+    def test_vr_only_login_required_others_uses_available_hls(self) -> None:
+        calls = self._prepare_vr_only_fixture("hls")
+        streams = self._vr_only_streams()
+        self.assertEqual(set(streams), {"https://fixture.invalid/vr/master.m3u8"})
+        self.assertTrue(
+            any(
+                row.get("hls/video") and row.get("hls/audio")
+                for row in streams.values()
+            )
+        )
+        self.assertEqual(self.manifest_inputs, [(None, None)])
+        self.assertIn(("android_vr", "vr"), calls)
+        self.assertTrue(any(name != "android_vr" for name, _auth in calls))
+
+    def test_vr_only_login_required_others_uses_progressive_without_adaptive_audio(
+        self,
+    ) -> None:
+        self._prepare_vr_only_fixture("progressive")
+        streams = self._vr_only_streams()
+        self.assertEqual(set(streams), {"https://fixture.invalid/vr/combined"})
+        self.assertIn("audio", streams["https://fixture.invalid/vr/combined"])
+        self.assertIn("video", streams["https://fixture.invalid/vr/combined"])
+        self.assertEqual(self.manifest_inputs, [(None, None)])
+
+    def test_vr_only_without_hls_or_progressive_fails_without_selecting_adaptive_audio(
+        self,
+    ) -> None:
+        self._prepare_vr_only_fixture("none")
+        with self.assertRaisesRegex(RuntimeError, "No streams found"):
+            self._vr_only_streams()
+        self.assertEqual(self.manifest_inputs, [(None, None)])

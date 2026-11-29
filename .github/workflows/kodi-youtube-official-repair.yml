@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-python@v6.2.0
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13.5"
       - name: Verify the bounded upstream release and build the repair
@@ -75,7 +75,7 @@ jobs:
               result = unittest.TextTestRunner(verbosity=2).run(suite)
               return {
                   "tests": result.testsRun,
-                  "failures": [test.id().rsplit(".", 1)[-1] for test, _ in result.failures],
+                  "failures": [test.id().split(" (")[0].rsplit(".", 1)[-1] for test, _ in result.failures],
                   "errors": [test.id() for test, _ in result.errors],
                   "skips": len(result.skipped),
               }
@@ -84,7 +84,14 @@ jobs:
               "adaptive": (
                   "test_official_youtube_adaptive_contract.py",
                   "KODI_YOUTUBE_CONTRACT_ZIP",
-                  {"test_android_vr_adaptive_streams_are_excluded", "test_later_android_vr_cannot_replace_good_audio_and_video"},
+                  {
+                      "test_android_vr_adaptive_streams_are_excluded",
+                      "test_later_android_vr_cannot_replace_good_audio_and_video",
+                      "test_vr_only_login_required_others_uses_available_hls",
+                      "test_vr_only_login_required_others_uses_progressive_without_adaptive_audio",
+                      "test_vr_only_without_hls_or_progressive_fails_without_selecting_adaptive_audio",
+                  },
+                  10,
               ),
               "recommendations": (
                   "test_official_youtube_recommendations_contract.py",
@@ -96,6 +103,7 @@ jobs:
                       "test_missing_channel_never_reaches_kodi_as_list_property",
                       "test_exhausted_first_match_returns_default_without_changing_collect_mode",
                   },
+                  7,
               ),
               "subscriptions": (
                   "test_official_youtube_subscriptions_contract.py",
@@ -105,20 +113,24 @@ jobs:
                       "test_subscription_continuation_keeps_server_token",
                       "test_older_subscription_shelf_remains_compatible",
                       "test_inactive_tabs_and_absent_channel_do_not_hide_the_feed",
+                      "test_root_feed_keeps_short_and_live_folders",
+                      "test_both_layouts_extract_continuation_and_preserve_browse_fillers",
+                      "test_inactive_non_shelf_content_cannot_hide_selected_tab",
                   },
+                  12,
               ),
           }
           baselines = {}
           candidates = {}
-          for name, (pattern, variable, expected) in contracts.items():
+          for name, (pattern, variable, expected, count) in contracts.items():
               baseline = run_contract(original, pattern, variable)
               baselines[name] = baseline
-              if (baseline["tests"] != 7 or set(baseline["failures"]) != expected
+              if (baseline["tests"] != count or set(baseline["failures"]) != expected
                       or baseline["errors"] or baseline["skips"]):
                   raise SystemExit("Unexpected " + name + " baseline: " + json.dumps(baseline))
               candidate = run_contract(repaired, pattern, variable)
               candidates[name] = candidate
-              if (candidate["tests"] != 7 or candidate["failures"]
+              if (candidate["tests"] != count or candidate["failures"]
                       or candidate["errors"] or candidate["skips"]):
                   raise SystemExit("Candidate " + name + " contract failed: " + json.dumps(candidate))
 
@@ -153,13 +165,13 @@ jobs:
           (directory / "native-contract-receipt.json").write_text(json.dumps(proof, indent=2) + "\n")
           print(json.dumps(proof))
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: kodi-youtube-official-repair-${{ github.sha }}
+          name: kodi-youtube-official-repair-${{ github.event.pull_request.head.sha || github.sha }}
           path: dist/youtube-repair/
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: kodi-youtube-repair-logs-${{ github.run_id }}-${{ github.run_attempt }}

@@ -7,7 +7,6 @@ import ast
 import hashlib
 import importlib.util
 import os
-import tempfile
 import unittest
 import zipfile
 from contextlib import nullcontext
@@ -15,7 +14,6 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.request import urlopen
 
 _SPEC = importlib.util.spec_from_file_location(
     "youtube_recommendation_fixture",
@@ -28,10 +26,7 @@ fixture = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(fixture)
 repair = fixture.repair
 SPECIALS = fixture.PREFIX + "youtube/helper/yt_specials.py"
-SPECIALS_HASHES = {
-    "b98a3622b79c469918c18d249e0c51842b07913389cf5f790991c29749569e56",
-    "60d2ef1c156fd810abbfa1bd61802ca9631d5a312ba2432ca9650d99fa384558",
-}
+SPECIALS_HASHES = {repair.SPECIALS_BEFORE_SHA256, repair.SPECIALS_AFTER_SHA256}
 
 
 def surface(rows: list[tuple[str, list[str | None]]]) -> dict[str, Any]:
@@ -102,26 +97,11 @@ class SubscriptionContract(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.temporary = tempfile.TemporaryDirectory(
-            prefix="youtube-subscriptions-contract-"
-        )
         configured = os.environ.get("KODI_YOUTUBE_SUBSCRIPTIONS_ZIP")
-        if configured:
-            archive_path = Path(configured)
-        else:
-            archive_path = Path(cls.temporary.name) / "upstream.zip"
-            with urlopen(repair.UPSTREAM_URL, timeout=30) as response:  # noqa: S310 - pinned public source, then exact checksum.
-                raw = response.read(2_097_153)
-            if (
-                len(raw) > 2_097_152
-                or hashlib.sha256(raw).hexdigest() != repair.UPSTREAM_SHA256
-            ):
-                message = "Upstream release size or checksum mismatch"
-                raise ValueError(message)
-            archive_path.write_bytes(raw)
-            output = Path(cls.temporary.name) / "candidate"
-            receipt = repair.build(archive_path, output)
-            archive_path = output / receipt["artifact_name"]
+        if not configured:
+            message = "Dedicated hosted contract archive is required"
+            raise unittest.SkipTest(message)
+        archive_path = Path(configured)
         cls.upstream = fixture.load_upstream(archive_path)
         with zipfile.ZipFile(archive_path) as archive:
             raw = archive.read(SPECIALS)
@@ -131,20 +111,28 @@ class SubscriptionContract(unittest.TestCase):
         definitions = [
             node
             for node in ast.parse(raw).body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in {"_process_recommendations", "_process_my_subscriptions"}
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+            and node.name
+            in {
+                "_process_recommendations",
+                "_process_my_subscriptions",
+                "_get_browse_data",
+                "_SelectedTvTabs",
+                "_subscription_browse_paths",
+            }
         ]
         namespace = {
             "partial": partial,
-            "v3": SimpleNamespace(
-                response_to_items=lambda _provider, _context, data, **_kw: data["items"]
-            ),
+            "v3": SimpleNamespace(response_to_items=cls.capture_response),
             "CONTENT": SimpleNamespace(VIDEO_CONTENT="videos"),
             "PATHS": SimpleNamespace(
                 MY_SUBSCRIPTIONS="/subscriptions", MY_SUBSCRIPTIONS_FILTERED="/filtered"
             ),
             "PAGE": "page",
             "HIDE_FOLDERS": "hide_folders",
+            "HIDE_VIDEOS": "hide_videos",
+            "HIDE_SHORTS": "hide_shorts",
+            "HIDE_LIVE": "hide_live",
         }
         code = compile(
             ast.Module(body=definitions, type_ignores=[]),
@@ -153,10 +141,23 @@ class SubscriptionContract(unittest.TestCase):
         )
         exec(code, namespace)  # noqa: S102 - exact source hashes; only external Kodi boundaries replaced.
         cls.process = staticmethod(namespace["_process_my_subscriptions"])
+        cls.recommendations = staticmethod(namespace["_process_recommendations"])
+        cls.paths = staticmethod(
+            namespace.get(
+                "_subscription_browse_paths",
+                lambda client: client.JSON_PATHS["tv_shelf_horizontal"],
+            )
+        )
 
     @classmethod
-    def tearDownClass(cls) -> None:
-        cls.temporary.cleanup()
+    def capture_response(
+        cls, _provider: Any, _context: Any, data: dict[str, Any], **kwargs: Any
+    ) -> list[dict[str, Any]]:
+        cls.rendered.append((data, kwargs))
+        return [item for item in data["items"] if item is not None]
+
+    def setUp(self) -> None:
+        type(self).rendered = []
 
     def route(
         self,
@@ -198,6 +199,9 @@ class SubscriptionContract(unittest.TestCase):
         client.api_request = api_request
         client.get_my_subscriptions = legacy
         params = {"hide_folders": True, "page_token": page}
+        params.update(route_options.get("params", {}))
+        if route_options.get("root"):
+            params.pop("hide_folders", None)
         context = SimpleNamespace(
             refresh_requested=lambda: False,
             get_params=lambda: params,
@@ -207,14 +211,15 @@ class SubscriptionContract(unittest.TestCase):
                 create_progress_dialog=lambda **_kwargs: nullcontext(None)
             ),
             localize=lambda value: value,
+            create_uri=lambda path: path,
         )
-        result, options = self.process(
-            SimpleNamespace(CONTENT_TYPE="content"),
-            context,
-            client,
-            filtered=filtered,
-            feed_type=feed_type,
-        )
+        provider = SimpleNamespace(CONTENT_TYPE="content")
+        if route_options.get("recommendations"):
+            result, options = self.recommendations(provider, context, client)
+        else:
+            result, options = self.process(
+                provider, context, client, filtered=filtered, feed_type=feed_type
+            )
         self.assertEqual(options["content"]["content_type"], "videos")
         return result, calls, legacy_calls
 
@@ -242,6 +247,7 @@ class SubscriptionContract(unittest.TestCase):
         result, calls, _legacy = self.route(payload, page="fixture-next")
         self.assertEqual([item["id"] for item in result], ["video-next"])
         self.assertEqual(calls[0]["post_data"]["continuation"], "fixture-next")
+        self.assertEqual(self.rendered[-1][0]["nextPageToken"], "fixture-later")
 
     def test_older_subscription_shelf_remains_compatible(self) -> None:
         payload = {
@@ -282,3 +288,103 @@ class SubscriptionContract(unittest.TestCase):
                 self.assertEqual(result, [{"id": "legacy-feed"}])
                 self.assertFalse(calls)
                 self.assertEqual(len(legacy), 1)
+
+    def test_root_feed_keeps_short_and_live_folders(self) -> None:
+        payload = nested_response([("video-root", ["UCfixture"])])
+        for options in ({"root": True}, {"params": {"hide_folders": False}}):
+            with self.subTest(options=options):
+                result, _calls, _legacy = self.route(payload, **options)
+                self.assertEqual(
+                    [item["kind"] for item in result[:2]],
+                    ["plugin#shortsFolder", "plugin#liveFolder"],
+                )
+                self.assertEqual(
+                    [item["_params"]["uri"] for item in result[:2]],
+                    [("/subscriptions", "shorts"), ("/subscriptions", "live")],
+                )
+                self.assertEqual(
+                    [item.get("id") for item in result[2:]], ["video-root"]
+                )
+                self.assertEqual(
+                    self.rendered[-1][1]["item_filter"],
+                    {"live_folder": True, "shorts": True, "vod": True},
+                )
+
+    def test_both_layouts_extract_continuation_and_preserve_browse_fillers(
+        self,
+    ) -> None:
+        older = {
+            "contents": {
+                "tvBrowseRenderer": {"content": surface([("video-old", ["UCfixture"])])}
+            }
+        }
+        for payload in (older, nested_response([("video-new", ["UCfixture"])])):
+            with self.subTest(secondary=payload is not older):
+                result, calls, _legacy = self.route(payload)
+                self.assertTrue(result)
+                data = self.rendered[-1][0]
+                self.assertEqual(data["nextPageToken"], "fixture-next")
+                for key in ("_pre_filler", "_post_filler"):
+                    filler = data[key]
+                    self.assertEqual(filler.keywords["browse_id"], "FEsubscriptions")
+                    filler(page_token=data["nextPageToken"])
+                    self.assertEqual(
+                        calls[-1]["post_data"]["browseId"], "FEsubscriptions"
+                    )
+                    self.assertEqual(
+                        calls[-1]["post_data"]["continuation"], "fixture-next"
+                    )
+                    self.assertTrue(calls[-1]["do_auth"])
+                self.assertNotIn("0x", repr(data["_post_filler"].keywords["json_path"]))
+
+    def test_inactive_non_shelf_content_cannot_hide_selected_tab(self) -> None:
+        payload = nested_response([("video-selected", ["UCfixture"])])
+        tabs = payload["contents"]["tvBrowseRenderer"]["content"][
+            "tvSecondaryNavRenderer"
+        ]["sections"][1]["tvSecondaryNavSectionRenderer"]["tabs"]
+        tabs[0]["tabRenderer"]["content"] = {
+            "tvSurfaceContentRenderer": {
+                "content": {
+                    "sectionListRenderer": {
+                        "contents": [{"itemSectionRenderer": {"contents": []}}]
+                    }
+                }
+            }
+        }
+        result, _calls, _legacy = self.route(payload)
+        self.assertEqual([item["id"] for item in result], ["video-selected"])
+        self.assertEqual(self.rendered[-1][0]["nextPageToken"], "fixture-next")
+
+    def test_default_recommendations_entry_keeps_feed_and_continuation(self) -> None:
+        payload = {
+            "contents": {
+                "tvBrowseRenderer": {
+                    "content": surface([("recommendation", ["UCfixture"])])
+                }
+            }
+        }
+        result, calls, legacy = self.route(payload, recommendations=True)
+        self.assertEqual([item["id"] for item in result], ["recommendation"])
+        self.assertFalse(legacy)
+        self.assertEqual(calls[0]["post_data"]["browseId"], "FEwhat_to_watch")
+        self.assertTrue(calls[0]["do_auth"])
+        self.assertEqual(self.rendered[-1][0]["nextPageToken"], "fixture-next")
+        for key in ("_pre_filler", "_post_filler"):
+            self.assertEqual(
+                self.rendered[-1][0][key].keywords["browse_id"], "FEwhat_to_watch"
+            )
+
+    def test_subscription_path_prefix_is_checked(self) -> None:
+        client = self.upstream.data()
+        original = client.JSON_PATHS["tv_shelf_horizontal"]
+        self.assertEqual(
+            original["items"][:3], ("contents", "tvBrowseRenderer", "content")
+        )
+        self.assertEqual(
+            original["continuation"][:3], ("contents", "tvBrowseRenderer", "content")
+        )
+        paths = self.paths(client)
+        self.assertEqual(paths["continuation_items"], original["continuation_items"])
+        self.assertEqual(
+            paths["continuation_continuation"], original["continuation_continuation"]
+        )
