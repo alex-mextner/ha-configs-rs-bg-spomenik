@@ -27,10 +27,6 @@ repair = importlib.util.module_from_spec(_REPAIR_SPEC)
 _REPAIR_SPEC.loader.exec_module(repair)
 
 PREFIX = "plugin.video.youtube/resources/lib/youtube_plugin/"
-UPSTREAM_URL = (
-    "https://github.com/anxdpanic/plugin.video.youtube/releases/download/"
-    "v7.4.4/plugin.video.youtube-7.4.4.zip"
-)
 UPSTREAM_SHA = "2baa7f389816e961f2a509f639c5788ea1a8f9ce95bcd551916bb34df82e2da3"
 HASHES = {
     "youtube/client/request_client.py": {
@@ -306,7 +302,7 @@ class RecommendationContract(unittest.TestCase):
             path = Path(configured)
         else:
             path = Path(cls.temporary.name) / "upstream.zip"
-            with urlopen(UPSTREAM_URL, timeout=30) as response:
+            with urlopen(repair.UPSTREAM_URL, timeout=30) as response:  # noqa: S310 - fixed public HTTPS source, then exact checksum.
                 raw = response.read(2_097_153)
             if len(raw) > 2_097_152:
                 message = "Upstream release exceeds the bounded download size"
