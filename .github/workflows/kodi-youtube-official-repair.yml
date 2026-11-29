@@ -142,6 +142,34 @@ jobs:
           (directory / "native-contract-receipt.json").write_text(json.dumps(proof, indent=2) + "\n")
           print(json.dumps(proof))
           PY
+      - name: Demonstrate missing subscription route before repair
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="/tmp/kodi-youtube-repair-subscriptions-red-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          printf '%s start log=%s\n' "$(date -Is)" "$task_log"
+          trap 'rc=$?; printf "%s completed rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          python3 - <<'PY'
+          import os
+          import unittest
+          from pathlib import Path
+          os.environ["KODI_YOUTUBE_SUBSCRIPTIONS_ZIP"] = str(Path(os.environ["RUNNER_TEMP"]) / "youtube-upstream-7.4.4.zip")
+          suite = unittest.defaultTestLoader.discover("tests/kodi_youtube_official", pattern="test_official_youtube_subscriptions_contract.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          expected = {
+              "test_missing_api_key_routes_authenticated_subscriptions",
+              "test_subscription_continuation_keeps_server_token",
+              "test_older_subscription_shelf_remains_compatible",
+              "test_inactive_tabs_and_absent_channel_do_not_hide_the_feed",
+          }
+          failures = {test.id().rsplit(".", 1)[-1] for test, _ in result.failures}
+          if result.testsRun != 7 or failures != expected or result.errors or result.skipped:
+              raise SystemExit("Unexpected subscription RED outcome")
+          print("Expected RED confirmed: 7 tests, exactly 4 behavior failures, 0 errors/skips")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: kodi-youtube-official-repair-${{ github.sha }}
