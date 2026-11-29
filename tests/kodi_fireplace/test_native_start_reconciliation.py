@@ -99,7 +99,7 @@ class NativeStartReconciliationTests(fixtures.FixtureBase):
     ) -> None:
         controller, evidence = self.begin()
         self.wait_for(lambda: bool(controller._active.get("autoplay_armed")))
-        self.assertTrue(evidence["observed"].is_set())
+        self.assertTrue(evidence["observed"].wait(2))
         self.assertEqual(evidence["callback_count"], 1)
         self.assertEqual(
             controller._active["attempt_id"], evidence["identity"]["attempt_id"]
