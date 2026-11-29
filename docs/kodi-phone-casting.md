@@ -325,3 +325,10 @@ A temporary HA power observation error keeps an existing phone lease pending;
 an actual new power revision or explicit off intent still cancels it. AirPlay
 retains the most recent pause/resume while its Open is pending and applies it
 once the exact owned URL is observed. Cancellation removes that queued control.
+
+Power-off fences the existing fireplace controller before waiting for an in-flight
+phone actor to release its bounded coordinator lock. The native shutdown endpoint
+then takes its own fresh fence token, including a controller first bound during
+phone cancellation. Only that confirmed shutdown result settles core ownership
+and the exact cancelled phone journal. No timeout or empty-player read retires an
+unknown delivery. Native shutdown can still wait for the bounded actor to unwind.

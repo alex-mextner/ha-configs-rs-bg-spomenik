@@ -994,6 +994,9 @@ def kodi_jsonrpc_quit() -> dict[str, Any]:
 
 def stop_kodi() -> dict[str, Any]:
     """Cancel delayed media and settle only a confirmed native Kodi shutdown."""
+    # Revoke delayed fireplace work before waiting on a bounded phone actor.
+    # The endpoint takes its own fresh token when native shutdown actually begins.
+    _fireplace_endpoints.cancel_for_power()
     fence = _PHONE.cancel_media_intent()
     result = _fireplace_endpoints.stop(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
     if result.get("kodi") in {"stopped", "not_running"}:

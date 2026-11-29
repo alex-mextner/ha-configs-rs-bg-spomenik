@@ -304,7 +304,9 @@ class NativeShutdownEntryBoundaries(unittest.TestCase):
             cancel_media_intent=Mock(return_value=("fence", ("delivery",))),
             confirm_power_stopped=Mock(),
         )
-        endpoint = SimpleNamespace(stop=Mock(return_value=result))
+        endpoint = SimpleNamespace(
+            stop=Mock(return_value=result), cancel_for_power=Mock()
+        )
         namespace = {
             "_PHONE": phone,
             "_fireplace_endpoints": endpoint,
