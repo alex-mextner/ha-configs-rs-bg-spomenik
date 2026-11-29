@@ -219,10 +219,13 @@ class HostPublicationContracts(unittest.TestCase):
             for name in (
                 "ha-host-actions.py",
                 "ha_host_media.py",
+                "ha_host_dnsmasq.py",
                 "ha_host_audit.py",
                 "ha_host_fireplace.py",
                 "ha_kodi_fireplace.py",
                 "ha_kodi_fireplace_rotation.py",
+                "ha_kodi_fireplace_policy.py",
+                "ha_kodi_fireplace_events.py",
                 "ha_kodi_youtube_manifest.py",
                 "ha_kodi_youtube_resolve.py",
                 "kodi_fireplaces.json",

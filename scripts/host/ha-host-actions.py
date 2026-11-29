@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import ha_host_dnsmasq as _dhcp
 import ha_host_fireplace as _fireplace_http
 import ha_host_media as _media
 from ha_host_audit import _AUDIT, _audit, _start_audit
@@ -948,7 +949,7 @@ def kodi_jsonrpc_quit() -> dict[str, Any]:
 
 def stop_kodi() -> dict[str, Any]:
     """Retain graceful shutdown and cancellation of an unfinished unit start."""
-    return _fireplace_http.stop_kodi(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
+    return _fireplace_endpoints.stop(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
 
 
 def projector_on() -> dict[str, Any]:
@@ -1666,6 +1667,17 @@ def network_inventory(payload: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError(error_message)  # noqa: TRY004
     if no_favicons:
         _clear_inventory_favicons(data)
+    try:
+        pins = _dnsmasq_pins()
+    except RuntimeError:
+        pins = {}
+    for device in data["devices"]:
+        mac = str(device.get("mac") or "").lower()
+        if mac in pins:
+            device["reserved_ip"] = pins[mac]
+            device["reserved_source"] = "dnsmasq"
+        elif device.get("reserved_ip"):
+            device["reserved_source"] = "router"
     data["scan"] = {
         "running": _scan_state["running"],
         "started_at": _scan_state["started_at"],
@@ -1887,6 +1899,28 @@ def _stdout_line(message: str) -> None:
     sys.stdout.flush()
 
 
+# Preserve the deployed DHCP behavior while keeping one reviewed entry point.
+# Live preimage: ddc402b18bf321fd1e42ceb306965d59acf5e1f4aaac0d5219f00ce5315dc119
+_dnsmasq_backend = _dhcp.DnsmasqReservations(
+    lambda *args, **kwargs: router_cmd(*args, **kwargs),  # noqa: PLW0108 - retain late binding.
+    InvalidInput,
+    lambda message: _stdout_line(message),  # noqa: PLW0108 - helper is defined below.
+)
+_dhcp_host_mac = _dhcp.dhcp_host_mac
+_self_lan_ip = _dhcp.self_lan_ip
+_dnsmasq_container_running = _dnsmasq_backend.container_running
+_dnsmasq_pins = _dnsmasq_backend.pins
+_router_dhcp_serving = _dnsmasq_backend.router_dhcp_serving
+_pin_target = _dnsmasq_backend.target
+_dnsmasq_validate = _dnsmasq_backend.validate
+_dnsmasq_restart = _dnsmasq_backend.restart
+_dnsmasq_apply = _dnsmasq_backend.apply
+_dnsmasq_reserve = _dnsmasq_backend.reserve
+_dnsmasq_unreserve = _dnsmasq_backend.unreserve
+_reserved_devices = _dnsmasq_backend.reserved_devices
+network_summary = _dnsmasq_backend.network_summary
+
+
 def _refresh_after_write() -> dict[str, Any]:
     if not _update_lock.acquire(timeout=60):
         return {"refreshed": False, "reason": "busy"}
@@ -1936,54 +1970,58 @@ def _unreserve(mac: str, *, dry_run: bool) -> dict[str, Any]:
 
 
 def network_pin(payload: dict[str, Any]) -> dict[str, Any]:
-    """Apply a validated static reservation under the existing write lock."""
+    """Preserve writes to the currently managed DHCP reservation source."""
     mac, ip = valid_mac(payload.get("mac")), valid_ip(payload.get("ip"))
     name = valid_name(payload.get("name"))
     dry_run = is_dry_run(payload)
     with _write_lock:
-        out = {
-            "action": "pin",
-            "mac": mac,
-            "ip": ip,
-            "dry_run": dry_run,
-            **_reserve(mac, ip, name, dry_run=dry_run),
-        }
+        if _pin_target() == "dnsmasq":
+            out = {
+                "action": "pin",
+                "mac": mac,
+                "ip": ip,
+                "dry_run": dry_run,
+                **_dnsmasq_reserve(mac, ip, name, dry_run=dry_run),
+            }
+        else:  # router fallback — only reached when the router verifiably serves DHCP.
+            out = {
+                "action": "pin",
+                "mac": mac,
+                "ip": ip,
+                "dry_run": dry_run,
+                **_reserve(mac, ip, name, dry_run=dry_run),
+            }
         if not dry_run:
             out["inventory"] = _refresh_after_write()
     return out
 
 
 def network_unpin(payload: dict[str, Any]) -> dict[str, Any]:
-    """Remove a validated static reservation under the existing write lock."""
+    """Remove a reservation while protecting this host's LAN address."""
     mac = valid_mac(payload.get("mac"))
     dry_run = is_dry_run(payload)
     with _write_lock:
-        out = {
-            "action": "unpin",
-            "mac": mac,
-            "dry_run": dry_run,
-            **_unreserve(mac, dry_run=dry_run),
-        }
+        if _pin_target() == "dnsmasq":
+            # Unpinning this host's own LAN IP would cut HA off the network.
+            if _dnsmasq_pins().get(mac) == _self_lan_ip():
+                msg = "protected_reservation"
+                raise InvalidInput(msg)
+            out = {
+                "action": "unpin",
+                "mac": mac,
+                "dry_run": dry_run,
+                **_dnsmasq_unreserve(mac, dry_run=dry_run),
+            }
+        else:
+            out = {
+                "action": "unpin",
+                "mac": mac,
+                "dry_run": dry_run,
+                **_unreserve(mac, dry_run=dry_run),
+            }
         if not dry_run:
             out["inventory"] = _refresh_after_write()
     return out
-
-
-def _reserved_devices() -> dict[str, dict[str, Any]]:
-    """Read current reservations from the local inventory DB without router traffic."""
-    proc = router_cmd(
-        ["inventory", "list", "--json", "--filter", "reserved", "--no-favicons"],
-        timeout=20,
-    )
-    if proc.returncode != 0:
-        error_message = (
-            f"router inventory failed ({proc.returncode}): {proc.stderr.strip()[-300:]}"
-        )
-        raise RuntimeError(error_message)
-    data = json.loads(proc.stdout)
-    return {
-        str(d.get("mac")): d for d in data.get("devices") or [] if d.get("reserved_ip")
-    }
 
 
 def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1997,20 +2035,25 @@ def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
     name = valid_name(payload.get("name"))
     dry_run = is_dry_run(payload)
     if old_mac == mac:
-        error_message = "same_device"
-        raise InvalidInput(error_message)
+        msg = "same_device"
+        raise InvalidInput(msg)
     with _write_lock:
+        target = _pin_target()
         old = _reserved_devices().get(old_mac)
         if not old:
-            error_message = "not_reserved"
-            raise InvalidInput(error_message)
+            msg = "not_reserved"
+            raise InvalidInput(msg)
         if old.get("is_self"):
             # This server's LAN IP is hardcoded in HA's config (internal_url, go2rtc).
-            error_message = "protected_reservation"
-            raise InvalidInput(error_message)
+            msg = "protected_reservation"
+            raise InvalidInput(msg)
         old_ip = valid_ip(old.get("reserved_ip"))
+        if target == "dnsmasq" and old_ip == _self_lan_ip():
+            msg = "protected_reservation"
+            raise InvalidInput(msg)
         out: dict[str, Any] = {
             "action": "pin-replace",
+            "source": target,
             "replace_mac": old_mac,
             "replace_ip": old_ip,
             "mac": mac,
@@ -2018,11 +2061,17 @@ def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
             "dry_run": dry_run,
         }
         _stdout_line(
-            f"network pin-replace: {old_mac} {old_ip} -> {mac} {ip} (dry_run={dry_run})"
+            f"network pin-replace: {old_mac} {old_ip} -> {mac} {ip} "
+            f"via {target} (dry_run={dry_run})"
         )
-        out["unreserve"] = _unreserve(old_mac, dry_run=dry_run)
+        unres, res = (
+            (_dnsmasq_unreserve, _dnsmasq_reserve)
+            if target == "dnsmasq"
+            else (_unreserve, _reserve)
+        )
+        out["unreserve"] = unres(old_mac, dry_run=dry_run)
         try:
-            out["reserve"] = _reserve(mac, ip, name, dry_run=dry_run)
+            out["reserve"] = res(mac, ip, name, dry_run=dry_run)
         except Exception as exc:
             if dry_run:
                 raise
@@ -2031,13 +2080,13 @@ def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
                 f"restoring {old_mac} {old_ip}"
             )
             try:
-                _reserve(old_mac, old_ip, "", dry_run=False)
+                res(old_mac, old_ip, "", dry_run=False)
                 rollback = "restored"
             except Exception as exc2:  # noqa: BLE001 - report both failures.
                 rollback = f"FAILED: {exc2}"
             _refresh_after_write()
-            error_message = f"reserve failed: {exc}; old reservation {rollback}"
-            raise RuntimeError(error_message) from exc
+            msg = f"reserve failed: {exc}; old reservation {rollback}"
+            raise RuntimeError(msg) from exc
         if not dry_run:
             out["inventory"] = _refresh_after_write()
     return out
@@ -2142,46 +2191,6 @@ def network_update(_payload: dict[str, Any]) -> dict[str, Any]:
         }
     finally:
         _update_lock.release()
-
-
-def network_summary(_query: dict[str, Any]) -> dict[str, Any]:
-    """Build a compact local-database view without querying the router."""
-    proc = router_cmd(["inventory", "list", "--json", "--filter", "all"], timeout=20)
-    if proc.returncode != 0:
-        error_message = (
-            f"router inventory failed ({proc.returncode}): {proc.stderr.strip()[-300:]}"
-        )
-        raise RuntimeError(error_message)
-    data = json.loads(proc.stdout)
-    devices = data.get("devices") or []
-    online = [d for d in devices if d.get("online")]
-    day_ago = time.time() - 86400
-
-    def ts(value: Any) -> float:
-        try:
-            return datetime.fromisoformat(str(value)).timestamp()
-        except ValueError:
-            return 0.0
-
-    def label(d: dict[str, Any]) -> str:
-        return str(d.get("hostname") or d.get("vendor") or d.get("mac"))
-
-    return {
-        "last_poll": data.get("last_poll"),
-        "online_count": len(online),
-        "known_count": len(devices),
-        "reserved_count": sum(1 for d in devices if d.get("reserved_ip")),
-        "new_24h": [
-            {"name": label(d), "mac": d.get("mac"), "ip": d.get("ip")}
-            for d in devices
-            if d.get("first_seen") and ts(d["first_seen"]) >= day_ago
-        ],
-        "online": [
-            {"name": label(d), "ip": d.get("ip"), "mac": d.get("mac")} for d in online
-        ],
-        "online_macs": [d.get("mac") for d in online],
-        "online_names": sorted({label(d) for d in online}, key=str.casefold),
-    }
 
 
 _fireplace_endpoints = _fireplace_http.FireplaceEndpoints(
