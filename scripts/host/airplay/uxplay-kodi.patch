@@ -142,9 +142,7 @@
          LOGE ("stopping");
          exit (1);
      }
-@@ -3271,6 +3321,7 @@
- }
-  
+@@ -3273,4 +3323,5 @@
  static void cleanup() {
 +    kodi_renderer_destroy();
      if (use_audio) {

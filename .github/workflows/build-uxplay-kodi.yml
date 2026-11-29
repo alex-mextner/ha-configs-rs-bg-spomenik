@@ -231,5 +231,7 @@ jobs:
         with:
           name: uxplay-native-reference-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/artifact
+          # The curated whitelist includes source/.github build recipes only.
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
