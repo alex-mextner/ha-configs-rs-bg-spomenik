@@ -1,5 +1,4 @@
 # Copyright (C) 2026 alex-mextner
-# ruff: noqa: INP001 - standalone CI entry, imported explicitly by contract tests.
 """Run real hosted contracts and package their exact source/mode dependency closure."""
 
 from __future__ import annotations
