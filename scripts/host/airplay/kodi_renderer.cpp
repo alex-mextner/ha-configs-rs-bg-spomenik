@@ -19,6 +19,7 @@
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
+#include <gst/base/gstaggregator.h>
 
 namespace {
 const size_t KODI_MAX_INPUT_BYTES = 2 * 1024 * 1024;
@@ -256,7 +257,9 @@ bool create_pipeline(uint64_t timestamp) {
         "appsrc name=video_src format=time is-live=true block=false max-bytes=2097152 "
         "! h264parse name=parser config-interval=-1 "
         "! video/x-h264,stream-format=byte-stream,alignment=au ! mux. ";
-    if (audio_ct) launch +=
+    // Prepare the bounded audio branch only after actual video. A late format
+    // can then use the same video pipeline instead of losing its only IDR.
+    launch +=
         "appsrc name=audio_src format=time is-live=true block=false max-bytes=1048576 "
         "! aacparse ! avdec_aac ! audioconvert ! audioresample "
         "! audio/x-raw,format=F32LE,rate=44100,channels=2,layout=interleaved "
@@ -280,6 +283,9 @@ bool create_pipeline(uint64_t timestamp) {
     media.audio = gst_bin_get_by_name(GST_BIN(pipeline), "audio_src");
     media.sink = gst_bin_get_by_name(GST_BIN(pipeline), "output");
     media.bus = gst_element_get_bus(pipeline);
+    GstElement *mux = gst_bin_get_by_name(GST_BIN(pipeline), "mux");
+    gst_aggregator_set_ignore_inactive_pads(GST_AGGREGATOR(mux), TRUE);
+    gst_object_unref(mux);
     set_caps(media.video, "video/x-h264,stream-format=byte-stream,alignment=au");
     set_audio_caps(true);
     GstElement *parser = gst_bin_get_by_name(GST_BIN(pipeline), "parser");
@@ -387,13 +393,16 @@ int kodi_renderer_init(const char *socket_path) {
 void kodi_renderer_audio_format(unsigned char compression, unsigned short samples) {
     std::lock_guard<std::mutex> guard(state_lock);
     const unsigned char supported = compression == 4 || compression == 8 ? compression : 0;
-    if (supported != audio_ct) stop_media();
+    // Initial audio SETUP may follow video. Only replacing an existing format
+    // needs a new decoder/session; unknown -> supported keeps the video GOP.
+    if (audio_ct && supported != audio_ct) stop_media();
     audio_ct = supported;
     audio_samples = samples ? samples : (audio_ct == 8 ? 480 : 1024);
 }
 
 int kodi_renderer_video_codec(bool h264) {
     std::lock_guard<std::mutex> guard(state_lock);
+    if (h264 && video_allowed) return 0;
     stop_media();
     video_allowed = h264;
     waiting_keyframe = true;
@@ -407,6 +416,9 @@ void kodi_renderer_video(const unsigned char *data, int length, uint64_t timesta
     if (!input_valid(data, length)) return;
     std::lock_guard<std::mutex> guard(state_lock);
     if (!video_allowed || paused) return;
+    // Teardown belongs on the upstream callback thread, never the streaming
+    // bus callback. Retain negotiated parameters and recover at the next IDR.
+    if (media.output && media.output->failed) stop_media();
     const bool idr = inspect_video(data, static_cast<size_t>(length));
     if (sps.empty() || pps.empty() || (waiting_keyframe && !idr)) return;
     if (!timestamp) return;
