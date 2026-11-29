@@ -450,10 +450,6 @@ class OfficialYouTubeAdaptiveContract(unittest.TestCase):
         )
         self.assertFalse(profile.get("_disabled", False))
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def _prepare_vr_only_fixture(self, fallback: str) -> list[tuple[str, str | None]]:
         calls = self._prepare_history_fixture()
         original_request = self.client.request
@@ -538,3 +534,7 @@ if __name__ == "__main__":
         with self.assertRaisesRegex(RuntimeError, "No streams found"):
             self._vr_only_streams()
         self.assertEqual(self.manifest_inputs, [(None, None)])
+
+
+if __name__ == "__main__":
+    unittest.main()
