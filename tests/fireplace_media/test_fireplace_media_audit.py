@@ -80,6 +80,12 @@ class RepeatedMediaControls(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA256"):
                 audit.validate_input_files(files, directory)
 
+    def test_unaligned_source_start_is_not_silently_changed(self) -> None:
+        with self.assertRaisesRegex(ValueError, "prefix"):
+            audit.select_source_range(
+                {"source_range_seconds": [1.5, 20]}, Path("unused.mkv"), Path("unused")
+            )
+
     def test_encoded_short_video_and_audio_cycles(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
@@ -134,6 +140,27 @@ class RepeatedMediaControls(unittest.TestCase):
                 capture_output=True,
                 timeout=30,
             )
+            original_sha = audit.sha256(source)
+            prefix = audit.select_source_range(
+                {"source_range_seconds": [0, 20]}, source, output
+            )
+            self.assertEqual(audit.sha256(source), original_sha)
+            prefix_probe = audit.run(
+                "probe-prefix",
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(prefix),
+                ],
+                output,
+                10,
+            )
+            self.assertAlmostEqual(float(prefix_probe), 20, delta=0.3)
             frames, _ = audit.decode_video(source, work, [0, 0, 1, 1], output)
             video = audit.video_repeats(frames, 4)
             audio = audit.audio_repeats(audit.decode_audio(source, work, output), 1000)
