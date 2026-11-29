@@ -351,9 +351,14 @@ def ffmpeg() -> list[str]:
 
 
 def decode_video(
-    source: Path, destination: Path, roi: list[float], output_dir: Path
+    source: Path,
+    destination: Path,
+    roi: list[float],
+    output_dir: Path,
+    duration_seconds: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Decode the complete timeline into motion and room-review samples."""
+    """Decode the selected timeline directly into motion and room samples."""
+    bounds = ["-t", str(duration_seconds)] if duration_seconds is not None else []
     x, y, w, h = roi
     fire, room = destination / "fire.gray", destination / "room.rgb"
     graph = (
@@ -376,6 +381,7 @@ def decode_video(
             "rawvideo",
             "-pix_fmt",
             "gray",
+            *bounds,
             str(fire),
             "-map",
             "[room]",
@@ -384,6 +390,7 @@ def decode_video(
             "rawvideo",
             "-pix_fmt",
             "rgb24",
+            *bounds,
             str(room),
         ],
         output_dir,
@@ -394,8 +401,14 @@ def decode_video(
     ).reshape(-1, 180, 320, 3)
 
 
-def decode_audio(source: Path, destination: Path, output_dir: Path) -> np.ndarray:
-    """Decode the complete audio track separately from visual analysis."""
+def decode_audio(
+    source: Path,
+    destination: Path,
+    output_dir: Path,
+    duration_seconds: float | None = None,
+) -> np.ndarray:
+    """Decode the selected audio track separately from visual analysis."""
+    bounds = ["-t", str(duration_seconds)] if duration_seconds is not None else []
     target = destination / "audio.f32"
     run(
         "decode-full-audio",
@@ -410,6 +423,7 @@ def decode_audio(source: Path, destination: Path, output_dir: Path) -> np.ndarra
             str(RATE),
             "-f",
             "f32le",
+            *bounds,
             str(target),
         ],
         output_dir,
@@ -531,7 +545,7 @@ def validate_input_files(items: list[dict[str, Any]], directory: Path) -> list[P
 
 
 def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -> Path:
-    """Select a precise prefix with lossless analysis codecs; preserve the source."""
+    """Record a precise analysis prefix while keeping the source bytes unchanged."""
     span = candidate.get("source_range_seconds")
     if span is None:
         return source
@@ -542,41 +556,27 @@ def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -
     ):
         message = "Only an explicit positive prefix from time zero is supported"
         raise ValueError(message)
-    selected = source.with_name("selected-prefix.mkv")
-    run(
-        "render-lossless-declared-prefix",
-        [
-            *ffmpeg(),
-            "-i",
-            str(source),
-            "-t",
-            str(span[1]),
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "0",
-            "-c:a",
-            "flac",
-            str(selected),
-        ],
-        output,
-        600,
-    )
-    report(
-        {
-            "source_range_seconds": span,
-            "parent_source_sha256": sha256(source),
-            "selected_sha256": sha256(selected),
-            "lossless_analysis_reencode": True,
-        }
-    )
-    return selected
+    record = {
+        "source_range_seconds": span,
+        "parent_source_sha256": sha256(source),
+        "source_reencoded": False,
+        "selection_method": "Exact output time bounds on each decoded analysis stream",
+    }
+    save(output / (candidate.get("id", "selected-source") + "-range.json"), record)
+    report(record)
+    return source
+
+
+def selected_duration(candidate: dict[str, Any], container_duration: float) -> float:
+    """Bound analysis to the declared prefix, never to a rounded mux duration."""
+    span = candidate.get("source_range_seconds")
+    if span is None:
+        return container_duration
+    duration = float(span[1])
+    if duration > container_duration:
+        message = "Selected prefix exceeds the complete source duration"
+        raise ValueError(message)
+    return duration
 
 
 def private_source(
@@ -703,12 +703,15 @@ def analyze(candidate: dict[str, Any], output: Path) -> dict[str, Any]:
                 30,
             )
         )
-        duration = float(probe["format"]["duration"])
+        container_duration = float(probe["format"]["duration"])
+        duration = selected_duration(candidate, container_duration)
         validate_duration(duration, float(candidate["duration_seconds"]))
         result["source"] = {
             "sha256": sha256(source),
             "bytes": source.stat().st_size,
             "duration_seconds": duration,
+            "container_duration_seconds": container_duration,
+            "source_range_seconds": candidate.get("source_range_seconds"),
             "formats": metadata.get("format_id"),
             "title": metadata.get("title"),
             "uploader": metadata.get("uploader"),
@@ -716,13 +719,15 @@ def analyze(candidate: dict[str, Any], output: Path) -> dict[str, Any]:
             "upload_date": metadata.get("upload_date"),
             "streams": probe["streams"],
         }
-        frames, room = decode_video(source, work, candidate["fire_roi"], output)
+        frames, room = decode_video(
+            source, work, candidate["fire_roi"], output, duration_seconds=duration
+        )
         result["video_analysis"] = video_repeats(frames, FPS)
         result["room_review"] = review_room(
             room, candidate["fire_roi"], output / "review", ident
         )
         del frames, room
-        sound = decode_audio(source, work, output)
+        sound = decode_audio(source, work, output, duration_seconds=duration)
         result["audio_analysis"] = audio_repeats(sound, RATE)
         del sound
         video = result["video_analysis"]

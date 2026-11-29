@@ -145,22 +145,14 @@ class RepeatedMediaControls(unittest.TestCase):
                 {"source_range_seconds": [0, 20]}, source, output
             )
             self.assertEqual(audit.sha256(source), original_sha)
-            prefix_probe = audit.run(
-                "probe-prefix",
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    str(prefix),
-                ],
-                output,
-                10,
+            self.assertEqual(prefix, source)
+            prefix_frames, _ = audit.decode_video(
+                source, work, [0, 0, 1, 1], output, duration_seconds=20
             )
-            self.assertAlmostEqual(float(prefix_probe), 20, delta=0.3)
+            prefix_audio = audit.decode_audio(source, work, output, duration_seconds=20)
+            self.assertEqual(len(prefix_frames), 80)
+            self.assertEqual(len(prefix_audio), 20000)
+            self.assertEqual(audit.sha256(source), original_sha)
             frames, _ = audit.decode_video(source, work, [0, 0, 1, 1], output)
             video = audit.video_repeats(frames, 4)
             audio = audit.audio_repeats(audit.decode_audio(source, work, output), 1000)
