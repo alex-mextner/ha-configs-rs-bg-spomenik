@@ -31,7 +31,7 @@ live dnsmasq overlay. The regression file
 configuration files and mocked process boundaries; it never calls Docker or a
 router.
 
-The full entry point requires `ha_host_audit.py`, `ha_host_media.py`,
+The standalone fireplace entry point requires `ha_host_audit.py`, `ha_host_media.py`,
 `ha_host_dnsmasq.py`, and `ha_host_fireplace.py` beside it. The fireplace helper in turn requires its owner,
 rotation, policy, resolver, catalog, and manifest dependencies. Deploy the reviewed
 closure together and preserve owner-managed configuration and tokens. The observed
@@ -52,3 +52,16 @@ network change and its own acceptance evidence.
 The preservation regression now mocks `DnsmasqReservations.validate` on the
 actual backend instance. A process guard rejects any unmocked `subprocess.Popen`,
 so a dead alias cannot silently execute Docker while checking rollback.
+
+## Phone-enabled host dependency closure
+
+The standalone fireplace file list above is not the installation list for the
+phone-enabled host entry. That entry eagerly loads its verified bundle even
+when phone discovery is disabled. Use the exact artifact's scoped runtime plan
+and the canonical HOST_MODULES in scripts/ci/phone_runtime_artifact.py,
+including ha_host_bundle.py, ha_host_http.py, the phone/AirPlay coordinator
+and backend modules, ha_kodi_fireplace_events.py, and the adjacent pinned
+websocket wheel. Preserve every separately reviewed core/catalog destination
+with its declared preimage; never install just the old standalone list beside
+the phone-enabled entry. The packaged isolated entry checks validate this
+complete closure before the artifact is published.

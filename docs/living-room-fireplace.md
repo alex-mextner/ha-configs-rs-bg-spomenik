@@ -69,14 +69,14 @@ A correlated native `started` event is retained before its first ownership read,
 | Kodi | Debian `2:21.2+dfsg-4`, ARM64 | Native player | GPL-2.0-or-later |
 | InputStream Adaptive | `21.5.25-Omega`, `ddc857b58094ea8542416b792a9abe6176320065` | DASH video and audio | GPL-2.0-or-later |
 | Kodi addon SDK | `21.2-Omega`, `d1a1d48c3cb3722d39264ffdd8132f755ffecd27` | Native package ABI | GPL-2.0-or-later |
-| SendToKodi | `0.10.3` | Managed extractors and pure DASH builder | MIT, copyright Tristan Teufel |
+| SendToKodi | `0.10.3` | Pinned legacy builder/selector compatibility fixture in CI | MIT, copyright Tristan Teufel |
 | yt-dlp | managed `2026.10.26` at initial deployment | Public YouTube extraction | Unlicense; bundled components retain their licenses |
 | Deno | managed `v2.9.8` at initial deployment | YouTube JavaScript support | MIT |
-| SmartTube for Kodi | `0.5.3`, `97520cdb1c37ad78a3c3346b867bfed68c12de2a` | Native public search, HD opening, and fireplace preparation | GPL-2.0-only |
+| SmartTube for Kodi | `0.5.3`, `97520cdb1c37ad78a3c3346b867bfed68c12de2a` | Unchanged, checksum-pinned private provider/DASH modules for fireplace preparation | GPL-2.0-only |
 
 Upstream: [Kodi](https://github.com/xbmc/xbmc), [InputStream Adaptive](https://github.com/xbmc/inputstream.adaptive), [SendToKodi](https://github.com/firsttris/plugin.video.sendtokodi), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Deno](https://github.com/denoland/deno), [SmartTube](https://github.com/primez-x/plugin.video.smarttube).
 
-Open SmartTube in Kodi's video addons to search YouTube without a new API key. Its routes are `plugin://plugin.video.smarttube/search/?q=<query>` and `plugin://plugin.video.smarttube/play/?video_id=<id>`. Its maintained adaptive service handles selection. Native browsing is independent of the fireplace's curated source pool.
+The user-facing video catalog is the official `plugin.video.youtube`. The [phone pairing favourite](kodi-phone-casting.md#одна-команда-подключения-в-избранном) opens the internal helper as a Programs action. After the reviewed installation, disable the SmartTube and SendToKodi addon entries through Kodi APIs while retaining their source and userdata for rollback. Fireplace preparation imports the pinned SmartTube provider files directly; it does not require the SmartTube video catalog. The 2026-11-29 read-only installed-manifest audit found no reverse addon dependency on SendToKodi and no reference from the live hayoutube/host code or candidate runtime. Its retained CI fixture checks legacy builder compatibility.
 
 ## Prepared playback and cancellation
 
@@ -106,7 +106,7 @@ The downloaded bytes are preserved without further editing or transcoding. The e
 
 `.github/workflows/kodi-inputstream-portable.yml` builds the pinned upstream native addon on GitHub's ARM64 runner, runs upstream tests, and verifies every packaged ELF against the observed Odroid runtime and Kodi API ranges. Artifacts include the ZIP, relative checksum, licenses, provenance, target baseline, ELF verification, and automatic private logs. Install only a successful matching artifact; system package/loader overrides are unnecessary.
 
-`.github/workflows/kodi-fireplace.yml` runs the host regression suite and executes the actual fireplace YAML through Home Assistant 2026.9.3. Its contract fixture downloads immutable, checksum-verified SmartTube 0.5.3 modules and exercises the real provider parser and DASH builder through the resolver, authenticated reader, and Kodi adapter. A separate contract retains coverage of the installed SendToKodi 0.10.3 builder and selector. `.github/workflows/ha-regressions.yml` runs the unchanged `make test-regressions` gate; the local shipping command verifies successful native receipts for the maintained, fireplace and Ruff workflows and every required job, rejecting a dirty worktree/index or a changed commit. All three workflows run on pushed branches and applicable pull requests; only exact-commit push receipts satisfy the shipping helper. Unit/HA tests and builds run only in genuine CI or managed Runpod. Local PCs and household devices are used for editing, read-only diagnostics, deployment, and bounded live playback checks.
+`.github/workflows/kodi-fireplace.yml` runs the host regression suite and executes the actual fireplace YAML through Home Assistant 2026.9.3. Its contract fixture downloads immutable, checksum-verified SmartTube 0.5.3 modules and exercises the real provider parser and DASH builder through the resolver, authenticated reader, and Kodi adapter. A separate compatibility contract retains coverage of the pinned SendToKodi 0.10.3 builder and selector without requiring an enabled production addon. `.github/workflows/ha-regressions.yml` runs the unchanged `make test-regressions` gate; the local shipping command verifies successful native receipts for the maintained, fireplace and Ruff workflows and every required job, rejecting a dirty worktree/index or a changed commit. All three workflows run on pushed branches and applicable pull requests; only exact-commit push receipts satisfy the shipping helper. Unit/HA tests and builds run only in genuine CI or managed Runpod. Local PCs and household devices are used for editing, read-only diagnostics, deployment, and bounded live playback checks.
 
 Production has unrelated local commits and active HA changes. Deploy only these fireplace files, addon files, and new media assets after backing up their exact prior contents. Install the fully tracked and reviewed entry point together with its complete sibling closure. The candidate preserves the audited live DNS overlay; deployment-time surgery of an unreviewed entry point is not part of this procedure. The integrated bridge imports `scripts/host/ha_host_fireplace.py`; any deployment of that bridge must install this sibling module in the same directory before restarting it. The module keeps the fireplace endpoints and bounded shutdown logic together while the bridge retains its outer authentication and audit boundary. A catalog or Evening-only deployment does not replace the running bridge or imply that this module has been installed. Reload the changed HA rest command, REST sensor, and script through supported services. Read projector/Kodi state before live checks; preserve human playback and restore only devices/volume changed by the check.
 
@@ -221,3 +221,16 @@ command's acknowledgement retries the complete read-only player/item/properties
 snapshot in the remaining native budget. It does not repeat `Player.Open` or
 `Player.SetRepeat`. Foreign playback, native stop, cancellation and definite
 malformed state retain their existing terminal guards.
+
+## Phone-enabled host dependency closure
+
+The standalone fireplace file list above is not the installation list for the
+phone-enabled host entry. That entry eagerly loads its verified bundle even
+when phone discovery is disabled. Use the exact artifact's scoped runtime plan
+and the canonical HOST_MODULES in scripts/ci/phone_runtime_artifact.py,
+including ha_host_bundle.py, ha_host_http.py, the phone/AirPlay coordinator
+and backend modules, ha_kodi_fireplace_events.py, and the adjacent pinned
+websocket wheel. Preserve every separately reviewed core/catalog destination
+with its declared preimage; never install just the old standalone list beside
+the phone-enabled entry. The packaged isolated entry checks validate this
+complete closure before the artifact is published.
