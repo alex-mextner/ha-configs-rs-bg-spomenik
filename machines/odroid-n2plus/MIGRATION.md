@@ -14,8 +14,9 @@ Roles: **owner** = Alex at the board (eMMC swap, power); **operator** = whoever 
 with `ssh root@odroidn2` on Armbian and `ssh ultra@192.168.0.39` on NixOS). Commands run on the board unless they
 say "on the PC".
 
-Downtime: about 1.5-2 hours for Home Assistant, the LAN's DNS relay (only the `living` devices use it; all other
-clients get the ISP's DNS servers from DHCP), Kodi, mextner.com, and Anton's SFTP.
+Downtime: about 1.5-2 hours for Home Assistant, the LAN's DNS relay (only the `living` devices use it), Kodi, mextner.com,
+and Anton's SFTP. DHCP is not part of it: from step 1 on the Kea nodes serve it and bananapi-m4 keeps serving while this
+board is away (`../home-lan/README.md`); all other clients get the ISP's DNS servers from DHCP.
 
 ## 0. Gate: before the day
 
@@ -34,6 +35,27 @@ All of these must hold; otherwise do not start.
 - The NixOS eMMC module is flashed with the image of `README.md` ("Build the SD/eMMC image").
 - On the PC: the admin age key in `~/.config/sops/age/keys.txt`, `gh` logged in (runner token, step 8).
 - The restic password of `homelab-backup-odroidn2` is in the password manager (step 1 and 11).
+- **DHCP and DNS do not depend on this board.** The home LAN's DHCP/DNS service is two or more nodes
+  ([`../home-lan/README.md`](../home-lan/README.md)): this board (`services.homeLan.dhcp = "kea"`, the default of
+  `modules/home-lan.nix`) and bananapi-m4, one of them elected to answer, leases replicated between them. Before the day:
+  - bananapi-m4 has the node installed and DHCP off: `sudo ./install.sh check` there exits 0, `ssh ultra@bananapi-m4
+    'sudo home-lan status'` says `static=yes` (its 192.168.0.42 is a fixed address, not a lease: the README's netplan
+    snippet) and `role=backup`; `dig @192.168.0.42 ya.ru +short` answers.
+  - The control agents' shared secret exists on the banana and the odroid will get it at step 9: `./home-lan-cutover sync`
+    (step 1b) generates it once on the banana (`[kea] secret_node`) and never prints it; the odroid's Kea units wait for
+    `/etc/home-lan/agent.secret`, which only `home-lan-cutover sync` (step 9) copies there. It is not in sops: the banana
+    has no sops and the value must be the same on every node.
+  - Owner decisions, boring defaults, nothing to do unless the owner says otherwise (`../home-lan/README.md`): (a) the
+    banana's static address: the module writes `/etc/netplan/20-home-lan-static.yaml` (`static_ip = true`) but never
+    applies it; the owner or operator applies it by hand: `sudo netplan generate`, then `sudo netplan try` with the
+    second ssh session open (see "Install" there for the Armbian `10-dhcp-all-interfaces.yaml` that must skip `eth0`); the
+    cutover refuses while the address is a lease. (b) DHCP option 6 stays what the live config hands out today
+    (`[dns] advertise_nodes = false`); the owner may later flip it to `"auto"`: the nodes' resolvers that answered at the
+    last `home-lan-cutover sync` (`healthy-resolvers.json`) are handed out in front of the ISP's. (c) The living-room
+    speaker keeps the odroid's relay (`192.168.0.39`) first, whatever (b) says.
+  - The failure tests passed on the Kea build the image carries (`../home-lan/lab/run-lab.sh`: stop the active node,
+    load it, bring it back, add a third node, split the VRRP link).
+  - The owner said go for the hand-over of step 1 (it is the one step that switches the LAN's DHCP server).
 - **Hard rule: the window does not overlap Anton's backup windows.** His Nextcloud backs up to this SFTP
   (127.0.0.1:2224 behind his tailnet), and the service must be up while it runs. The windows are not observable
   from ultra's side: rclone logs only NOTICE to his 0750 home, his tailscaled runs in userspace (no sshd or
@@ -52,14 +74,24 @@ All of these must hold; otherwise do not start.
     step 4 pre-flight shows any open SFTP session, so wait until it prints nothing before stopping.
   Then tell him the date and that his SFTP is down for ~2 hours in the window.
 
+- **Open DHCP/DNS-pair items are decided with the owner** (found by the reviews of the pair, [#151](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/151); the merged code switches nothing on, so none of them blocked the merge, each blocks step 1b):
+  - [#216](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/216) the control agents and the HA peers talk plain HTTP with one shared password (TLS or an accepted risk);
+  - [#217](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/217) the rollback exports leases while the old active node still serves, and the cutover accepts the new server on the old server's address;
+  - [#219](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/219) a restarted active node reopens its DHCP socket without a re-probe during a network split;
+  - [#220](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/220) Home Assistant reservation writes stop working once the dnsmasq container is gone;
+  - [#208](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/208) no tested rollback to dnsmasq after the Odroid runs NixOS Kea (and two servers possible with the option-level rollback);
+  - already fixed in the code: a peer answering HTTP 401/403 fails `join` (no `synced` flag), a failed `disable` during a rollback stops it before dnsmasq starts, `sync` tests new pins with `kea-dhcp4 -t` first, a single-node cutover checks `sudo -n` up front;
+  - lower-severity items: [#209](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/209), [#218](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/218).
+
 Timing: a 2-3 hour daytime window when nobody needs the projector, the owner at the board for steps 2 (optional), 5
 and a possible rollback.
 
-## 1. The day before: longer DHCP leases
+## 1. The day before: longer DHCP leases, then Kea takes over DHCP
 
-dnsmasq hands out 1-hour leases (`dhcp-range=...,3600s`): clients renew every 30 minutes, so a DHCP outage longer
-than ~30 minutes starts dropping addresses. Raise it to 12 hours at least an hour before the window, so every client
-has renewed with the long lease:
+**1a. Longer leases.** dnsmasq hands out 1-hour leases (`dhcp-range=...,3600s`): clients renew every 30 minutes, so a
+DHCP outage longer than ~30 minutes starts dropping addresses. The Kea nodes take the lease time from this same file
+(`home-lan import-dnsmasq`), so a 12 hour lease also is the margin if anything goes wrong on the day. Raise it at
+least an hour before the hand-over, so every client has renewed with the long lease:
 
 ```sh
 # Armbian, as ultra
@@ -71,7 +103,33 @@ grep -q '^dhcp-range=.*,12h$' dhcp/dnsmasq-dhcp.conf \
   && docker exec home-lan-dhcp dnsmasq --test --conf-file=/etc/dnsmasq-dhcp.conf && ./dc restart dhcp
 ```
 
-Rollback: restore the `.bak-nixos-move` file and `./dc restart dhcp`. Step 12 sets 3600s again on NixOS.
+Rollback: restore the `.bak-nixos-move` file and `./dc restart dhcp`: **only while the old dnsmasq is the DHCP server**
+(before 1b, or after `home-lan-cutover to-dnsmasq` has put it back). Once step 1b ran, a Kea node serves, and `./dc restart
+dhcp` (or `docker compose restart`/`docker start home-lan-dhcp`) would start the old dnsmasq next to Kea: two DHCP servers.
+Then run `home-lan-cutover to-dnsmasq` first (it refuses while a node still answers and starts the old container itself),
+restore the file and only then `./dc restart dhcp`. Step 12 sets 3600s again.
+
+**1b. Hand DHCP to the Kea service** (on the PC, with ssh access to the odroid and bananapi-m4; read the whole
+procedure in [`../home-lan/README.md`](../home-lan/README.md), "Cutover"). Not before the leases of 1a are a few hours
+old and not while the owner is in the middle of something that needs the network:
+
+```sh
+cd machines/home-lan/bin
+export NODES=banana                         # until step 9 bananapi-m4 is the only node with the tool (Armbian has none)
+./home-lan-cutover status                    # the old server answers, the node is staged (role=backup)
+./home-lan-cutover sync                      # live pins/options -> the node (Kea restarts, still silent)
+./home-lan-cutover to-kea --dry-run          # prints every step, changes nothing
+./home-lan-cutover to-kea                    # the odroid joins in step 9, declaratively
+```
+
+It copies the pins, range and options of the live `dnsmasq-dhcp.conf` to the node, stops `home-lan-dhcp` (the undo is
+registered first), refuses to go on while any DHCP server still answers a probe, moves the leases into Kea, enables
+the node and checks that exactly one new server answers. If any check fails it starts the old dnsmasq again by itself.
+Then watch for an hour: `./home-lan-cutover status`; a client that rejoins Wi-Fi gets its pinned address; the
+leases file of the node grows (`ssh ultra@bananapi-m4 'sudo home-lan status'`).
+
+Rollback: `NODES=banana ./home-lan-cutover to-dnsmasq` (stops the election, moves the Kea leases back into dnsmasq's file, starts
+`home-lan-dhcp`, verifies that only the odroid answers).
 
 ## 2. Optional dry run: does the NixOS module boot?
 
@@ -120,8 +178,9 @@ install -d -m 700 /mnt/wd500/nixos-migration
 docker ps -a --format '{{.Image}}' | sort -u | grep -v -e autoheal -e '^[0-9a-f]\{12\}$' \
   | xargs docker save -o /mnt/wd500/nixos-migration/images.tar
 
-# last: DHCP, DNS relay, TLS front (from here the LAN has no DHCP server; leases are 12 h, step 1)
-docker stop home-lan-dhcp home-lan-dns-relay home-lan-tls-voice
+# last: DNS relay and TLS front. DHCP is not stopped here: since step 1b it is bananapi-m4's Kea (the old
+# home-lan-dhcp container stays stopped; an explicit `docker stop` keeps it stopped across a reboot)
+docker stop home-lan-dns-relay home-lan-tls-voice
 
 # what lives on Armbian's eMMC and must move (secrets included: the staging dir is root-only)
 S=/mnt/wd500/nixos-migration/armbian
@@ -160,7 +219,8 @@ Rollback: power off, swap back, power on.
 
 ## 6. First boot: host identity and state into place
 
-The fresh image answers on 192.168.0.39 with its own host key, and the LAN has no DHCP server yet. From the PC:
+The fresh image answers on 192.168.0.39 with its own host key. DHCP is served by bananapi-m4 (step 1b); the image's Kea
+node stays silent until the data of this board is restored and it has pulled the leases (`cutover-gate`). From the PC:
 
 ```sh
 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_ed25519_home ultra@192.168.0.39
@@ -260,6 +320,11 @@ sudo reboot                                  # proves that everything comes up f
 
 From now on the board has its Armbian host key again: plain `ssh ultra@odroidn2` works with the old known_hosts.
 
+The odroid's Kea units wait for the control agents' shared secret (`/etc/home-lan/agent.secret`): on the PC
+`NODES='odroid banana' machines/home-lan/bin/home-lan-cutover sync` copies it from the banana over ssh (never printed;
+two different secrets stop it) and restarts the Kea units; the node then pulls the leases (`home-lan-join`) and joins
+the election as a peer.
+
 ## 10. Verify
 
 ```sh
@@ -275,8 +340,8 @@ git -C ~/homeassistant log -1 --oneline; git -C ~/homeassistant status --short |
 |---|---|---|
 | Home Assistant | http://192.168.0.39:8123 and the app; Settings → System → Repairs; Logbook | loads, history continues from before the stop, no new repairs |
 | HA update notice | Settings → System → Updates; `systemctl status ha-core-update-notice ha-core-update-notice.timer`; `python3 ~/homeassistant/scripts/provision_ha_core_update.py --check` after the checkout contains this script | one available Home Assistant Core notice, current running/latest versions and release link, all four reminder steps; restored entries reused, no install action |
-| DHCP | on a test client: forget and rejoin Wi-Fi (or `sudo dhclient -r && sudo dhclient`); `docker logs --since 10m home-lan-dhcp` | DHCPACK from 192.168.0.39, the client's pinned address |
-| DNS | `dig @192.168.0.39 ya.ru +short`; a `living` device (Yandex speaker) answers a voice request | answers |
+| DHCP | `ssh ultra@192.168.0.39 'sudo home-lan status'` and the same on bananapi-m4; on a test client forget and rejoin Wi-Fi; `home-lan-cutover status` | this board `synced=yes`, exactly one node `role=master`, one DHCP server heard, the client got its pinned address |
+| DNS | `dig @192.168.0.39 ya.ru +short` (the relay) and `dig @192.168.0.42 ya.ru +short` (bananapi-m4); a `living` device (Yandex speaker) answers a voice request | both answer; the speaker answers |
 | IR | `ls -l /dev/lirc0`; press a remote button, HA Developer tools → Events of `ekf_appliances` | `crw-rw---- root video`, the event arrives |
 | Soil ADC | `curl -s http://127.0.0.1:8768/reading/fresh`; HA `sensor.strelitzia_soil_adc` | a reading; the sensor updates |
 | Kodi on HDMI | switch the projector on from HA; `systemctl status kodi`; `curl -s -u kodi:<password> http://127.0.0.1:8080/jsonrpc -d '{"jsonrpc":"2.0","id":1,"method":"JSONRPC.Ping"}' -H 'content-type: application/json'` | picture and sound on the projector, `pong` |
@@ -303,9 +368,11 @@ sudo systemctl start homelab-backup && sudo homelab-backup status
 
 ## 12. Afterwards
 
-- Same day, when all checks pass: 1-hour leases again, on NixOS: in `~/.local/share/home-lan/dhcp/dnsmasq-dhcp.conf`
-  replace `,12h` by `,3600s` in `dhcp-range`, `docker exec home-lan-dhcp dnsmasq --test --conf-file=/etc/dnsmasq-dhcp.conf`,
-  `~/.local/share/home-lan/dc restart dhcp`.
+- Same day, when all checks pass: 1-hour leases again. The Kea nodes take the lease time from the live
+  `~/.local/share/home-lan/dhcp/dnsmasq-dhcp.conf` (HA still pins devices there): replace `,12h` by `,3600s` in its
+  `dhcp-range`, then on the PC (all nodes, the odroid included) `machines/home-lan/bin/home-lan-cutover sync` (every node re-renders; the elected node
+  keeps answering: its score loop re-applies the active configuration within a few seconds of Kea's restart). Pins HA adds after a hand-over reach the nodes only with that `sync` (follow-up ticket: call it
+  from the HA bridge).
 - Same day: the plant sensor recovery (`scripts/host/ha_plant_sensor_recovery.py` on the controller) restarts the
   soil bridge with `ssh root@odroidn2`, which NixOS refuses (`PermitRootLogin = "no"`). Switch it to
   `sudo -n systemctl` as the login user (ultra is passwordless wheel here) and redeploy it on the controller.
@@ -315,9 +382,11 @@ sudo systemctl start homelab-backup && sudo homelab-backup status
 
 ## Rollback (any step from 5 on)
 
-1. Optional, to keep the DHCP leases NixOS gave out (otherwise Armbian's dnsmasq may offer an address that a
-   client got from NixOS; dnsmasq pings before offering, so a clash is unlikely and lasts one lease):
-   `sudo cp /home/ultra/.local/state/home-lan/dhcp/dnsmasq.leases /mnt/wd500/odroid-rt/ultra/.local/state/home-lan/dhcp/dnsmasq.leases`
+1. DHCP needs no rollback of its own: the Kea nodes hold the leases and bananapi-m4 serves while this board is off (if the
+   NixOS board was the elected node, bananapi-m4 takes over about 10 s after it powers off). Armbian's `home-lan-dhcp` was
+   stopped explicitly in step 1b, so it stays stopped when Armbian boots. Only if the owner wants the old dnsmasq back, do
+   it after Armbian is up: on the PC `NODES=banana home-lan-cutover to-dnsmasq` (it refuses while any node still answers, and puts the
+   Kea node back if the old server does not start).
 2. `sudo poweroff` on NixOS; owner swaps the Armbian module back in; power on. Armbian starts every service at boot
    from `odroid-rt/` as it was at step 4.
 3. What is lost: Home Assistant history and anything changed in the apps between step 4 and the rollback. To keep
@@ -327,4 +396,7 @@ sudo systemctl start homelab-backup && sudo homelab-backup status
    Armbian (`/var/www/actions-runner-mextner`: `./config.sh remove`, then `./config.sh --url
    https://github.com/alex-mextner/mextner.com --token <new token> --name odroid-mextner --labels odroid --replace`
    as www-data) or leave deploys waiting until the next attempt.
-5. If step 1 ran: put the 3600s leases back on Armbian (step 1, Rollback).
+5. If step 1 ran: put the 3600s leases back on Armbian (step 1a, Rollback) **only after `home-lan-cutover to-dnsmasq`** has
+   handed DHCP back to the old dnsmasq (the Kea nodes no longer answer); `./dc restart dhcp`, `docker compose restart` or
+   `docker start home-lan-dhcp` while a Kea node serves would start the old dnsmasq next to Kea. If step 1b ran and
+   `to-dnsmasq` was not, leave the 12 h leases alone: they only lengthen the margin.

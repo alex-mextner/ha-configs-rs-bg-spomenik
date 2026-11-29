@@ -51,6 +51,10 @@ ignore = [
 # checker's tests are a standalone unittest suite like the maintained ones above.
 "machines/rpi4/**/*.py" = ["INP001", "N999"]
 "machines/rpi4/scripts/test-check-secrets-encrypted.py" = ["PT009"]
+# machines/home-lan: lab and test stand-ins run by path inside containers or test shells (not packages), print their
+# log lines on purpose, and speak wire formats with fixed numbers (DHCP option codes, magic cookie).
+"machines/home-lan/lab/*.py" = ["INP001", "EXE001", "T201", "PLR2004", "E501", "D205", "S108", "S311"]
+"machines/tests/fake_*.py" = ["INP001", "T201", "PLR2004", "E501", "D101", "D102", "D103", "D213", "D401", "ANN002", "ANN201"]
 
 [lint.isort]
 # The HACS-managed namespace may be absent in a source-only checkout.

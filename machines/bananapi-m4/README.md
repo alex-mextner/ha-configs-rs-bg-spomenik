@@ -48,6 +48,7 @@ independent modules still converge. Everything except `list` needs root (`sudo`)
 | 50 | `zram` | zram swap: Armbian's `/etc/default/armbian-zram-config` (applied at next boot), else zram-tools |
 | 55 | `sysctl` | `/etc/sysctl.d/90-debian-tweaks.conf`; live values are checked and set too |
 | 60 | `docker` | the whole `/etc/docker/daemon.json` (validated by `dockerd --validate`), docker + containerd enabled and running |
+| 66 | `home-lan` | this board as one node of the home LAN's DHCP/DNS service ([`../home-lan`](../home-lan/README.md), linked as `home-lan/`): the `home-lan` tool, `lan.toml`, Kea + keepalived + dnsmasq (DNS only) and their units. Installs with the packages' own units masked (a sample Kea would answer DHCP on the LAN). Always running: the DNS forwarder, the firewall table, Kea with its passive configuration; the election, and so DHCP, only after `home-lan enable` (the cutover). The Kea units also wait for `/etc/home-lan/agent.secret` (copied by `home-lan-cutover sync`). `static_ip = true` writes `/etc/netplan/20-home-lan-static.yaml` and never applies it (`netplan try` by hand: [`home-lan/README.md`](../home-lan/README.md), Install) |
 | 68 | `bots` | pinned Bun runtimes (zip checked against its sha256) and global packages (pm2), directories, symlinks, one-rule sudoers files, Compose stack files |
 | 70 | `systemd-units` | system units from `units/system`, user units from `units/user` (per user), enabled and started |
 | 72 | `actions-runners` | the pinned runner release unpacked for each declared runner; once registered, its service enabled and running |
@@ -88,7 +89,7 @@ and an executable `run` that sources `lib/common.sh`; its options arrive as JSON
 
    ```sh
    ssh ultra@<ip> hostname   # Armbian's name for a fresh board; a known host's name (odroidn2, ...) is the wrong box
-   # -L: modules/dotfiles is a symlink; modules/backup stays a link (its run finds hosts/ through it), copied apart
+   # -L: modules/dotfiles and home-lan are symlinks; modules/backup stays a link (its run finds hosts/ through it), copied apart
    rsync -aL --delete --exclude /modules/backup machines/bananapi-m4/ ultra@<ip>:debian-tweaks/
    rsync -a machines/bananapi-m4/modules/backup ultra@<ip>:debian-tweaks/modules/
    rsync -a --delete machines/backup/ ultra@<ip>:backup/
