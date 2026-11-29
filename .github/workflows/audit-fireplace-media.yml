@@ -6,12 +6,14 @@ on:
     paths:
       - .github/workflows/audit-fireplace-media.yml
       - scripts/ci/audit_fireplace_media.py
+      - scripts/ci/discover_fireplace_media.py
       - scripts/ci/fireplace-media-candidates.json
       - tests/fireplace_media/**
   pull_request:
     paths:
       - .github/workflows/audit-fireplace-media.yml
       - scripts/ci/audit_fireplace_media.py
+      - scripts/ci/discover_fireplace_media.py
       - tests/fireplace_media/**
   workflow_dispatch:
 
@@ -43,7 +45,7 @@ jobs:
           ffmpeg -version
       - name: Check controls before analyzing any recording
         run: |
-          "$RUNNER_TEMP/fireplace-audit-venv/bin/python" -m unittest discover -s tests/fireplace_media -p test_fireplace_media_audit.py -v
+          "$RUNNER_TEMP/fireplace-audit-venv/bin/python" -m unittest discover -s tests/fireplace_media -p 'test_*.py' -v
       - name: Analyze complete recordings
         if: github.event_name == 'workflow_dispatch'
         run: |
