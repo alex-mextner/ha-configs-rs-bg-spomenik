@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
-from aiohttp import ClientError, WSMsgType, web
+from aiohttp import ClientError, ClientTimeout, WSMsgType, web
 from homeassistant.auth.models import User
 from homeassistant.components import panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
@@ -42,6 +42,8 @@ LOCAL_SCHEMA = vol.Schema(
     }
 )
 COOKIE = "ha_ingress_session"
+MAX_BODY_BYTES = 400000
+MAX_TEXT_BYTES = 65536
 
 
 def load_local_override(path: Path) -> dict[str, str]:
@@ -96,6 +98,94 @@ class SessionView(HomeAssistantView):
             max_age=300,
         )
         return response
+
+
+class ClipboardView(HomeAssistantView):
+    """Text clipboard commands require a currently active HA administrator."""
+
+    url = BASE + "/clipboard"
+    name = "api:chatgpt_native:clipboard"
+    requires_auth = True
+
+    def __init__(
+        self, hass: HomeAssistant, backend: str, token: str | None = None
+    ) -> None:
+        """Store the HTTP client, backend URL and optional backend token."""
+        self.client = async_get_clientsession(hass)
+        self.backend = backend.rstrip("/")
+        self.headers = {TOKEN_HEADER: token} if token else {}
+
+    @staticmethod
+    def authorize(request: web.Request) -> None:
+        """Require a currently active administrator."""
+        user = request.get("hass_user")
+        if user is None:
+            raise web.HTTPUnauthorized
+        if not user.is_active or not user.is_admin:
+            raise web.HTTPForbidden
+
+    async def _proxy(self, method: str, data: Any = None) -> web.Response:
+        try:
+            async with self.client.request(
+                method,
+                self.backend + "/clipboard",
+                json=data,
+                headers=self.headers,
+                timeout=ClientTimeout(total=12),
+                allow_redirects=False,
+            ) as response:
+                if response.status in {401, 403}:
+                    # The bridge refused our token: a configuration error, not content.
+                    _LOGGER.warning(
+                        "ChatGPT Native clipboard bridge refused the request (HTTP %s)",
+                        response.status,
+                    )
+                    raise web.HTTPServiceUnavailable
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(8192):
+                    body.extend(chunk)
+                    if len(body) > MAX_BODY_BYTES:
+                        raise web.HTTPBadGateway
+                return web.Response(
+                    body=body,
+                    status=response.status,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Cache-Control": "no-store",
+                    },
+                )
+        except (ClientError, TimeoutError):
+            raise web.HTTPServiceUnavailable from None
+
+    async def get(self, request: web.Request) -> web.Response:
+        """Return the desktop clipboard text."""
+        self.authorize(request)
+        return await self._proxy("GET")
+
+    async def post(self, request: web.Request) -> web.Response:
+        """Set the desktop clipboard text."""
+        self.authorize(request)
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType
+        body = bytearray()
+        async for chunk in request.content.iter_chunked(8192):
+            body.extend(chunk)
+            if len(body) > MAX_BODY_BYTES:
+                raise web.HTTPRequestEntityTooLarge(
+                    max_size=MAX_BODY_BYTES, actual_size=len(body)
+                )
+        try:
+            payload = json.loads(body)
+            text = payload.get("text") if isinstance(payload, dict) else None
+            if (
+                not isinstance(text, str)
+                or "\0" in text
+                or len(text.encode("utf-8")) > MAX_TEXT_BYTES
+            ):
+                raise ValueError  # noqa: TRY301 - handled by the except below
+        except (ValueError, UnicodeError, RecursionError):
+            raise web.HTTPBadRequest from None
+        return await self._proxy("POST", {"text": text})
 
 
 class GUIView(HomeAssistantView):
@@ -204,6 +294,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         ),
     }
     hass.http.register_view(SessionView(hass))
+    hass.http.register_view(
+        ClipboardView(hass, settings["backend_url"], settings.get("backend_token"))
+    )
     hass.http.register_view(
         GUIView(hass, settings["backend_url"], settings.get("backend_token"))
     )

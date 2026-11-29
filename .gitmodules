@@ -72,3 +72,6 @@
 	path = submodules/ha-petkit
 	url = https://github.com/alex-mextner/ha-petkit.git
 	branch = main
+[submodule "submodules/allow-locked-remote-desktop"]
+	path = submodules/allow-locked-remote-desktop
+	url = https://github.com/jikamens/allow-locked-remote-desktop.git

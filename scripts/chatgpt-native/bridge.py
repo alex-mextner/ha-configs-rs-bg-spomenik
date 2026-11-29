@@ -8,11 +8,14 @@ import os
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 from aiohttp import WSMsgType, web
 
 ROOT = Path.home() / ".local/share/chatgpt-native-ha/gui-runtime/root/usr/share/novnc"
 MAX_PORT = 65535
+MAX_TEXT_BYTES = 65536
+MAX_BODY_BYTES = 400000
 TOKEN_HEADER = "X-ChatGPT-Native-Token"  # noqa: S105 - header name, not a secret
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
@@ -24,6 +27,57 @@ def permitted(request: web.Request, allowed_peers: set[str], token: str | None) 
     # aiohttp decodes header bytes with surrogateescape; encode them back losslessly.
     presented = request.headers.get(TOKEN_HEADER, "").encode("utf-8", "surrogateescape")
     return token is None or hmac.compare_digest(presented, token.encode())
+
+
+def add_clipboard_routes(
+    app: web.Application, clipboard: Any, locked_error: type[Exception]
+) -> None:
+    """
+    Serve the text clipboard through the app's existing request guard.
+
+    The routes join the application that already carries the peer and token
+    middleware, so they are refused exactly like every other route.
+    The locked-desktop error is passed in so that other permission failures
+    (such as a non-executable xclip) are reported as an unavailable clipboard,
+    not as a locked desktop.
+    """
+
+    async def clipboard_request(request: web.Request) -> web.Response:
+        try:
+            if request.method == "POST":
+                if request.content_type != "application/json":
+                    raise web.HTTPUnsupportedMediaType
+                payload = await request.json()
+                text = payload.get("text") if isinstance(payload, dict) else None
+                if (
+                    not isinstance(text, str)
+                    or "\0" in text
+                    or len(text.encode("utf-8")) > MAX_TEXT_BYTES
+                ):
+                    msg = "Plain text up to 64 KiB is required"
+                    raise ValueError(msg)  # noqa: TRY301 - handled by the except below
+                await clipboard.set_text(text)
+                result = {"ready": True}
+            else:
+                result = {"text": await clipboard.get_text()}
+            return web.json_response(result, headers={"Cache-Control": "no-store"})
+        except locked_error:
+            return web.json_response(
+                {"error": "desktop_locked"},
+                status=423,
+                headers={"Cache-Control": "no-store"},
+            )
+        except (ValueError, UnicodeError):
+            return web.json_response({"error": "invalid_text"}, status=400)
+        except (OSError, RuntimeError, TimeoutError):
+            return web.json_response({"error": "clipboard_unavailable"}, status=503)
+
+    async def cleanup(_app: web.Application) -> None:
+        await clipboard.close()
+
+    app.router.add_get("/clipboard", clipboard_request)
+    app.router.add_post("/clipboard", clipboard_request)
+    app.on_cleanup.append(cleanup)
 
 
 def create_app(
@@ -107,7 +161,7 @@ def create_app(
                 await ws.close()
         return ws
 
-    app = web.Application(middlewares=[private_peer])
+    app = web.Application(middlewares=[private_peer], client_max_size=MAX_BODY_BYTES)
     app.router.add_get("/health", health)
     app.router.add_get("/websockify", websocket)
     app.router.add_static("/", root)
@@ -126,14 +180,21 @@ if __name__ == "__main__":
     if token is None and listen_host not in LOOPBACK_HOSTS:
         # The source address alone is not authentication off the loopback.
         sys.exit("CHATGPT_NATIVE_TOKEN_FILE is required on a non-loopback address")
+    app = create_app(
+        Path(os.environ.get("CHATGPT_NATIVE_NOVNC_ROOT", str(ROOT))),
+        peers,
+        int(os.environ.get("CHATGPT_NATIVE_VNC_PORT", "5901")),
+        vnc_socket=os.environ.get("CHATGPT_NATIVE_VNC_SOCKET"),
+        token=token,
+    )
+    if executable := os.environ.get("CHATGPT_NATIVE_CLIPBOARD_EXECUTABLE"):
+        from text_clipboard import DesktopClipboard, DesktopLockedError
+
+        add_clipboard_routes(
+            app, DesktopClipboard(Path(executable)), DesktopLockedError
+        )
     web.run_app(
-        create_app(
-            Path(os.environ.get("CHATGPT_NATIVE_NOVNC_ROOT", str(ROOT))),
-            peers,
-            int(os.environ.get("CHATGPT_NATIVE_VNC_PORT", "5901")),
-            vnc_socket=os.environ.get("CHATGPT_NATIVE_VNC_SOCKET"),
-            token=token,
-        ),
+        app,
         host=listen_host,
         port=int(os.environ.get("CHATGPT_NATIVE_LISTEN_PORT", "6081")),
         print=None,
