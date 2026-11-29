@@ -6,21 +6,66 @@
       "kind": "youtube",
       "youtube_id": "_qYq2ovZEcc",
       "title": "Relaxing White Noise — full wood stove and wall",
-      "source": "https://www.youtube.com/watch?v=_qYq2ovZEcc"
+      "source": "https://www.youtube.com/watch?v=_qYq2ovZEcc",
+      "content_id": "recording-_qYq2ovZEcc",
+      "duration_seconds": 36036,
+      "selectable": false,
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": true,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": "2026-11-25T13:39:08.617065+00:00",
+        "evidence": [
+          "https://www.youtube.com/watch?v=_qYq2ovZEcc"
+        ]
+      },
+      "selection_note": "Authenticity and complete audio/video recurrence remain unverified."
     },
     {
       "id": "youtube-E5TbdUYIGBs",
       "kind": "youtube",
       "youtube_id": "E5TbdUYIGBs",
       "title": "Endless Ambience — oval stone fireplace and wall",
-      "source": "https://www.youtube.com/watch?v=E5TbdUYIGBs"
+      "source": "https://www.youtube.com/watch?v=E5TbdUYIGBs",
+      "content_id": "recording-E5TbdUYIGBs",
+      "duration_seconds": 36000,
+      "selectable": false,
+      "verification": {
+        "status": "rejected",
+        "real_recording": false,
+        "room_visible": true,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": "2026-11-25T13:39:08.617065+00:00",
+        "evidence": [
+          "https://www.youtube.com/watch?v=E5TbdUYIGBs"
+        ]
+      },
+      "selection_note": "Excluded: creator Made with AI disclosure and manually looped production; retained only for legacy playback ownership."
     },
     {
       "id": "youtube-CFhngLefFR8",
       "kind": "youtube",
       "youtube_id": "CFhngLefFR8",
       "title": "Evergreen Ambience — modern fireplace and marble wall",
-      "source": "https://www.youtube.com/watch?v=CFhngLefFR8"
+      "source": "https://www.youtube.com/watch?v=CFhngLefFR8",
+      "content_id": "recording-CFhngLefFR8",
+      "duration_seconds": 28820,
+      "selectable": false,
+      "verification": {
+        "status": "rejected",
+        "real_recording": false,
+        "room_visible": true,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": "2026-11-25T13:39:08.617065+00:00",
+        "evidence": [
+          "https://www.youtube.com/watch?v=CFhngLefFR8"
+        ]
+      },
+      "selection_note": "Excluded: creator Made with AI disclosure and manually looped production; retained only for legacy playback ownership."
     },
     {
       "id": "youtube-2rkB6CNfqJ4",

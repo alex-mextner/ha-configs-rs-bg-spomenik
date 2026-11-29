@@ -90,9 +90,10 @@ class DispatchBoundaryCases(fixtures.FixtureBase):
         self,
     ) -> None:
         def human_repeat(_controller, method, params) -> None:
-            if method == "Player.SetRepeat" and params["repeat"] == "off":
+            if method == "Player.SetRepeat" and params["repeat"] == "one":
                 self.kodi.repeat = "all"
 
+        self.kodi.repeat = "one"
         controller, prepared = self.stalled_controller(human_repeat)
         self.assert_repeat_supersedes_fallback(controller, prepared)
         self.assertIsNone(self.kodi.file)
@@ -100,10 +101,14 @@ class DispatchBoundaryCases(fixtures.FixtureBase):
     def test_cancellation_during_each_final_fallback_read_prevents_dispatch(
         self,
     ) -> None:
+        cases_root = self.root
         for intent in ("stop", "close"):
             for boundary in ("Player.GetActivePlayers", "Player.GetProperties"):
                 with self.subTest(intent=intent, boundary=boundary):
-                    self.kodi.calls.clear()
+                    # Independent cancellation scenarios use separate durable history.
+                    self.root = cases_root / (intent + "-" + boundary)
+                    self.root.mkdir()
+                    self.kodi = fixtures.Kodi()
                     injected = []
 
                     def cancel(
@@ -198,12 +203,12 @@ class DispatchBoundaryCases(fixtures.FixtureBase):
 
         controller = stop_fixtures.StopBoundaryCases.looped_pending(self)
         expected = self.kodi.file
-        self.kodi.repeat = "off"
+        self.kodi.repeat = "one"
         proof = controller.observe()
         self.assertFalse(proof["owned"])
         self.assertIsNone(self.selection()["pending"])
         self.assertEqual(self.kodi.file, expected)
-        self.assertEqual(self.kodi.repeat, "off")
+        self.assertEqual(self.kodi.repeat, "one")
         controller.observe()
         self.assertFalse([call for call in self.kodi.calls if call[0] == "Player.Stop"])
 
@@ -242,7 +247,7 @@ class DispatchBoundaryCases(fixtures.FixtureBase):
         self,
     ) -> None:
         def human_repeat(_controller, method, params) -> None:
-            if method == "Player.SetRepeat" and params["repeat"] == "one":
+            if method == "Player.SetRepeat" and params["repeat"] == "off":
                 self.kodi.repeat = "all"
 
         controller, prepared = self.stalled_controller(human_repeat)
@@ -347,7 +352,7 @@ class DispatchBoundaryCases(fixtures.FixtureBase):
 
     def test_close_cannot_discard_supersession_before_restart_cleanup(self) -> None:
         def human_repeat(_controller, method, params) -> None:
-            if method == "Player.SetRepeat" and params["repeat"] == "one":
+            if method == "Player.SetRepeat" and params["repeat"] == "off":
                 self.kodi.repeat = "all"
 
         controller, prepared = self.stalled_controller(human_repeat)

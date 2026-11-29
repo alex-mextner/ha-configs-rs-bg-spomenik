@@ -58,7 +58,7 @@ def playback_attributes(request_id) -> dict[str, Any]:
     return {
         "owned": True,
         "file_matches": True,
-        "repeat": "one",
+        "repeat": "off",
         "observed_at": stamp,
         "launch_started_at": stamp,
         "error": None,
@@ -117,6 +117,9 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
         self.power_returned = asyncio.Event()
         self.ready = True
         self.counter = 0
+        self.preflight_available = True
+        self.preflight_status = 200
+        self.preflight_overrides = {}
         self.rest_status = 200
         self.rest_overrides = {}
         self.sensor_state = "playing"
@@ -157,12 +160,17 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
             self.boundary,
             supports_response=SupportsResponse.OPTIONAL,
         )
-        self.hass.services.async_register(
-            "rest_command",
+        for service in (
             "host_kodi_fireplace",
-            self.boundary,
-            supports_response=SupportsResponse.OPTIONAL,
-        )
+            "host_kodi_fireplace_preflight",
+            "host_kodi_fireplace_control",
+        ):
+            self.hass.services.async_register(
+                "rest_command",
+                service,
+                self.boundary,
+                supports_response=SupportsResponse.OPTIONAL,
+            )
 
     async def boundary(self, call) -> Any:
         action = f"{call.domain}.{call.service}"
@@ -170,6 +178,8 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
         handlers = {
             "script.projector_start_for_playback": self.power_on,
             "rest_command.host_kodi_fireplace": self.start_playback,
+            "rest_command.host_kodi_fireplace_preflight": self.preflight,
+            "rest_command.host_kodi_fireplace_control": self.control,
             "homeassistant.update_entity": self.refresh_readiness,
         }
         return await handlers.get(action, self.ignore_call)(call)
@@ -200,6 +210,37 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
             self.hass.states.async_set(KODI, "idle")
         self.power_returned.set()
         return {"ready": self.power_result}
+
+    async def preflight(self, call) -> dict[str, Any]:
+        request_id = call.data["fireplace_request"]["id"]
+        return {
+            "status": self.preflight_status,
+            "content": {
+                "ok": True,
+                "available": self.preflight_available,
+                "request_id": request_id,
+                **self.preflight_overrides,
+            },
+        }
+
+    async def control(self, call) -> dict[str, Any]:
+        if call.data["action"] == "next":
+            return {
+                "status": 200,
+                "content": {
+                    "ok": True,
+                    "state": "playing",
+                    **playback_attributes("next-command"),
+                },
+            }
+        return {
+            "status": 200,
+            "content": {
+                "ok": True,
+                "source_id": "youtube-example",
+                "preference": call.data["action"],
+            },
+        }
 
     async def start_playback(self, call) -> dict[str, Any]:
         payload = self.package["rest_command"]["host_kodi_fireplace"]["payload"]
@@ -355,6 +396,47 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
             "A valid REST receipt must reach the independent HA readback",
         )
 
+    async def test_no_approved_source_stops_before_any_power_or_playback(self) -> None:
+        self.preflight_available = False
+        await self.launch("no-approved-recording")
+        self.assert_aborted()
+        self.assertEqual(self.counter, 0)
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(
+            [action for action, _ in self.calls],
+            ["rest_command.host_kodi_fireplace_preflight"],
+        )
+
+    async def test_stale_or_unconfirmed_preflight_cannot_wake_devices(self) -> None:
+        for overrides in (
+            {"ok": False},
+            {"request_id": "old-request"},
+            {"available": "true"},
+        ):
+            with self.subTest(overrides=overrides):
+                self.preflight_overrides = overrides
+                await self.launch("current-request")
+                self.assert_aborted()
+                self.assertEqual(self.counter, 0)
+                self.assertEqual(self.launches(), [])
+
+    async def test_next_and_preferences_use_control_without_power(self) -> None:
+        for script, action in (
+            ("living_room_fireplace_next", "next"),
+            ("living_room_fireplace_favorite", "favorite"),
+            ("living_room_fireplace_exclude", "exclude"),
+        ):
+            with self.subTest(action=action):
+                self.calls.clear()
+                await self.hass.services.async_call(
+                    "script", script, {}, blocking=True, context=Context()
+                )
+                self.assertIn(
+                    ("rest_command.host_kodi_fireplace_control", {"action": action}),
+                    self.calls,
+                )
+                self.assertEqual(self.counter, 0)
+
     async def test_waits_for_pair_and_kodi_then_confirms_same_request_youtube(
         self,
     ) -> None:
@@ -381,7 +463,11 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
                 operation.cancel()
             await asyncio.gather(operation, return_exceptions=True)
         self.assertEqual(
-            self.calls,
+            [
+                call
+                for call in self.calls
+                if call[0] != "rest_command.host_kodi_fireplace_preflight"
+            ],
             [
                 ("homeassistant.update_entity", {"entity_id": [PROJECTOR]}),
                 ("script.projector_start_for_playback", {}),
@@ -418,7 +504,7 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(
-            self.calls[:2],
+            self.calls[1:3],
             [
                 ("homeassistant.update_entity", {"entity_id": [PROJECTOR]}),
                 ("script.projector_start_for_playback", {}),
@@ -447,7 +533,11 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current.last_reported, reported_before)
         self.assertEqual(current.attributes, cached.attributes)
         self.assertEqual(
-            self.calls,
+            [
+                call
+                for call in self.calls
+                if call[0] != "rest_command.host_kodi_fireplace_preflight"
+            ],
             [("homeassistant.update_entity", {"entity_id": [PROJECTOR]})],
         )
         self.assertFalse(self.launches())
@@ -512,7 +602,7 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
     async def test_http_200_without_actual_repeat_confirmation_is_an_error_stop(
         self,
     ) -> None:
-        self.rest_overrides = {"repeat": "off"}
+        self.rest_overrides = {"repeat": "one"}
         await self.launch()
         self.assert_aborted()
         self.assertEqual(len(self.launches()), 1)
@@ -582,7 +672,7 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
             ("observed_at", "2000-01-01T00:00:00+00:00"),
             ("observed_at", "not-a-timestamp"),
             ("observed_at", None),
-            ("repeat", "off"),
+            ("repeat", "one"),
             ("repeat", "all"),
             ("repeat", None),
             ("progressing", False),
@@ -666,7 +756,11 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
                 await self.launch("missing-power-contract")
                 self.assert_aborted()
                 self.assertEqual(
-                    self.calls,
+                    [
+                        call
+                        for call in self.calls
+                        if call[0] != "rest_command.host_kodi_fireplace_preflight"
+                    ],
                     [("homeassistant.update_entity", {"entity_id": [PROJECTOR]})],
                 )
                 self.assertEqual(self.counter, 0)

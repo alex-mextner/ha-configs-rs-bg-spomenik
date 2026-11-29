@@ -141,8 +141,17 @@ class NativeStartupBudgetCases(fixtures.FixtureBase):
         controller = fixtures.fireplace.FireplaceController(
             self.bridge_rpc,
             self.root / "owner.json",
-            media_path=self.media,
-            expected_sha256=self.sha,
+            sources=[
+                fixtures.reviewed(
+                    {
+                        "id": "local-single",
+                        "kind": "local",
+                        "path": str(self.media),
+                        "sha256": self.sha,
+                        "title": self.media.name,
+                    }
+                )
+            ],
             auto_monitor=False,
             **options,
         )
@@ -172,7 +181,7 @@ class NativeStartupBudgetCases(fixtures.FixtureBase):
         self.assertTrue(
             proof["owned"] and proof["file_matches"] and proof["progressing"]
         )
-        self.assertEqual(proof["repeat"], "one")
+        self.assertEqual(proof["repeat"], "off")
         self.assertEqual(proof["request_id"], "delayed-native-start")
         self.assert_one_open()
 

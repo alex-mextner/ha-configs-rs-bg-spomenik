@@ -99,6 +99,7 @@ class StartupCancellationTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.host = load_stop_functions()
+        self.host._fireplace_endpoints = types.SimpleNamespace(cancel_for_power=Mock())
         self.unit = UnitFixture("activating")
         self.host.run = self.unit.run
         self.host.kodi_jsonrpc_quit = Mock(side_effect=self.unit.quit)
@@ -162,3 +163,19 @@ class StartupCancellationTests(unittest.TestCase):
             self.host.stop_kodi()
         self.assertEqual(self.stop_calls(), [])
         self.host.kodi_jsonrpc_quit.assert_not_called()
+
+    def test_power_stop_fences_fireplace_before_the_native_unit_boundary(self) -> None:
+        calls = []
+        native = self.host.run
+        self.host._fireplace_endpoints.cancel_for_power.side_effect = lambda: (
+            calls.append("fireplace-fenced")
+        )
+
+        def run(*args: Any, **kwargs: Any) -> Any:
+            calls.append("unit-read-or-stop")
+            return native(*args, **kwargs)
+
+        self.host.run = run
+        self.host.stop_kodi()
+        self.assertEqual(calls[0], "fireplace-fenced")
+        self.host._fireplace_endpoints.cancel_for_power.assert_called_once_with()
