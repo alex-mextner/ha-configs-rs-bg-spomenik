@@ -57,15 +57,20 @@ jobs:
           printf '%s start log=%s\n' "$(date -Is)" "$task_log"
           trap 'rc=$?; printf "%s completed rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
           python3 - <<'PY'
+          import hashlib
           import json
+          import runpy
           import os
           import subprocess
+          import tempfile
           import unittest
           import zipfile
           from pathlib import Path
+          from unittest.mock import patch
 
           directory = Path("dist/youtube-repair")
           receipt = json.loads((directory / "repair-provenance.json").read_text())
+          reviewed = runpy.run_path("scripts/host/build_youtube_official_repair.py")
           original = Path(os.environ["RUNNER_TEMP"]) / "youtube-upstream-7.4.4.zip"
           repaired = directory / receipt["artifact_name"]
 
@@ -138,8 +143,15 @@ jobs:
               if before.namelist() != after.namelist():
                   raise SystemExit("Archive membership changed")
               changed = [name for name in before.namelist() if before.read(name) != after.read(name)]
-              if changed != receipt["changed_members"]:
+              if changed != receipt["changed_members"] or set(changed) != set(reviewed["AFTER_MEMBER_SHA256S"]):
                   raise SystemExit("Unexpected changed members: " + repr(changed))
+              before_hashes = {name: hashlib.sha256(before.read(name)).hexdigest() for name in changed}
+              after_hashes = {name: hashlib.sha256(after.read(name)).hexdigest() for name in changed}
+              if (before_hashes != reviewed["BEFORE_MEMBER_SHA256S"]
+                      or after_hashes != reviewed["AFTER_MEMBER_SHA256S"]
+                      or before_hashes != receipt["before_member_sha256s"]
+                      or after_hashes != receipt["after_member_sha256s"]):
+                  raise SystemExit("Tested member hashes disagree with reviewed constants or receipt")
               license_name = "plugin.video.youtube/LICENSES/GPL-2.0-only"
               if before.read(license_name) != after.read(license_name):
                   raise SystemExit("GPL license changed")
@@ -149,7 +161,37 @@ jobs:
                       compile(after.read(name), name, "exec")
                       compiled += 1
 
+          with tempfile.TemporaryDirectory(prefix="youtube-publish-contract-") as temporary:
+              failed_output = Path(temporary) / "failed"
+              with patch.object(zipfile.ZipFile, "writestr", side_effect=OSError("fixture write failure")):
+                  try:
+                      reviewed["build"](original, failed_output)
+                  except OSError:
+                      pass
+                  else:
+                      raise SystemExit("Injected archive write failure did not fail")
+              if list(failed_output.iterdir()):
+                  raise SystemExit("Failed archive write left a published or temporary artifact")
+              existing_output = Path(temporary) / "existing"
+              existing_output.mkdir()
+              existing = existing_output / receipt["artifact_name"]
+              existing.write_bytes(b"existing artifact must survive")
+              try:
+                  reviewed["build"](original, existing_output)
+              except FileExistsError:
+                  pass
+              else:
+                  raise SystemExit("Existing artifact was overwritten")
+              if existing.read_bytes() != b"existing artifact must survive":
+                  raise SystemExit("Existing artifact bytes changed")
+
+          artifact_hash = hashlib.sha256(repaired.read_bytes()).hexdigest()
+          if artifact_hash != receipt["artifact_sha256"]:
+              raise SystemExit("Tested archive differs from builder receipt")
           proof = {
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "event": os.environ["GITHUB_EVENT_NAME"],
+              "workflow": "kodi-youtube-official-repair.yml",
               "head_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
               "run_id": os.environ["GITHUB_RUN_ID"],
               "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
@@ -157,10 +199,11 @@ jobs:
               "candidate": candidates,
               "changed_members": changed,
               "license_unchanged": True,
+              "atomic_publication_checked": True,
               "compiled_python_members": compiled,
-              "artifact_sha256": receipt["artifact_sha256"],
-              "member_sha256": receipt["after_sha256"],
-              "member_sha256s": receipt["member_sha256s"],
+              "artifact_sha256": artifact_hash,
+              "before_member_sha256s": before_hashes,
+              "after_member_sha256s": after_hashes,
           }
           (directory / "native-contract-receipt.json").write_text(json.dumps(proof, indent=2) + "\n")
           print(json.dumps(proof))

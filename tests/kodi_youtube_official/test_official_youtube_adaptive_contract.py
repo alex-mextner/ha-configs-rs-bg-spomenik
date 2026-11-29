@@ -121,7 +121,9 @@ def load_upstream(archive_path: Path) -> tuple[type, type]:
         request_source = source_text(
             archive, REQUEST_PATH, {REQUEST_BEFORE_SHA, REQUEST_AFTER_SHA}
         )
-        player_source = source_text(archive, PLAYER_PATH, {PLAYER_SHA})
+        player_source = source_text(
+            archive, PLAYER_PATH, {PLAYER_SHA, repair.PLAYER_AFTER_SHA256}
+        )
         methods_source = source_text(archive, METHODS_PATH, {METHODS_SHA})
     namespace: dict[str, Any] = {
         "FixtureTransport": FixtureTransport,

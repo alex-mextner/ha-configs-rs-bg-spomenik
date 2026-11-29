@@ -14,6 +14,7 @@ import time
 import traceback
 import zipfile
 import zlib
+from copy import copy
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -315,6 +316,43 @@ SPECIALS_PATCHES = (
 )
 
 
+PLAYER_TARGET = (
+    "plugin.video.youtube/resources/lib/youtube_plugin/youtube/client/player_client.py"
+)
+PLAYER_BEFORE_SHA256 = (
+    "29c5a3585b61f10870c98c71043c79ed8e288d769749340c82875f40961c97ac"
+)
+PLAYER_AFTER_SHA256 = "743874861e3df26094fcc3f077f6fbd860237f84dec10aa7d627213a88425077"
+PLAYER_BEFORE = (
+    "            if use_adaptive:\n"
+    "                _streams = response['adaptive_fmts']\n"
+)
+PLAYER_AFTER = (
+    "            if (use_adaptive\n"
+    "                    and response['client'].get('_use_adaptive', T"
+    "rue)):\n"
+    "                _streams = response['adaptive_fmts']\n"
+)
+PLAYER_NOTICE = (
+    "    Local modifications 2026-11-29: honor each client adaptive el"
+    "igibility\n"
+    "    during progressive fallback, preserving its progressive and H"
+    "LS streams.\n"
+)
+
+
+BEFORE_MEMBER_SHA256S = {
+    TARGET: BEFORE_SHA256,
+    PLAYER_TARGET: PLAYER_BEFORE_SHA256,
+    SPECIALS_TARGET: SPECIALS_BEFORE_SHA256,
+}
+AFTER_MEMBER_SHA256S = {
+    TARGET: AFTER_SHA256,
+    PLAYER_TARGET: PLAYER_AFTER_SHA256,
+    SPECIALS_TARGET: SPECIALS_AFTER_SHA256,
+}
+
+
 def digest(data: bytes) -> str:
     """Return a content identifier for public upstream source or artifacts."""
     return hashlib.sha256(data).hexdigest()
@@ -366,6 +404,51 @@ def repaired_specials_source(data: bytes) -> bytes:
     return result
 
 
+def repaired_player_source(data: bytes) -> bytes:
+    """Keep disabled adaptive media out of the progressive fallback too."""
+    if digest(data) != PLAYER_BEFORE_SHA256:
+        message = "Player source is not the pinned 7.4.4 release"
+        raise ValueError(message)
+    source = data.decode("utf-8")
+    if source.count(PLAYER_BEFORE) != 1 or source.count(NOTICE_ANCHOR) != 1:
+        message = "A player repair source anchor is not unique"
+        raise ValueError(message)
+    result = (
+        source.replace(PLAYER_BEFORE, PLAYER_AFTER, 1)
+        .replace(NOTICE_ANCHOR, NOTICE_ANCHOR + "\n" + PLAYER_NOTICE, 1)
+        .encode("utf-8")
+    )
+    if digest(result) != PLAYER_AFTER_SHA256:
+        message = "Player source differs from the reviewed fallback repair"
+        raise ValueError(message)
+    return result
+
+
+def write_archive(
+    original: zipfile.ZipFile, changed: dict[str, bytes], destination: Path
+) -> None:
+    """Publish a complete ZIP atomically; preserve an existing destination."""
+    with tempfile.NamedTemporaryFile(
+        dir=destination.parent, prefix=".youtube-repair-", suffix=".zip", delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            with zipfile.ZipFile(stream, "w") as repaired:
+                repaired.comment = original.comment
+                for entry in original.infolist():
+                    payload = (
+                        changed[entry.filename]
+                        if entry.filename in changed
+                        else original.read(entry)
+                    )
+                    repaired.writestr(copy(entry), payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.link(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
     """Preserve every other archive member and all upstream license bytes."""
     original_bytes = source_zip.read_bytes()
@@ -387,14 +470,18 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
         original.read("plugin.video.youtube/LICENSES/GPL-2.0-only")
         changed = {
             TARGET: repaired_source(original.read(TARGET)),
+            PLAYER_TARGET: repaired_player_source(original.read(PLAYER_TARGET)),
             SPECIALS_TARGET: repaired_specials_source(original.read(SPECIALS_TARGET)),
         }
-        with zipfile.ZipFile(destination, "x") as repaired:
-            repaired.comment = original.comment
-            for entry in original.infolist():
-                repaired.writestr(
-                    entry, changed.get(entry.filename, original.read(entry))
-                )
+        before_hashes = {name: digest(original.read(name)) for name in changed}
+        after_hashes = {name: digest(data) for name, data in changed.items()}
+        if (
+            before_hashes != BEFORE_MEMBER_SHA256S
+            or after_hashes != AFTER_MEMBER_SHA256S
+        ):
+            message = "Changed members do not match the reviewed source maps"
+            raise ValueError(message)
+        write_archive(original, changed, destination)
     receipt = {
         "upstream_url": UPSTREAM_URL,
         "upstream_archive_sha256": UPSTREAM_SHA256,
@@ -406,17 +493,15 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
         "python_version": sys.version,
         "zlib_runtime_version": zlib.ZLIB_RUNTIME_VERSION,
         "changed_members": [name for name in names if name in changed],
-        "member_sha256s": {
-            TARGET: AFTER_SHA256,
-            SPECIALS_TARGET: SPECIALS_AFTER_SHA256,
-        },
+        "before_member_sha256s": before_hashes,
+        "after_member_sha256s": after_hashes,
         "subscription_change_notice": SPECIALS_NOTICE.strip(),
-        "before_sha256": BEFORE_SHA256,
-        "after_sha256": AFTER_SHA256,
+        "player_change_notice": PLAYER_NOTICE.strip(),
         "artifact_name": destination.name,
         "artifact_sha256": digest(destination.read_bytes()),
         "scope": (
-            "Exclude Android VR DASH; preserve scalar first-match defaults "
+            "Exclude Android VR adaptive media from DASH and fallback; preserve "
+            "scalar first-match defaults "
             "and authentication; read ordinary subscriptions without a personal API key"
         ),
     }
