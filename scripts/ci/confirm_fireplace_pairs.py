@@ -193,6 +193,41 @@ def pair_sheet(
     image.save(path, quality=90)
 
 
+def decoded_diagnostics(
+    a: np.ndarray, b: np.ndarray, output: Path, ident: str
+) -> dict[str, Any]:
+    """Expose native sample geometry and consecutive frames for independent review."""
+    details = {}
+    for label, frames in [("a", a), ("b", b)]:
+        signed = frames.astype(np.float64)
+        changes = np.diff(signed, axis=0)
+        details[label] = {
+            "frames": len(frames),
+            "shape": list(frames.shape),
+            "dtype": str(frames.dtype),
+            "first_frame_mean": np.mean(signed[:32], axis=(1, 2)).tolist(),
+            "first_frame_std": np.std(signed[:32], axis=(1, 2)).tolist(),
+            "signed_change_range": [float(changes.min()), float(changes.max())],
+            "signed_change_rms": float(np.sqrt(np.mean(changes**2))),
+            "two_frame_change_rms": float(
+                np.sqrt(np.mean(np.diff(signed[::2], axis=0) ** 2))
+            ),
+        }
+        sheet = Image.new("RGB", (960, 440), (12, 12, 12))
+        draw = ImageDraw.Draw(sheet)
+        for index, frame in enumerate(frames[:24]):
+            x, y = (index % 6) * 160, (index // 6) * 110
+            sheet.paste(Image.fromarray(frame).convert("RGB").resize((160, 90)), (x, y))
+            draw.text((x + 3, y + 92), str(index), fill="white")
+        sheet.save(output / "review" / f"{ident}-{label}-consecutive.jpg", quality=90)
+    x, y = motion_pair(a, b[::-1])
+    count = min(len(x), len(y))
+    details["reversed_second_window_control"] = sustained_score(
+        x[:count], y[:count], 0.96
+    )
+    return details
+
+
 def verify_match(
     context: PairContext, match: dict[str, Any], track: str, fps: float
 ) -> dict[str, Any]:
@@ -229,6 +264,12 @@ def verify_match(
         )
         pair_sheet(a, b, result, rate, path)
         result["native_pair_sheet"] = path.name
+        diagnosis = context.output / (
+            context.source.parent.name + "-decoded-diagnostics.json"
+        )
+        if not diagnosis.exists():
+            data = decoded_diagnostics(a, b, context.output, context.source.parent.name)
+            context.audit.save(diagnosis, data)
     return result
 
 
@@ -252,7 +293,9 @@ def verify_source(
         matches = prior[track].get("matches", [])
         result["tracks"][track] = {
             "coarse_proposals": len(matches),
-            "coarse_list_may_be_truncated": len(matches) == COARSE_LIMIT,
+            "coarse_list_may_be_truncated": prior[track].get(
+                "matches_truncated", len(matches) == COARSE_LIMIT
+            ),
             "checks": [],
         }
         for match in matches:

@@ -160,7 +160,8 @@ def sequence_repeats(
     matches.sort(key=lambda x: x["lag_seconds"])
     return {
         "status": "repeat_detected" if matches else "no_repeat_detected",
-        "matches": matches[:16],
+        "matches": matches,
+        "matches_truncated": False,
         "samples": n,
         "sample_rate": rate,
         "full_timeline_seconds": n / rate,
@@ -677,7 +678,7 @@ def analyze(candidate: dict[str, Any], output: Path) -> dict[str, Any]:
         video = result["video_analysis"]
         audio = result["audio_analysis"]
         result["status"] = (
-            "rejected_short_repeat"
+            "requires_native_confirmation"
             if any(has_short_repeat(r) for r in [video, audio])
             else "awaiting_manual_capture_and_room_review"
         )
