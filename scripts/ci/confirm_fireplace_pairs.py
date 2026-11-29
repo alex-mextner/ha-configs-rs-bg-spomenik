@@ -9,7 +9,6 @@ import importlib.util
 import json
 import os
 import time
-from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -79,7 +78,8 @@ def integer_alignment(
     a: np.ndarray, b: np.ndarray, rate: float, track: str
 ) -> dict[str, Any]:
     """Refine the coarse offset while demanding sustained block agreement."""
-    width, begin = round(SECONDS * rate), round(PADDING * rate)
+    width = round(SECONDS * rate) - (1 if track == "video_analysis" else 0)
+    begin = round(PADDING * rate)
     radius = round((0.004 if track == "audio_analysis" else PADDING) * rate)
     window = a[begin : begin + width]
     threshold = 0.985 if track == "audio_analysis" else 0.96
@@ -367,6 +367,15 @@ def decoded_diagnostics(
     return details
 
 
+def restore_lead_in(samples: np.ndarray, position: float, rate: float) -> np.ndarray:
+    """Keep the desired start at PADDING even when input seeking clamps at zero."""
+    missing = round(max(0.0, PADDING - position) * rate)
+    if missing == 0:
+        return samples
+    widths = [(missing, 0)] + [(0, 0)] * (samples.ndim - 1)
+    return np.pad(samples, widths, mode="edge")
+
+
 def verify_match(
     context: PairContext, match: dict[str, Any], track: str, fps: float
 ) -> dict[str, Any]:
@@ -374,6 +383,8 @@ def verify_match(
     a = context.decode(match["first_start_seconds"], track, "a")
     b = context.decode(match["second_start_seconds"], track, "b")
     rate = AUDIO_RATE if track == "audio_analysis" else fps
+    a = restore_lead_in(a, match["first_start_seconds"], rate)
+    b = restore_lead_in(b, match["second_start_seconds"], rate)
     x, y = (a, b) if track == "audio_analysis" else motion_pair(a, b)
     result = best_alignment(x, y, rate, track)
     result.update(
@@ -425,15 +436,46 @@ def verify_match(
     return result
 
 
+def require_prior_binding(candidate: dict[str, Any], prior: dict[str, Any]) -> None:
+    """Bind timestamps and ROI to the same input bytes and selected source range."""
+    old = prior.get("provenance", {})
+    keys = ("id", "input_files", "source_range_seconds", "fire_roi")
+    if not candidate.get("input_files") or any(
+        old.get(k) != candidate.get(k) for k in keys
+    ):
+        message = (
+            "Prior receipt does not bind the same input bytes, ROI and source range"
+        )
+        raise ValueError(message)
+    if not all(k in prior for k in ("source", "video_analysis", "audio_analysis")):
+        message = "Prior analysis is incomplete; native confirmation is unavailable"
+        raise ValueError(message)
+
+
+def confirmation_outcome(
+    checks: list[dict[str, Any]], minimum_repeat: float
+) -> dict[str, Any]:
+    """Keep observed allowed long repetitions distinct from prohibited short ones."""
+    lags = [x["refined_lag_seconds"] for x in checks if x["confirmed"]]
+    short = [lag for lag in lags if lag < minimum_repeat]
+    return {
+        "status": "confirmed_short_repeat"
+        if short
+        else ("confirmed_long_repeat" if lags else "coarse_hits_not_confirmed"),
+        "confirmed_shortest_lag_seconds": min(lags, default=None),
+        "confirmed_prohibited_shortest_lag_seconds": min(short, default=None),
+    }
+
+
 def verify_source(
     audit: ModuleType, candidate: dict[str, Any], prior: dict[str, Any], output: Path
 ) -> dict[str, Any]:
     """Confirm all stored proposals without treating coarse correlation as proof."""
+    require_prior_binding(candidate, prior)
+    fps = audit.video_rate(prior["source"])
     work = output / "work" / candidate["id"]
     work.mkdir()
     source, _ = audit.private_source(candidate, work, output)
-    stream = next(s for s in prior["source"]["streams"] if s["codec_type"] == "video")
-    fps = float(Fraction(stream["avg_frame_rate"]))
     context = PairContext(audit, source, candidate["fire_roi"], output)
     result = {
         "id": candidate["id"],
@@ -454,18 +496,9 @@ def verify_source(
             result["tracks"][track]["checks"].append(
                 verify_match(context, match, track, fps)
             )
-    confirmed = [
-        m
-        for track in result["tracks"].values()
-        for m in track["checks"]
-        if m["confirmed"]
-    ]
-    result["status"] = (
-        "confirmed_short_repeat" if confirmed else "coarse_hits_not_confirmed"
-    )
-    result["confirmed_shortest_lag_seconds"] = min(
-        (m["refined_lag_seconds"] for m in confirmed), default=None
-    )
+    checks = [m for track in result["tracks"].values() for m in track["checks"]]
+    result.update(confirmation_outcome(checks, audit.MIN_REPEAT_SECONDS))
+    result["input_binding_verified"] = True
     audit.save(output / (candidate["id"] + "-confirmation.json"), result)
     audit.report(
         {
@@ -506,17 +539,28 @@ def main() -> int:
         "script_sha256": audit.sha256(__file__),
         "prior_receipt_sha256": audit.sha256(args.prior_receipt),
         "input_manifest_sha256": audit.sha256(args.manifest),
-        "input_files": [f for item in candidates for f in item["input_files"]],
+        "input_files": [f for item in candidates for f in item.get("input_files", [])],
         "limits": {"threads": 2, "work_bytes": audit.MAX_BYTES, "wall_seconds": 1200},
         "approved_for_catalog": False,
         "results": [],
     }
     for candidate in candidates:
-        receipt["results"].append(
-            verify_source(audit, candidate, previous[candidate["id"]], args.output)
-        )
+        try:
+            result = verify_source(
+                audit, candidate, previous.get(candidate["id"], {}), args.output
+            )
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            result = {
+                "id": candidate["id"],
+                "status": "blocked",
+                "approved_for_catalog": False,
+                "error_class": type(exc).__name__,
+                "error": str(exc),
+            }
+            audit.save(args.output / (candidate["id"] + "-confirmation.json"), result)
+        receipt["results"].append(result)
         audit.save(args.output / "confirmation-receipt.json", receipt)
-    return 0
+    return int(any(r["status"] == "blocked" for r in receipt["results"]))
 
 
 if __name__ == "__main__":

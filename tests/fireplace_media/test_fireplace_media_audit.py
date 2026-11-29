@@ -180,6 +180,37 @@ class RepeatedMediaControls(unittest.TestCase):
                         proof["refined_lag_seconds"], period, delta=1 / 24
                     )
 
+    def test_native_confirmation_includes_a_repeat_of_the_first_sample(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            work = output / "work"
+            work.mkdir()
+            (output / "review").mkdir()
+            source = encoded_off_grid_fixture(work, repeated=True)
+            context = confirm.PairContext(audit, source, [0, 0, 1, 1], output)
+            for track, period in [
+                ("video_analysis", 315 / 24),
+                ("audio_analysis", 830419 / 48000),
+            ]:
+                with self.subTest(track=track):
+                    match = {
+                        "first_start_seconds": 0,
+                        "second_start_seconds": period,
+                        "lag_seconds": period,
+                    }
+                    proof = confirm.verify_match(context, match, track, 24)
+                    self.assertTrue(proof["confirmed"], proof)
+                    self.assertAlmostEqual(
+                        proof["refined_lag_seconds"], period, delta=1 / 24
+                    )
+
+    def test_public_prefix_and_duration_reject_silently_shifted_ranges(self) -> None:
+        for span in [[10, 20], [0, float("nan")]]:
+            with self.subTest(span=span), self.assertRaises(ValueError):
+                audit.selected_duration({"source_range_seconds": span}, 60)
+        with self.assertRaises(ValueError):
+            audit.validate_duration(float("nan"), 60)
+
     def test_encoded_unique_motion_and_sound_do_not_confirm_a_loop(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)

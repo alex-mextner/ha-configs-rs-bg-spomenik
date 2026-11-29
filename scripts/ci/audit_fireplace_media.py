@@ -7,12 +7,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,6 +41,8 @@ WINDOW_EPSILON = 1e-10
 HEARTBEAT_SECONDS = 20
 DURATION_TOLERANCE = 5
 RANGE_ENDPOINTS = 2
+COARSE_PROPOSAL_THRESHOLD = 0.4
+MAX_LAG_CANDIDATES = 64
 
 
 class AuditContext:
@@ -69,7 +74,10 @@ def sha256(path: str | Path) -> str:
 
 def save(path: str | Path, data: dict[str, Any]) -> None:
     """Write a machine-readable receipt without non-finite JSON numbers."""
-    Path(path).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    target = Path(path)
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    temporary.replace(target)
 
 
 def sums(values: np.ndarray, width: int) -> np.ndarray:
@@ -133,7 +141,9 @@ def sequence_repeats(
         features = features[:, None]
     matches = []
     largest_window_score = -1.0
-    for lag in sorted(candidates, key=candidates.get, reverse=True)[:64]:
+    for lag in sorted(candidates, key=candidates.get, reverse=True)[
+        :MAX_LAG_CANDIDATES
+    ]:
         a, b = features[:-lag], features[lag:]
         dot = sums(np.sum(a * b, axis=1), width)
         ea = sums(np.sum(a * a, axis=1), width)
@@ -167,7 +177,12 @@ def sequence_repeats(
         "sample_rate": rate,
         "full_timeline_seconds": n / rate,
         "maximum_lag_seconds": maximum / rate,
-        "candidate_lags_checked": min(len(candidates), 64),
+        "candidate_lags_checked": min(len(candidates), MAX_LAG_CANDIDATES),
+        "candidate_lags_proposed": len(candidates),
+        "lag_search_limited": len(candidates) > MAX_LAG_CANDIDATES,
+        "decision_role": (
+            "proposal_only; native confirmation and manual review required"
+        ),
         "largest_window_correlation": round(largest_window_score, 7),
         "threshold": threshold,
         "minimum_matched_sequence_seconds": WINDOW_SECONDS,
@@ -205,10 +220,10 @@ def video_repeats(frames: np.ndarray, fps: float) -> dict[str, Any]:
             "active_pixels": len(indices),
         }
     features = difference[:, indices] / np.maximum(rms[indices], 2.0)
-    result = sequence_repeats(features, fps, 0.96)
+    result = sequence_repeats(features, fps, COARSE_PROPOSAL_THRESHOLD)
     result["active_pixels"] = len(indices)
     result["feature"] = (
-        "temporally differenced high-motion fire-ROI pixels; static pixels excluded"
+        "temporally integrated fire ROI, signed changing pixels; static pixels excluded"
     )
     return result
 
@@ -219,7 +234,7 @@ def audio_repeats(samples: np.ndarray, rate: float) -> dict[str, Any]:
     samples = samples - np.mean(samples)
     if float(np.std(samples)) < SIGNAL_FLOOR:
         return {"status": "insufficient_signal", "matches": []}
-    result = sequence_repeats(samples, rate, 0.985)
+    result = sequence_repeats(samples, rate, COARSE_PROPOSAL_THRESHOLD)
     result["feature"] = (
         "independent decoded mono waveform; no comparison to video fingerprints"
     )
@@ -242,9 +257,15 @@ def owned_media_bytes(output_dir: Path) -> int:
     roots = [output_dir / "work"]
     if CONTEXT.input_dir is not None:
         roots.append(CONTEXT.input_dir)
-    return sum(
-        p.stat().st_size for root in roots for p in root.rglob("*") if p.is_file()
-    )
+    total = 0
+    for root in roots:
+        for path in root.rglob("*"):
+            try:
+                if path.is_file():
+                    total += path.stat().st_size
+            except FileNotFoundError:
+                continue  # A downloader may atomically rename its own partial file.
+    return total
 
 
 def monitor(
@@ -277,7 +298,14 @@ def monitor(
         time.sleep(0.25)
 
 
-def run(label: str, arguments: list[str], output_dir: Path, timeout: int = 600) -> str:
+def run(
+    label: str,
+    arguments: list[str],
+    output_dir: Path,
+    timeout: int = 600,
+    *,
+    stdout_path: Path | None = None,
+) -> str:
     """Run a trusted media tool with CPU, memory, file, and time limits."""
     if time.monotonic() >= CONTEXT.deadline:
         message = "Audit wall-clock budget exhausted"
@@ -300,12 +328,16 @@ def run(label: str, arguments: list[str], output_dir: Path, timeout: int = 600) 
     ]
     started = time.monotonic()
     report({"stage": label, "status": "started"})
-    with path.open("wb") as log:
+    with ExitStack() as stack:
+        log = stack.enter_context(path.open("wb"))
+        standard_output = (
+            stack.enter_context(stdout_path.open("wb")) if stdout_path else log
+        )
         # Fixed trusted tools and argv arrays; shell execution is never used.
         child = subprocess.Popen(  # noqa: S603
             argv,
-            stdout=log,
-            stderr=subprocess.STDOUT,
+            stdout=standard_output,
+            stderr=log,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -329,7 +361,7 @@ def run(label: str, arguments: list[str], output_dir: Path, timeout: int = 600) 
             + path.read_text(errors="replace")[-1800:]
         )
         raise RuntimeError(message)
-    return path.read_text(errors="replace")
+    return (stdout_path or path).read_text(errors="replace")
 
 
 def ffmpeg() -> list[str]:
@@ -350,6 +382,42 @@ def ffmpeg() -> list[str]:
     ]
 
 
+def probe_media(source: Path, output: Path, destination: Path) -> dict[str, Any]:
+    """Keep ffprobe's JSON separate from diagnostic stderr."""
+    return json.loads(
+        run(
+            "probe-media",
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_format",
+                "-show_streams",
+                "-of",
+                "json",
+                str(source),
+            ],
+            output,
+            30,
+            stdout_path=destination,
+        )
+    )
+
+
+def video_rate(probe: dict[str, Any]) -> float:
+    """Require a finite native frame rate before motion alignment."""
+    stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+    try:
+        rate = float(Fraction(stream.get("avg_frame_rate", "0/0")))
+    except (ValueError, ZeroDivisionError) as exc:
+        message = "A finite native video frame rate is required"
+        raise ValueError(message) from exc
+    if not math.isfinite(rate) or rate <= 0:
+        message = "A finite native video frame rate is required"
+        raise ValueError(message)
+    return rate
+
+
 def decode_video(
     source: Path,
     destination: Path,
@@ -361,9 +429,15 @@ def decode_video(
     bounds = ["-t", str(duration_seconds)] if duration_seconds is not None else []
     x, y, w, h = roi
     fire, room = destination / "fire.gray", destination / "room.rgb"
+    native_fps = video_rate(
+        probe_media(source, output_dir, destination / "decode-probe.json")
+    )
+    # Integrate native frames BEFORE sampling. Point sampling discards off-grid
+    # repeated motion completely; a half-second box retains shared frame evidence.
+    integration_frames = max(2, math.ceil(native_fps / FPS) * 2)
     graph = (
         "[0:v]split=2[f][r];"
-        f"[f]crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},fps={FPS},scale=64:36,format=gray[fire];"
+        f"[f]crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale=64:36,format=gray,tmix=frames={integration_frames},fps={FPS}[fire];"
         "[r]fps=1/30,scale=320:180,format=rgb24[room]"
     )
     run(
@@ -467,8 +541,8 @@ def review_room(
         "room_samples": len(frames),
         "room_sample_step_seconds": 30,
         "thumbnail_timestamp_uncertainty_seconds": 15,
-        "outside_fire_pixels_with_temporal_change_gt_1": float(
-            np.mean(motion[outside] > 1)
+        "outside_fire_pixels_with_temporal_change_gt_1": (
+            float(np.mean(motion[outside] > 1)) if np.any(outside) else None
         ),
         "interpretation": (
             "A low value warrants manual still-composite "
@@ -570,8 +644,19 @@ def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -
 def selected_duration(candidate: dict[str, Any], container_duration: float) -> float:
     """Bound analysis to the declared prefix, never to a rounded mux duration."""
     span = candidate.get("source_range_seconds")
+    if not math.isfinite(container_duration) or container_duration <= 0:
+        message = "Source duration must be finite and positive"
+        raise ValueError(message)
     if span is None:
         return container_duration
+    if (
+        not isinstance(span, list)
+        or len(span) != RANGE_ENDPOINTS
+        or span[0] != 0
+        or not 0 < float(span[1]) < float("inf")
+    ):
+        message = "Only an explicit positive prefix from time zero is supported"
+        raise ValueError(message)
     duration = float(span[1])
     if duration > container_duration:
         message = "Selected prefix exceeds the complete source duration"
@@ -667,7 +752,10 @@ def has_short_repeat(result: dict[str, Any]) -> bool:
 
 def validate_duration(duration: float, expected: float) -> None:
     """Ensure the media covers the inspected source instead of a partial sample."""
-    if abs(duration - expected) > DURATION_TOLERANCE:
+    if (
+        not all(math.isfinite(v) and v > 0 for v in (duration, expected))
+        or abs(duration - expected) > DURATION_TOLERANCE
+    ):
         message = "Full-source duration does not match the inspected public recording"
         raise ValueError(message)
 
@@ -686,23 +774,7 @@ def analyze(candidate: dict[str, Any], output: Path) -> dict[str, Any]:
     }
     try:
         source, metadata = obtain_source(candidate, work, output)
-        probe = json.loads(
-            run(
-                "probe-" + ident,
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_format",
-                    "-show_streams",
-                    "-of",
-                    "json",
-                    str(source),
-                ],
-                output,
-                30,
-            )
-        )
+        probe = probe_media(source, output, work / "probe.json")
         container_duration = float(probe["format"]["duration"])
         duration = selected_duration(candidate, container_duration)
         validate_duration(duration, float(candidate["duration_seconds"]))
@@ -720,7 +792,11 @@ def analyze(candidate: dict[str, Any], output: Path) -> dict[str, Any]:
             "streams": probe["streams"],
         }
         frames, room = decode_video(
-            source, work, candidate["fire_roi"], output, duration_seconds=duration
+            source,
+            work,
+            candidate["fire_roi"],
+            output,
+            duration_seconds=duration,
         )
         result["video_analysis"] = video_repeats(frames, FPS)
         result["room_review"] = review_room(
@@ -742,7 +818,11 @@ def analyze(candidate: dict[str, Any], output: Path) -> dict[str, Any]:
             for r in [video, audio]
         ):
             result["status"] = "incomplete_analysis"
-        review_matches(result, source, output, ident)
+        try:
+            review_matches(result, source, output, ident)
+        except (OSError, RuntimeError) as exc:
+            result["review_export_error"] = type(exc).__name__
+            result["manual_review_media_complete"] = False
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
         result["status"] = "blocked"
         result["error"] = str(exc)

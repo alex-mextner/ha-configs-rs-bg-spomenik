@@ -54,6 +54,49 @@ class SustainedSequenceControls(unittest.TestCase):
         b = dense[3::8]
         result = confirm.best_alignment(a, b, 16000, "audio_analysis")
         self.assertTrue(result["confirmed"])
+        self.assertEqual(result["offset_samples"], -0.375)
+
+    def test_changed_input_or_range_rejects_stale_coarse_timestamps(self) -> None:
+        original = {
+            "id": "a",
+            "input_files": [
+                {"filename": "source.mp4", "sha256": "a" * 64, "bytes": 10}
+            ],
+            "fire_roi": [0, 0, 1, 1],
+            "source_range_seconds": [0, 100],
+        }
+        prior = {
+            "provenance": original,
+            "source": {},
+            "video_analysis": {},
+            "audio_analysis": {},
+        }
+        confirm.require_prior_binding(original, prior)
+        for changed in [
+            {**original, "source_range_seconds": [0, 99]},
+            {
+                **original,
+                "input_files": [
+                    {"filename": "source.mp4", "sha256": "b" * 64, "bytes": 10}
+                ],
+            },
+        ]:
+            with (
+                self.subTest(changed=changed),
+                self.assertRaisesRegex(ValueError, "same input"),
+            ):
+                confirm.require_prior_binding(changed, prior)
+
+    def test_permitted_long_repeat_is_not_mislabelled_short(self) -> None:
+        result = confirm.confirmation_outcome(
+            [{"confirmed": True, "refined_lag_seconds": 5400}], 3600
+        )
+        self.assertEqual(result["status"], "confirmed_long_repeat")
+        self.assertIsNone(result["confirmed_prohibited_shortest_lag_seconds"])
+        result = confirm.confirmation_outcome(
+            [{"confirmed": True, "refined_lag_seconds": 19.2}], 3600
+        )
+        self.assertEqual(result["status"], "confirmed_short_repeat")
 
     def test_shared_hum_with_different_crackle_does_not_prove_repeat(self) -> None:
         rng = np.random.default_rng(778)
