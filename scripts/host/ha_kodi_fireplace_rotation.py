@@ -1832,7 +1832,10 @@ class RotatingFireplaceController:
     ) -> bool:
         return (
             identity is self._active
-            and self._pending is None
+            and (
+                self._pending is None
+                or self._pending.get("phase") in {"preparing", "prepared"}
+            )
             and self._intent_seq == sequence
             and not self._stop_requested
             and not self._closing.is_set()
@@ -1876,6 +1879,9 @@ class RotatingFireplaceController:
                 ):
                     return
                 self._write_generation(identity["attempt_id"])
+                # A cancelled preparing/prepared record never reached Open. Only
+                # this exact old native lease permits retiring that preparation.
+                self._pending = self._target = None
                 identity.update(
                     autoplay_armed=True, autoplay_paused=proof["state"] == "paused"
                 )

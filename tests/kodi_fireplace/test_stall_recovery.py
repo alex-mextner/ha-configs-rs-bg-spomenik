@@ -250,6 +250,8 @@ class SilentStallTests(fixtures.FixtureBase):
         controller._drain_events()
         self.assertEqual(self.kodi.file, old_file)
         self.assertEqual(self.kodi.speed, 0)
+        self.assertIsNone(controller.preparation_identity())
+        self.assertEqual(controller.delivery_identities()[0]["intent_id"], "explicit")
         self.assertEqual(self.opens(), 1)
         self.assertFalse(any(not timer.cancelled for timer in self.timers.created))
         controller._resolver = None
