@@ -2,7 +2,10 @@
 """Private noVNC bridge. HA performs user authentication before proxying here."""
 
 import asyncio
+import contextlib
+import hmac
 import os
+import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -10,6 +13,17 @@ from aiohttp import WSMsgType, web
 
 ROOT = Path.home() / ".local/share/chatgpt-native-ha/gui-runtime/root/usr/share/novnc"
 MAX_PORT = 65535
+TOKEN_HEADER = "X-ChatGPT-Native-Token"  # noqa: S105 - header name, not a secret
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def permitted(request: web.Request, allowed_peers: set[str], token: str | None) -> bool:
+    """Check the transport peer and, when configured, the shared token."""
+    if request.remote not in allowed_peers:
+        return False
+    # aiohttp decodes header bytes with surrogateescape; encode them back losslessly.
+    presented = request.headers.get(TOKEN_HEADER, "").encode("utf-8", "surrogateescape")
+    return token is None or hmac.compare_digest(presented, token.encode())
 
 
 def create_app(
@@ -18,10 +32,16 @@ def create_app(
     vnc_port: int = 5901,
     *,
     vnc_socket: str | None = None,
+    token: str | None = None,
 ) -> web.Application:
-    """Serve only explicitly allowed source addresses, never forwarded headers."""
-    if not allowed_peers or not 1 <= vnc_port <= MAX_PORT:
-        msg = "An explicit peer allowlist and valid VNC port are required"
+    """
+    Serve only allowed source addresses that also present the shared token.
+
+    The address alone is not authentication: every container on the HA host shares it.
+    Forwarded headers are never trusted. A token, when given, guards every route.
+    """
+    if not allowed_peers or not 1 <= vnc_port <= MAX_PORT or token == "":
+        msg = "A peer allowlist, a valid VNC port and a non-empty token are required"
         raise ValueError(msg)
 
     @web.middleware
@@ -29,7 +49,7 @@ def create_app(
         request: web.Request,
         handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
     ) -> web.StreamResponse:
-        if request.remote not in allowed_peers:
+        if not permitted(request, allowed_peers, token):
             raise web.HTTPForbidden
         return await handler(request)
 
@@ -80,8 +100,11 @@ def create_app(
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             writer.close()
-            await writer.wait_closed()
-            await ws.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+            # A plain GET never upgraded: closing it would mask the 400 with a 500.
+            if ws.prepared:
+                await ws.close()
         return ws
 
     app = web.Application(middlewares=[private_peer])
@@ -97,14 +120,21 @@ if __name__ == "__main__":
         for p in os.environ.get("CHATGPT_NATIVE_ALLOWED_PEERS", "127.0.0.1").split(",")
         if p.strip()
     }
+    token_file = os.environ.get("CHATGPT_NATIVE_TOKEN_FILE")
+    token = Path(token_file).read_text().strip() if token_file else None
+    listen_host = os.environ.get("CHATGPT_NATIVE_LISTEN_HOST", "127.0.0.1")
+    if token is None and listen_host not in LOOPBACK_HOSTS:
+        # The source address alone is not authentication off the loopback.
+        sys.exit("CHATGPT_NATIVE_TOKEN_FILE is required on a non-loopback address")
     web.run_app(
         create_app(
             Path(os.environ.get("CHATGPT_NATIVE_NOVNC_ROOT", str(ROOT))),
             peers,
             int(os.environ.get("CHATGPT_NATIVE_VNC_PORT", "5901")),
             vnc_socket=os.environ.get("CHATGPT_NATIVE_VNC_SOCKET"),
+            token=token,
         ),
-        host=os.environ.get("CHATGPT_NATIVE_LISTEN_HOST", "127.0.0.1"),
+        host=listen_host,
         port=int(os.environ.get("CHATGPT_NATIVE_LISTEN_PORT", "6081")),
         print=None,
     )

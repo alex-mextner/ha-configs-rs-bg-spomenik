@@ -96,7 +96,7 @@ plain copies, and refuses to overwrite local patches.
 | `submodules/xtend_tuya` | `custom_components/xtend_tuya` | `azerty9971/xtend_tuya` | tag `v4.4.7` |
 | `submodules/YandexDialogs` | `custom_components/yandex_dialogs` | `AlexxIT/YandexDialogs` | tag `v1.3.2` |
 | `submodules/yandex_smart_home` | `custom_components/yandex_smart_home` | `dext0r/yandex_smart_home` | tag `v1.1.2` |
-| `submodules/YandexStation` | `custom_components/yandex_station` | `alex-mextner/YandexStation` | branch `local/ha-3.22.3-remote-announcements-20261118` |
+| `submodules/YandexStation` | `custom_components/yandex_station` | `alex-mextner/YandexStation` | protected branch `local/ha-3.22.3-remote-announcements-20261118` |
 | `submodules/hass-ingress-fork` | `custom_components/ingress` | `alex-mextner/hass_ingress` | protected branch `local-patches` |
 
 ### Rules

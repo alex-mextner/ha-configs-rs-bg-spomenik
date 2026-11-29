@@ -24,7 +24,7 @@ def command(*args: str, **kwargs: Any) -> subprocess.CompletedProcess:
 
 
 def disable_legacy_service() -> bool:
-    """Disable the old separate session only when its unit actually exists."""
+    """Disable the old separate session only when its unit is installed and usable."""
     result = subprocess.run(
         [  # noqa: S607 - preserve caller PATH lookup
             "systemctl",
@@ -40,6 +40,11 @@ def disable_legacy_service() -> bool:
         timeout=15,
         check=False,
     )
+    # Masking blocks starts but neither stops a running unit nor can be undone by
+    # `disable`: stop it so it cannot keep the bridge port.
+    if result.stdout.strip() == "masked":
+        command("systemctl", "--user", "stop", "chatgpt-native-ha.service")
+        return False
     if result.stdout.strip() == "not-found":
         return False
     if result.returncode or result.stdout.strip() != "loaded":
@@ -49,8 +54,8 @@ def disable_legacy_service() -> bool:
     return True
 
 
-def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR0915 - existing sequential installer
-    """Install and enable the physical-desktop bridge services."""
+def validate_arguments(listen: str, peer: str, port: int) -> str:
+    """Reject unsafe arguments before any change; return the canonical peer."""
     if os.getuid() == 0:
         message = "Run this installer as the logged-in desktop user, not root"
         raise RuntimeError(message)
@@ -62,14 +67,12 @@ def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR091
     if not 1 <= port <= MAX_PORT:
         message = "Invalid bridge port"
         raise ValueError(message)
-    os.umask(0o077)
-    source = Path(__file__).resolve().parent
-    base = Path.home() / ".local/share/ha-physical-desktop"
-    config = Path.home() / ".config/ha-physical-desktop"
-    units = Path.home() / ".config/systemd/user"
-    for directory in (base, config, units):
-        directory.mkdir(parents=True, exist_ok=True)
-    config.chmod(0o700)
+    return str(ipaddress.ip_address(peer))
+
+
+def require_dependencies(base: Path) -> None:
+    """Fail before any service change when a runtime dependency is absent."""
+    gui = Path.home() / ".local/share/chatgpt-native-ha/gui-runtime/root"
     dependencies = [
         base / "runtime/usr/bin/xfreerdp",
         Path("/usr/bin/bwrap"),
@@ -78,9 +81,6 @@ def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR091
         Path("/usr/bin/openssl"),
         Path("/usr/bin/python3"),
         Path("/usr/libexec/gnome-remote-desktop-daemon"),
-    ]
-    gui = Path.home() / ".local/share/chatgpt-native-ha/gui-runtime/root"
-    dependencies += [
         gui / "usr/bin/Xvfb",
         gui / "usr/bin/x11vnc",
         gui / "usr/share/novnc/vnc.html",
@@ -89,6 +89,10 @@ def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR091
         if not item.exists():
             message = f"Required desktop runtime dependency is absent: {item}"
             raise RuntimeError(message)
+
+
+def back_up_state(base: Path, config: Path, units: Path) -> Path:
+    """Snapshot RDP settings, keyring credentials and replaced files privately."""
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     backup = base / "backups" / stamp
     backup.mkdir(parents=True, exist_ok=True)
@@ -131,13 +135,11 @@ def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR091
         if path.exists():
             shutil.copy2(path, backup / name)
     (backup / "files.json").write_text(json.dumps(saved_files, indent=2))
-    # Stop the old daemon before changing RDP settings; daemon-reload alone
-    # does not move a running process into the private network namespace.
-    command("systemctl", "--user", "stop", "gnome-remote-desktop.service")
-    for name in ("session.py", "run.sh"):
-        shutil.copy2(source / name, base / name)
-    shutil.copy2(source.parent / "chatgpt-native/bridge.py", base / "bridge.py")
-    (base / "run.sh").chmod(0o700)
+    return backup
+
+
+def provision_secrets(config: Path) -> tuple[Path, Path, Path, Path]:
+    """Create or keep the RDP credentials, bridge token and pinned certificate."""
     credentials = config / "credentials.json"
     if not credentials.exists():
         credentials.write_text(
@@ -149,6 +151,10 @@ def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR091
             )
         )
     credentials.chmod(0o600)
+    token = config / "bridge-token"
+    if not token.exists() or not token.read_text().strip():
+        token.write_text(secrets.token_urlsafe(36))
+    token.chmod(0o600)
     cert, key = config / "tls.crt", config / "tls.key"
     if not cert.exists() or not key.exists():
         command(
@@ -170,22 +176,37 @@ def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR091
             stderr=subprocess.DEVNULL,
         )
     key.chmod(0o600)
+    return credentials, token, cert, key
+
+
+def write_units(source: Path, units: Path) -> None:
+    """Install the GNOME drop-in and the bridge service unit."""
     dropins = units / "gnome-remote-desktop.service.d"
     dropins.mkdir(parents=True, exist_ok=True)
-    dropin = dropins / "ha-private-desktop.conf"
-    if dropin.exists():
-        shutil.copy2(dropin, backup / dropin.name)
-    shutil.copy2(source / "gnome-service.conf", dropin)
+    shutil.copy2(source / "gnome-service.conf", dropins / "ha-private-desktop.conf")
     shutil.copy2(
         source / "ha-physical-desktop-web.service",
         units / "ha-physical-desktop-web.service",
     )
+
+
+def write_bridge_env(
+    config: Path, listen: str, peer: str, port: int, token: Path
+) -> None:
+    """Write the bridge settings; the token itself stays in its own 0600 file."""
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
     (config / "bridge.env").write_text(
-        f"CHATGPT_NATIVE_LISTEN_HOST={listen}\nCHATGPT_NATIVE_LISTEN_PORT={port}\nCHATGPT_NATIVE_ALLOWED_PEERS={peer}\nCHATGPT_NATIVE_VNC_SOCKET={runtime}/ha-physical-desktop/vnc.sock\n"
+        f"CHATGPT_NATIVE_LISTEN_HOST={listen}\n"
+        f"CHATGPT_NATIVE_LISTEN_PORT={port}\n"
+        f"CHATGPT_NATIVE_ALLOWED_PEERS={peer}\n"
+        f"CHATGPT_NATIVE_VNC_SOCKET={runtime}/ha-physical-desktop/vnc.sock\n"
+        f"CHATGPT_NATIVE_TOKEN_FILE={token}\n"
     )
     (config / "bridge.env").chmod(0o600)
-    command("systemctl", "--user", "daemon-reload")
+
+
+def configure_rdp(credentials: Path, cert: Path, key: Path) -> None:
+    """Point GNOME Desktop Sharing at the pinned certificate and credentials."""
     command("grdctl", "rdp", "set-tls-cert", str(cert))
     command("grdctl", "rdp", "set-tls-key", str(key))
     data = json.loads(credentials.read_text())
@@ -209,6 +230,33 @@ def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR091
     command("grdctl", "rdp", "disable-port-negotiation")
     command("grdctl", "rdp", "disable-view-only")
     command("grdctl", "rdp", "enable")
+
+
+def install(listen: str, peer: str, port: int) -> None:
+    """Install and enable the physical-desktop bridge services."""
+    peer = validate_arguments(listen, peer, port)
+    os.umask(0o077)
+    source = Path(__file__).resolve().parent
+    base = Path.home() / ".local/share/ha-physical-desktop"
+    config = Path.home() / ".config/ha-physical-desktop"
+    units = Path.home() / ".config/systemd/user"
+    for directory in (base, config, units):
+        directory.mkdir(parents=True, exist_ok=True)
+    config.chmod(0o700)
+    require_dependencies(base)
+    backup = back_up_state(base, config, units)
+    # Stop the old daemon before changing RDP settings; daemon-reload alone
+    # does not move a running process into the private network namespace.
+    command("systemctl", "--user", "stop", "gnome-remote-desktop.service")
+    for name in ("session.py", "run.sh"):
+        shutil.copy2(source / name, base / name)
+    shutil.copy2(source.parent / "chatgpt-native/bridge.py", base / "bridge.py")
+    (base / "run.sh").chmod(0o700)
+    credentials, token, cert, key = provision_secrets(config)
+    write_units(source, units)
+    write_bridge_env(config, listen, peer, port, token)
+    command("systemctl", "--user", "daemon-reload")
+    configure_rdp(credentials, cert, key)
     command(
         "systemctl",
         "--user",
@@ -221,7 +269,9 @@ def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR091
         disable_legacy_service()
     command("systemctl", "--user", "restart", "ha-physical-desktop-web.service")
     print(  # noqa: T201 - CLI result
-        f"Physical desktop services installed. Previous configuration: {backup}"
+        f"Physical desktop services installed. Previous configuration: {backup}\n"
+        f"Put the contents of {token} into the HA config's chatgpt_native.local.json "
+        'as {"backend_url": "http://<ubuntu-tailnet-ip>:6081", "backend_token": "..."}.'
     )
 
 

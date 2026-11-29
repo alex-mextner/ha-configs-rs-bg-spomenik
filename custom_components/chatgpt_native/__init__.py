@@ -1,11 +1,13 @@
 """Expose the host's separate native GUI through existing HA administrator auth."""
 
 import asyncio
+import json
+import logging
 from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
-from aiohttp import WSMsgType, web
+from aiohttp import ClientError, WSMsgType, web
 from homeassistant.auth.models import User
 from homeassistant.components import panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
@@ -14,8 +16,15 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
+_LOGGER = logging.getLogger(__name__)
+
 BASE = "/api/chatgpt_native"
 DEFAULT_BACKEND = "http://127.0.0.1:6081"
+TOKEN_HEADER = "X-ChatGPT-Native-Token"  # noqa: S105 - header name, not a secret
+# Optional per-host override beside secrets.yaml (gitignored). A shared package
+# cannot name a secret that one host lacks: a missing !secret stops HA's whole
+# configuration load, while a missing file simply keeps the safe default below.
+LOCAL_CONFIG = "chatgpt_native.local.json"
 CONFIG_SCHEMA = vol.Schema(
     {
         "chatgpt_native": vol.Schema(
@@ -26,7 +35,24 @@ CONFIG_SCHEMA = vol.Schema(
     },
     extra=vol.ALLOW_EXTRA,
 )
+LOCAL_SCHEMA = vol.Schema(
+    {
+        vol.Optional("backend_url"): cv.url,
+        vol.Optional("backend_token"): vol.Match(r"^[A-Za-z0-9_-]{16,}\Z"),
+    }
+)
 COOKIE = "ha_ingress_session"
+
+
+def load_local_override(path: Path) -> dict[str, str]:
+    """Read the host-local backend override; absent or invalid keeps the default."""
+    try:
+        return LOCAL_SCHEMA(json.loads(path.read_text()))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, vol.Invalid) as exc:
+        _LOGGER.warning("Ignoring unusable %s: %s", path.name, exc)
+        return {}
 
 
 async def require_admin(hass: HomeAssistant, session: str) -> User:
@@ -79,23 +105,45 @@ class GUIView(HomeAssistantView):
     name = "api:chatgpt_native:gui"
     requires_auth = False
 
-    def __init__(self, hass: HomeAssistant, backend: str = DEFAULT_BACKEND) -> None:
-        """Store the HA instance."""
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        backend: str = DEFAULT_BACKEND,
+        token: str | None = None,
+    ) -> None:
+        """Store the HA instance, backend address and optional backend token."""
         self.hass = hass
         self.client = async_get_clientsession(hass)
         self.backend = backend.rstrip("/")
+        self.headers = {TOKEN_HEADER: token} if token else {}
+        self.backend_failing = False
+
+    def unavailable(self, exc: Exception) -> web.HTTPServiceUnavailable:
+        """Report a backend failure once per outage (a wrong token shows here too)."""
+        if not self.backend_failing:
+            _LOGGER.warning("ChatGPT Native desktop backend unavailable: %s", exc)
+            self.backend_failing = True
+        return web.HTTPServiceUnavailable(text="Desktop is unavailable")
 
     async def get(self, request: web.Request, path: str) -> web.StreamResponse:
         """Authorize before serving any asset or upgrading a WebSocket."""
         session = request.cookies.get(COOKIE, "")
         await require_admin(self.hass, session)
-        # Relative assets only; the backend address is fixed, never user supplied.
+        # Relative assets only; the backend address comes from admin-owned config.
         if path.startswith("/") or ".." in path.split("/"):
             raise web.HTTPBadRequest
         url = self.backend + "/" + path
         if path == "websockify":
             ws = web.WebSocketResponse(protocols=["binary"])
-            async with self.client.ws_connect(url, protocols=["binary"]) as upstream:
+            try:
+                upstream = await self.client.ws_connect(
+                    url, protocols=["binary"], headers=self.headers
+                )
+            except (ClientError, TimeoutError) as exc:
+                # A stopped desktop is an expected state; the panel retries.
+                raise self.unavailable(exc) from exc
+            self.backend_failing = False
+            async with upstream:
                 await ws.prepare(request)
 
                 async def relay(source: Any, target: Any) -> None:
@@ -123,25 +171,42 @@ class GUIView(HomeAssistantView):
                     await asyncio.gather(*tasks, return_exceptions=True)
                     await ws.close()
             return ws
-        async with self.client.get(
-            url, params=request.query, allow_redirects=False
-        ) as upstream:
-            return web.Response(
-                body=await upstream.read(),
-                status=upstream.status,
-                headers={
-                    "Content-Type": upstream.headers.get(
-                        "Content-Type", "application/octet-stream"
-                    ),
-                    "Cache-Control": "no-store",
-                },
-            )
+        try:
+            async with self.client.get(
+                url, params=request.query, headers=self.headers, allow_redirects=False
+            ) as upstream:
+                body = await upstream.read()
+                if upstream.status in {401, 403}:
+                    # The bridge refused our token: a configuration error, not content.
+                    msg = f"bridge refused the request (HTTP {upstream.status})"
+                    raise self.unavailable(RuntimeError(msg))
+                self.backend_failing = False
+                return web.Response(
+                    body=body,
+                    status=upstream.status,
+                    headers={
+                        "Content-Type": upstream.headers.get(
+                            "Content-Type", "application/octet-stream"
+                        ),
+                        "Cache-Control": "no-store",
+                    },
+                )
+        except (ClientError, TimeoutError) as exc:
+            raise self.unavailable(exc) from exc
 
 
-async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the protected proxy and administrator sidebar panel."""
+    settings = {
+        **config["chatgpt_native"],
+        **await hass.async_add_executor_job(
+            load_local_override, Path(hass.config.path(LOCAL_CONFIG))
+        ),
+    }
     hass.http.register_view(SessionView(hass))
-    hass.http.register_view(GUIView(hass, _config["chatgpt_native"]["backend_url"]))
+    hass.http.register_view(
+        GUIView(hass, settings["backend_url"], settings.get("backend_token"))
+    )
     await hass.http.async_register_static_paths(
         [
             StaticPathConfig(

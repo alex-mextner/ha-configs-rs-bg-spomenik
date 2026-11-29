@@ -4,13 +4,21 @@ The `Ubuntu Desktop` and `ChatGPT Native` sidebar panels now display the **exist
 
 ## Topology
 
-HA runs on `odroidn2` (`<odroid-tailnet-ip>`). Its existing administrator-authenticated `/api/chatgpt_native/*` proxy reaches `home` (`<ubuntu-tailnet-ip>:6081`). The host bridge accepts only the configured Odroid source IP and connects to a mode-0600 Unix socket under `/run/user/1000/ha-physical-desktop`.
+HA runs on `odroidn2` (`<odroid-tailnet-ip>`). Its existing administrator-authenticated `/api/chatgpt_native/*` proxy reaches `home` (`<ubuntu-tailnet-ip>:6081`). The host bridge accepts only the configured Odroid source IP **and** a per-install shared token (`X-ChatGPT-Native-Token`, compared in constant time on every route), then connects to a mode-0600 Unix socket under `/run/user/1000/ha-physical-desktop`.
 
-The addresses in this document are placeholders: `<odroid-tailnet-ip>` is the Odroid's Tailscale address and `<ubuntu-tailnet-ip>` is the desktop host's. `packages/chatgpt_native.yaml` takes the backend URL from the Home Assistant secret `chatgpt_native_backend_url` (for example `http://<ubuntu-tailnet-ip>:6081`); add it to the Odroid's `secrets.yaml` before deploying this configuration.
+The addresses in this document are placeholders: `<odroid-tailnet-ip>` is the Odroid's Tailscale address and `<ubuntu-tailnet-ip>` is the desktop host's. The source IP alone is not enough: every container on the Odroid is masqueraded to the same address, so any of them could otherwise open the desktop without HA authentication.
+
+The backend address and token are per host and live in `chatgpt_native.local.json` in the HA config directory (next to `secrets.yaml`; gitignored, keep it mode 0600):
+
+```json
+{"backend_url": "http://<ubuntu-tailnet-ip>:6081", "backend_token": "<contents of ~/.config/ha-physical-desktop/bridge-token on the desktop host>"}
+```
+
+`packages/chatgpt_native.yaml` deliberately contains no `!secret`: a secret missing on one host would stop Home Assistant's whole configuration load. Without the file the integration uses `http://127.0.0.1:6081` and no token, so the panel shows an unavailable desktop (HTTP 503) instead of breaking HA. Reload the integration by restarting HA after creating or changing the file. The installer creates `bridge-token` (0600) on first run and keeps it on reruns; delete it and rerun the installer to rotate it. Anyone who can read the HA config directory or the token file on the desktop host can reach the desktop, so keep both private.
 
 GNOME Desktop Sharing, FreeRDP and the VNC transport run together in a Bubblewrap network namespace. The RDP listener on 3390 and VNC listener on 5902 do **not** exist in the host network namespace, LAN or Tailnet. GNOME uses `mirror-primary`, not `--headless` or Remote Login. FreeRDP renders that live desktop into an Xvfb transport surface (`:110`), exported through noVNC. Xvfb is not a second user desktop: it has no window manager, app launcher or separate account/profile.
 
-RDP uses a generated password stored privately in the desktop user's keyring and `~/.config/ha-physical-desktop/credentials.json` (0600). Passwords go through stdin, not process arguments or logs. The local RDP certificate is pinned by SHA-256. VNC has no second password because it is reachable only through the private Unix socket and the existing HA administrator proxy.
+RDP uses a generated password stored privately in the desktop user's keyring and `~/.config/ha-physical-desktop/credentials.json` (0600). Passwords go through stdin, not process arguments or logs. The local RDP certificate is pinned by SHA-256. VNC has no second password because it is reachable only through the private Unix socket, the bridge that requires the shared token, and the existing HA administrator proxy.
 
 ## Installation and restart
 
@@ -33,7 +41,7 @@ From the checked-out repository on the desktop host:
 python3 scripts/physical-desktop/install.py --listen <ubuntu-tailnet-ip> --peer <odroid-tailnet-ip>
 ```
 
-The installer backs up previous settings, installs user services, preserves generated credentials on reruns and disables the superseded `chatgpt-native-ha` service when replacing port 6081. No HA restart is needed to switch the stream. HA panel JavaScript is a tracked static file; reload the HA page after deploying a changed panel script.
+The installer backs up previous settings, installs user services, preserves generated credentials and the bridge token on reruns and stops the superseded `chatgpt-native-ha` service (disabling it unless it is masked) when replacing port 6081. The stream switches when the bridge restarts; HA needs a restart only to read a new or changed `chatgpt_native.local.json`, and until then the bridge answers 403 and the panel shows the desktop as unavailable. HA panel JavaScript is a tracked static file; reload the HA page after deploying a changed panel script.
 
 Services:
 

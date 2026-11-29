@@ -56,12 +56,13 @@ known_devices.yaml
 
 # Secrets and credentials
 secrets.yaml
+chatgpt_native.local.json
 .env
 
 # HACS-managed submodule integrations: custom_components/<domain> is a plain
-# rsync copy of submodules/<repo>/custom_components/<domain>, not a symlink
-# and not tracked here — the submodule is the source of truth. See
-# scripts/sync-submodule-to-custom-components.sh and AGENTS.md.
+# copy of the pinned submodules/<repo>/custom_components/<domain> (not a symlink,
+# not tracked here), deployed by scripts/ha_setup_integrations.py and the
+# tracked Git hooks. See docs/git-managed-integration-updates.md.
 custom_components/xtend_tuya/
 custom_components/mcp_server_http_transport/
 custom_components/yandex_station/

@@ -43,6 +43,16 @@ def test_absent_legacy_unit_does_not_abort_fresh_setup(systemctl, monkeypatch) -
     assert "disable" not in systemctl.read_text()
 
 
+def test_masked_legacy_unit_is_stopped_but_does_not_abort_setup(
+    systemctl, monkeypatch
+) -> None:
+    monkeypatch.setenv("LOAD_STATE", "masked")
+    assert installer().disable_legacy_service() is False
+    log = systemctl.read_text()
+    assert "stop chatgpt-native-ha.service" in log
+    assert "disable" not in log
+
+
 def test_existing_legacy_unit_is_disabled(systemctl, monkeypatch) -> None:
     monkeypatch.setenv("LOAD_STATE", "loaded")
     assert installer().disable_legacy_service() is True
@@ -174,3 +184,33 @@ def test_previous_keyring_credentials_are_preserved_privately(simulated_host) ->
     assert calls.index(("grdctl", "status", "--show-credentials")) < next(
         i for i, c in enumerate(calls) if c[:3] == ("grdctl", "rdp", "set-credentials")
     )
+
+
+def test_bridge_token_is_private_and_survives_a_rerun(simulated_host) -> None:
+    mod, _, config, _, _ = simulated_host
+    mod.install("192.0.2.10", "192.0.2.20", 6082)
+    token = config / "bridge-token"
+    first = token.read_text()
+    assert len(first) >= 32
+    assert token.stat().st_mode & 0o777 == 0o600
+    mod.install("192.0.2.10", "192.0.2.20", 6082)
+    assert token.read_text() == first
+    assert f"CHATGPT_NATIVE_TOKEN_FILE={token}\n" in (config / "bridge.env").read_text()
+    assert first not in (config / "bridge.env").read_text()
+
+
+def test_peer_is_written_in_canonical_form(simulated_host) -> None:
+    mod, _, config, _, _ = simulated_host
+    mod.install("192.0.2.10", "2001:0DB8:0:0:0:0:0:1", 6082)
+    assert (
+        "CHATGPT_NATIVE_ALLOWED_PEERS=2001:db8::1\n"
+        in (config / "bridge.env").read_text()
+    )
+
+
+def test_empty_bridge_token_is_replaced_on_rerun(simulated_host) -> None:
+    mod, _, config, _, _ = simulated_host
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "bridge-token").write_text("\n")
+    mod.install("192.0.2.10", "192.0.2.20", 6082)
+    assert len((config / "bridge-token").read_text().strip()) >= 32

@@ -55,6 +55,7 @@
     "submodule": "submodules/YandexStation",
     "repository": "alex-mextner/YandexStation",
     "branch": "local/ha-3.22.3-remote-announcements-20261118",
+    "protected_branch": "local/ha-3.22.3-remote-announcements-20261118",
     "aliases": [
       "AlexxIT/YandexStation"
     ]
@@ -71,11 +72,6 @@
   "fish_audio": {
     "submodule": "submodules/fish-audio-ru",
     "repository": "alex-mextner/ha-fish-audio-ru",
-    "branch": "main"
-  },
-  "mass": {
-    "submodule": "submodules/hass-music-assistant",
-    "repository": "music-assistant/hass-music-assistant",
     "branch": "main"
   },
   "dhcp_monitor": {

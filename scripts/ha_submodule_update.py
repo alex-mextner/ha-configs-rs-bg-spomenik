@@ -22,8 +22,78 @@ import tarfile
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Never, overload
+from typing import Literal, overload
 from uuid import uuid4
+
+# Resolved once, before any PATH change: a checkout's files never choose Git.
+GIT = shutil.which("git") or "git"
+
+
+class UpdateInterruptedError(BaseException):
+    """SIGTERM before the transaction; no `except Exception` may swallow it."""
+
+
+class Termination:
+    """SIGTERM policy: abort while nothing is changed, hold during a transaction."""
+
+    deferred = False
+    pending = False
+
+
+def interrupted(_signum: int, _frame: object) -> None:
+    """Abort while nothing is changed; never interrupt Git and file moves halfway."""
+    if Termination.deferred:
+        # Remembered, so a multi-integration run stops after this transaction.
+        Termination.pending = True
+        return
+    msg = "Update interrupted; the deployment was not changed"
+    raise UpdateInterruptedError(msg)
+
+
+def defer_termination() -> None:
+    """Hold SIGTERM from the first checkout; only commit and rollback remain."""
+    Termination.deferred = True
+
+
+def release_termination() -> None:
+    """Re-enable aborting: the transaction is committed or rolled back."""
+    Termination.deferred = False
+
+
+def git_environment() -> dict[str, str]:
+    """Environment for Git without the repository variables a hook exports."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    # Git exports repository-local variables to hooks. A nested -C must not
+    # reuse the parent merge's temporary index or object database.
+    for key in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+    ):
+        env.pop(key, None)
+    return env
+
+
+def scanner_directory(path: Path) -> Path | None:
+    """Return the provisioned scanner directory, never one inside a submodule."""
+    tools = path / ".tools/bin"
+    if not (tools / "gitleaks").is_file():
+        return None
+    # A submodule's tree is third-party content and must never extend the
+    # executable search path; Git itself knows whether this is one.
+    superproject = subprocess.run(  # noqa: S603 - fixed git argv, no shell
+        [GIT, "-C", str(path), "rev-parse", "--show-superproject-working-tree"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=git_environment(),
+        check=False,
+    )
+    return None if superproject.stdout.strip() else tools
 
 
 @overload
@@ -57,24 +127,12 @@ def git(
     path: Path, *args: str, binary: bool = False, optional: bool = False
 ) -> str | bytes | None:
     """Run Git in a sanitized environment and return stripped text or raw bytes."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    # Git exports repository-local variables to hooks. A nested -C must not
-    # reuse the parent merge's temporary index or object database.
-    for key in (
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_PREFIX",
-    ):
-        env.pop(key, None)
-    tools = path / ".tools/bin"
-    if (tools / "gitleaks").is_file():
+    env = git_environment()
+    tools = scanner_directory(path)
+    if tools:
         env["PATH"] = str(tools) + os.pathsep + env.get("PATH", os.defpath)
     command = [
-        "git",
+        GIT,
         "-c",
         "user.name=Home Assistant",
         "-c",
@@ -83,14 +141,18 @@ def git(
         str(path),
         *args,
     ]
-    result = subprocess.run(  # noqa: S603 - fixed git argv, no shell
-        command,
-        capture_output=True,
-        text=not binary,
-        timeout=120,
-        env=env,
-        check=False,
-    )
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed git argv, no shell
+            command,
+            capture_output=True,
+            text=not binary,
+            timeout=120,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        msg = f"Git {args[0]} timed out after {exc.timeout:.0f}s"
+        raise RuntimeError(msg) from exc
     if result.returncode:
         if optional:
             return None
@@ -171,6 +233,26 @@ def verify_deployed(
             raise RuntimeError(msg)
 
 
+def roll_back(
+    submodule: Path, before: str, deployed: Path, backup: Path, *, replaced: bool
+) -> list[str]:
+    """Restore the deployment first, then the checkout; no step skips the other."""
+    problems = []
+    original = backup / "original"
+    try:
+        if replaced:
+            deployed.replace(backup / "failed-deployment")
+        if original.exists() or original.is_symlink():
+            original.replace(deployed)
+    except OSError as exc:
+        problems.append(f"deployment: {exc}")
+    try:
+        git(submodule, "checkout", "--detach", before)
+    except RuntimeError as exc:
+        problems.append(f"checkout: {exc}")
+    return problems
+
+
 def install(  # noqa: C901, PLR0913, PLR0912, PLR0915 - existing transactional flow
     *,
     root: Path,
@@ -229,7 +311,15 @@ def install(  # noqa: C901, PLR0913, PLR0912, PLR0915 - existing transactional f
                 f"{domain}: submodule is dirty; preserve or commit local patches first"
             )
             raise RuntimeError(msg)
-        if git(root, "diff", "--cached", "--name-only", "--", subpath):
+        if git(
+            root,
+            "diff",
+            "--cached",
+            "--ignore-submodules=none",
+            "--name-only",
+            "--",
+            subpath,
+        ):
             msg = "Submodule pointer has staged work; refusing to overwrite it"
             raise RuntimeError(msg)
         before = git(submodule, "rev-parse", "HEAD")
@@ -320,6 +410,7 @@ def install(  # noqa: C901, PLR0913, PLR0912, PLR0915 - existing transactional f
                 raise RuntimeError(msg)
             if (
                 not pinned
+                and not commit_version
                 and policy.get("protected_branch")
                 and re.match(r"^v?[0-9]", ref)
                 and str(manifest["version"]).lstrip("v") != ref.lstrip("v")
@@ -404,6 +495,7 @@ def install(  # noqa: C901, PLR0913, PLR0912, PLR0915 - existing transactional f
             )
             original = backup / "original"
             replaced = False
+            defer_termination()
             try:
                 git(submodule, "checkout", "--detach", target)
                 if not tracked_link:
@@ -424,13 +516,20 @@ def install(  # noqa: C901, PLR0913, PLR0912, PLR0915 - existing transactional f
                         "--",
                         subpath,
                     )
-            except Exception:
-                git(submodule, "checkout", "--detach", before)
-                if replaced:
-                    deployed.replace(backup / "failed-deployment")
-                if original.exists() or original.is_symlink():
-                    original.replace(deployed)
+            except Exception as error:
+                problems = roll_back(
+                    submodule, before, deployed, backup, replaced=replaced
+                )
+                if problems:
+                    msg = (
+                        "Rollback incomplete ("
+                        + "; ".join(problems)
+                        + f"); the previous deployment is kept in {backup}"
+                    )
+                    raise RuntimeError(msg) from error
                 raise
+            finally:
+                release_termination()
             return {
                 "managed": True,
                 "domain": domain,
@@ -483,10 +582,6 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    def interrupted(_signum: int, _frame: object) -> Never:
-        msg = "Update interrupted; rollback requested"
-        raise RuntimeError(msg)
-
     signal.signal(signal.SIGTERM, interrupted)
     try:
         run_as_owner(args.root)
@@ -503,7 +598,7 @@ def main() -> int:
                 )
             )
         )
-    except Exception as exc:  # noqa: BLE001 - CLI reports every failure and exits 1
+    except (Exception, UpdateInterruptedError) as exc:  # noqa: BLE001 - CLI reports every failure and exits 1
         print(json.dumps({"error": str(exc)}), file=sys.stderr)  # noqa: T201
         return 1
     else:

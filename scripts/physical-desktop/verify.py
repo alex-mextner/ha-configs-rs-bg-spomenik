@@ -107,6 +107,11 @@ class RFB:
             await asyncio.sleep(0.08)
 
 
+def overview_path(image: Path) -> Path:
+    """Name the overview capture beside the first one without overwriting it."""
+    return image.with_name(f"{image.stem}-overview.png")
+
+
 async def run(args: argparse.Namespace) -> None:
     """Capture the framebuffer and optionally verify keyboard input."""
     values = {}
@@ -139,12 +144,13 @@ async def run(args: argparse.Namespace) -> None:
             rfb = RFB(ws)
             name = await rfb.start()
             before = await rfb.frame()
-            save_private(before, args.output.with_suffix(".png"))
+            image = args.output.with_suffix(".png")
+            save_private(before, image)
             result = {
                 "desktop": name,
                 "width": rfb.width,
                 "height": rfb.height,
-                "image": str(args.output.with_suffix(".png")),
+                "image": str(image),
             }
             if args.input_test:
                 try:
@@ -153,12 +159,7 @@ async def run(args: argparse.Namespace) -> None:
                     )  # Super: open GNOME overview, no typing into any application.
                     await asyncio.sleep(1)
                     after = await rfb.frame()
-                    save_private(
-                        after,
-                        args.output.with_name(
-                            args.output.name + "-overview"
-                        ).with_suffix(".png"),
-                    )
+                    save_private(after, overview_path(image))
                     result["input_changed_screen"] = (
                         ImageChops.difference(before, after).getbbox() is not None
                     )
@@ -166,9 +167,9 @@ async def run(args: argparse.Namespace) -> None:
                         error = "Super key did not change the physical desktop"
                         raise RuntimeError(error)
                 finally:
-                    await rfb.key(
-                        0xFF1B
-                    )  # Escape restores the previously focused window.
+                    # Escape closes the overview; never send it to an unchanged desktop.
+                    if result.get("input_changed_screen", True):
+                        await rfb.key(0xFF1B)
             print(json.dumps(result, indent=2))  # noqa: T201 - CLI result
 
 

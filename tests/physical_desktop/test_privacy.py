@@ -40,3 +40,9 @@ def test_snapshot_does_not_follow_an_existing_symlink(tmp_path) -> None:
     mod.save_private(Image.new("RGB", (2, 2)), target)
     assert victim.read_text() == "keep"
     assert not target.is_symlink()
+
+
+def test_overview_capture_never_overwrites_the_first_screenshot(tmp_path) -> None:
+    mod = verifier()
+    first = tmp_path / "shot.png"
+    assert mod.overview_path(first) == tmp_path / "shot-overview.png"
