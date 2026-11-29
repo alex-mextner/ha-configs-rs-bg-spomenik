@@ -89,7 +89,7 @@ class NativeRelayTests(unittest.TestCase):
         """Exec the actual driver as the exact child authenticated by the relay."""
         with tempfile.TemporaryDirectory(prefix="airplay-native-relay-") as name:
             folder = Path(name)
-            fixture = make_fixture(folder)
+            fixture = make_fixture(folder, mode)
             binary = str(Path(os.environ["UXPLAY_FIXTURE_BIN"]).resolve())
             wrapper = folder / "receiver-fixture"
             wrapper.write_text(
@@ -178,7 +178,13 @@ class NativeRelayTests(unittest.TestCase):
 
     def test_real_callbacks_reach_kodi_http_as_synchronized_audio_video(self) -> None:
         """Catch protocol, peer credentials, early close and mux/HTTP integration defects."""
-        transport = self.exercise("mirror")
+        self._verify_audio_video(self.exercise("mirror"))
+
+    def test_real_aac_eld_callbacks_reach_http_with_audio(self) -> None:
+        """Exercise the iPhone audio format through both actual production layers."""
+        self._verify_audio_video(self.exercise("eld"))
+
+    def _verify_audio_video(self, transport: bytes) -> None:
         with tempfile.TemporaryDirectory(prefix="airplay-http-demux-") as name:
             source = Path(name) / "actual-http.ts"
             source.write_bytes(transport)
