@@ -111,10 +111,10 @@
   "reviewed_images": [
     "aframe-final-timeline-1.jpg",
     "aframe-final-timeline-2.jpg",
-    "fireplace-confirm/review/aframe-winter-house-90m-field-cache-final-3459.278-audio-pairs.jpg",
-    "fireplace-confirm/review/aframe-winter-house-90m-field-cache-final-3.75-native-pairs.jpg",
-    "cache-identity/review/aframe-winter-house-90m-field-cache-audio-identity-10-identity.jpg",
-    "cache-identity/review/aframe-winter-house-90m-field-cache-audio-identity-40-identity.jpg"
+    "cache-aframe-field-46232480739/fireplace-field-cache-page-1-46232480739-1/fireplace-confirm/review/aframe-winter-house-90m-field-cache-final-3459.278-audio-pairs.jpg",
+    "cache-aframe-field-46232480739/fireplace-field-cache-page-0-46232480739-1/fireplace-confirm/review/aframe-winter-house-90m-field-cache-final-3.75-native-pairs.jpg",
+    "cache-aframe-field-46232480739/fireplace-field-cache-build-46232480739/cache-identity/review/aframe-winter-house-90m-field-cache-audio-identity-10-identity.jpg",
+    "cache-aframe-field-46232480739/fireplace-field-cache-build-46232480739/cache-identity/review/aframe-winter-house-90m-field-cache-audio-identity-40-identity.jpg"
   ],
   "original_uploaded_audio": {
     "admitted": false,
@@ -128,5 +128,16 @@
     "The soundtrack is a separate nonsynchronous real field recording by MoneySavingVideos/hansendex, CC-BY-NC4.0 for this private home cache, not the camera original sound.",
     "Requested5400-second prefix ends at copied packet boundary5400.061333seconds; the whole finished file was audited.",
     "Peak inputs plus output2023385719bytes stayed below unchanged2GiB guard. Complete3-hour output would not fit together with required source inputs."
-  ]
+  ],
+  "review_image_alignment": "Paths are relative to the retained research directory. The audio image filename retains the coarse proposal 3459.278; its waveforms are plotted with the refined offset_samples value, corresponding to the reported 3459.2808125-second lag.",
+  "target_integrity_verification": {
+    "receipt": "cache-aframe-field-46232480739/odroid-transfer-receipt.json",
+    "sha256": "b4ac0d61ca0e28af2dbc5ac6bc234e45c19ebd06e21bb0854c7f9cbd0ee98453",
+    "interpretation": "An ordinary full-file SHA256 read immediately after transfer on Odroid; no forced cache flush or cold-read claim. The measured duration is below the unchanged 45-second source-preparation allowance.",
+    "verified_at": "2026-11-29T06:43:11.967879+00:00",
+    "file_sha256": "565f6a09ce6897c5f65a369e4ca8273db58a8a9db1e1f749ef979ddddc16a6f2",
+    "bytes": 665862371,
+    "sha256_elapsed_seconds": 20.567219028947875,
+    "future_live_path": "/home/ultra/KodiLibrary/Ambience/aframe-winter-house-90m-real-fire-sound-native-h264.mp4"
+  }
 }

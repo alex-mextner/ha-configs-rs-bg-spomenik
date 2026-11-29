@@ -57,6 +57,16 @@
       "research_relative_path": "cache-aframe-field-46232480739/fireplace-field-cache-page-1-46232480739-1/fireplace-confirm/confirmation-receipt.json",
       "sha256": "2900c92467fcd6711cb97e82542a4929bfc2e0e0740c6edce2413bf2eb662423",
       "bytes": 77994
+    },
+    {
+      "research_relative_path": "cache-fogforest-46230166202/odroid-transfer-receipt.json",
+      "sha256": "5cbed3fe32e071ed32b9b3dcf9631ad27f5d7ded05b3dabb1afd4de256e7255e",
+      "bytes": 565
+    },
+    {
+      "research_relative_path": "cache-aframe-field-46232480739/odroid-transfer-receipt.json",
+      "sha256": "b4ac0d61ca0e28af2dbc5ac6bc234e45c19ebd06e21bb0854c7f9cbd0ee98453",
+      "bytes": 786
     }
   ],
   "scope": "Original receipts are preserved byte-for-byte. Catalog entries bind exact playback-file hashes, verified as inputs before copy-only analysis muxing. Source revisions and manifests remain in each receipt."

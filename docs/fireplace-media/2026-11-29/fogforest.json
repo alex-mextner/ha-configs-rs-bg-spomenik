@@ -109,5 +109,15 @@
     "Room/provenance review uses the full-timeline sampled contact sheet and first-party capture descriptions, together with temporal motion analysis.",
     "Audio was recorded separately by Hear_it_use_it at Beamish Open Air Museum. The finished cache is not the original synchronous or binaural audiovisual take.",
     "The 1800-second requested prefix ends at a 1800.031567-second copied packet boundary, included in the final audit."
-  ]
+  ],
+  "target_integrity_verification": {
+    "receipt": "cache-fogforest-46230166202/odroid-transfer-receipt.json",
+    "sha256": "5cbed3fe32e071ed32b9b3dcf9631ad27f5d7ded05b3dabb1afd4de256e7255e",
+    "interpretation": "An ordinary full-file SHA256 read immediately after transfer on Odroid; no forced cache flush or cold-read claim. The measured duration is below the unchanged 45-second source-preparation allowance.",
+    "verified_at": "2026-11-29T05:57:50.776280+00:00",
+    "file_sha256": "b6001de7d9d7f9374bc19bd18c58e7a89573dd90afeb1dbb9d37be26df48ff39",
+    "bytes": 743611521,
+    "sha256_elapsed_seconds": 21.990580258890986,
+    "future_live_path": "/home/ultra/KodiLibrary/Ambience/fogforest-christmas-room-30m-real-fire-1080p.mp4"
+  }
 }

@@ -294,7 +294,7 @@
         "status": "rejected",
         "real_recording": true,
         "room_visible": true,
-        "video_loop_seconds": "none",
+        "video_loop_seconds": null,
         "audio_loop_seconds": 241.02415625,
         "reviewed_at": "2026-11-29T06:35:09.716567+00:00",
         "evidence": [
@@ -315,7 +315,7 @@
         "status": "rejected",
         "real_recording": true,
         "room_visible": true,
-        "video_loop_seconds": "none",
+        "video_loop_seconds": null,
         "audio_loop_seconds": 282.7407890625,
         "reviewed_at": "2026-11-29T06:35:09.716567+00:00",
         "evidence": [
@@ -438,8 +438,5 @@
         ]
       }
     }
-  ],
-  "release_status": "rejected_media",
-  "activation_allowed": false,
-  "revalidation_reason": "Activation forbidden: corrected whole-file CI46227273687 confirmed short repeated video sequences in both exact staged muxes. These two cache files are rejected, not pending approval."
+  ]
 }

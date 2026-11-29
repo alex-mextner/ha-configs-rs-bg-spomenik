@@ -151,7 +151,7 @@
   ],
   "proof_runs": {
     "derived_whole_file_recheck": "https://github.com/alex-mextner/ha-androidtv-remote/actions/runs/46227273687",
-    "analysis_source_sha": "6a74c73f5ecc75f814395bd7f6dfb816b",
+    "analysis_source_sha": "6a74c73f5ecc75f814395bd7f6daca5f6dfb816b",
     "observed_short_video_repeats_seconds": {
       "recording-XHN4wxIGw6U": [
         282.1665833,
