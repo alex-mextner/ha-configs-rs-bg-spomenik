@@ -35,7 +35,8 @@ HASHES = {
         "afc4fb046bfb65a3a78241ed0449756ef273ec6d0f7b56d26df32b8e08b5a127"
     },
     "youtube/helper/resource_manager.py": {
-        "e8c2bd0c5e573f35c24db5f3a022d5c232302fcf6e1ce12c6fd62bf334b04e90"
+        "e8c2bd0c5e573f35c24db5f3a022d5c232302fcf6e1ce12c6fd62bf334b04e90",
+        "0adee28678f0911cd09581bdb0815fdafb5bcb4841dc8bd3c43869fe8b3f33da",
     },
     "youtube/helper/utils.py": {
         "3ca9d11556340828be10582056fe62afb0ff87bc4b354a14ddcfc1e1e9269259"

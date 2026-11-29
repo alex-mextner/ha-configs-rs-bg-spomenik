@@ -3,10 +3,11 @@
 Tracking: [YouTube and the projector, issue 69](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/69).
 
 This repair keeps the existing official YouTube 7.4.4 installation and its account.
-It changes three Python archive members to fix three defects: Android VR DASH media
-that stop around the first minute, recommendation metadata that become a list
-when a channel ID is unavailable, and an empty subscription feed when the account
-has no personal Data API key.
+It changes four Python archive members to repair Android VR DASH media that stop
+around the first minute, malformed recommendation metadata, and personal browsing
+when the existing account has no personal Data API key. Existing authentication
+and the already released three playback/subscription members remain unchanged by
+the personal-playlist follow-up.
 
 ## Playback and personal lists
 
@@ -55,6 +56,46 @@ history/Watch later identifiers. Personal API credentials were empty. The repair
 therefore must keep the addon functional through its existing missing-key fallback;
 it does not create a Google project or request a replacement login.
 
+## Personal playlist resources
+
+Native Kodi browsing exposed a separate `ResourceManager` routing defect after
+the original three-member repair. Without a personal Data API key, it bypassed
+`YouTubeDataClient.get_playlist_items`: history used `VLHL` instead of the existing
+`FEhistory` handler, and Watch later/liked/private playlists omitted the existing
+login. The personal playlist library also attempted Data API channel resolution
+before it could return any playlist. A lone **Go back** item is not a successful
+personal section.
+
+The fourth member keeps virtual `HL`, `WL` and `LL` lists on their existing
+upstream handler, including authentication and extracted continuation tokens.
+Ordinary playlist fallback uses the available account login; public playlists
+remain readable when signed out. For the signed-in `mine` library without a
+personal API key, it uses the already existing authenticated
+`FEplaylist_aggregation` route and `tv_grid` parser. This is the account's playlist
+library, including saved playlists. Unavailable related-channel metadata is
+skipped before the real library request; the configured Data API route and other
+channels retain their previous behavior. No new endpoint, OAuth scope, key,
+account, or network write is introduced.
+
+The new tests ran against both pristine 7.4.4 and the released three-member repair
+in [run 46244014227](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/actions/runs/46244014227),
+commit `4a0b4ddc9b67020e6b5a07d4fe6db585283896eb`. Both archives produced the same
+eight named behavioral failures and four passing controls, with no fixture errors.
+The follow-up adds signed-out library and other-channel controls. Its expanded
+fifteen-case suite requires nine named pristine failures and six passing controls,
+then all fifteen cases must pass against the candidate. Package-style discovery
+also runs without archive fixtures; it must skip the optional contracts cleanly.
+The discovery regression failed with `ModuleNotFoundError` in
+[run 46246934665](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/actions/runs/46246934665)
+before the sibling-fixture import was corrected.
+
+These personal-resource tests execute `ResourceManager` and the upstream data
+client. They do not execute the complete provider/v3/Kodi listing path. Synthetic
+continuation fixtures establish extracted-token forwarding and authentication;
+real response layouts, rendered personal items and continuation still require
+post-install native Kodi acceptance. An empty page or a lone **Go back** does not
+satisfy that acceptance.
+
 ## Upstream choice
 
 The latest stable [upstream release](https://github.com/anxdpanic/plugin.video.youtube/releases)
@@ -82,9 +123,12 @@ not establish it.
 | Repaired yt_specials.py | `b8b33d00a0b38c4590fd54c5d33cbec04b237bebe778a756a7d0a39cf79e94f4` |
 | Original player_client.py | `29c5a3585b61f10870c98c71043c79ed8e288d769749340c82875f40961c97ac` |
 | Repaired player_client.py | `743874861e3df26094fcc3f077f6fbd860237f84dec10aa7d627213a88425077` |
+| Original resource_manager.py | `e8c2bd0c5e573f35c24db5f3a022d5c232302fcf6e1ce12c6fd62bf334b04e90` |
+| Repaired resource_manager.py | `0adee28678f0911cd09581bdb0815fdafb5bcb4841dc8bd3c43869fe8b3f33da` |
 
 The only changed members are `youtube/client/request_client.py`,
-`youtube/client/player_client.py` and `youtube/helper/yt_specials.py`, relative to
+`youtube/client/player_client.py`, `youtube/helper/yt_specials.py` and
+`youtube/helper/resource_manager.py`, relative to
 `plugin.video.youtube/resources/lib/youtube_plugin/`. Each includes a dated local
 modification notice. Existing
 copyright statements, GPL-2.0-only license text, addon identity, version, settings
@@ -110,10 +154,11 @@ the tests and builder, including on pull requests. It requires:
 - Adaptive baseline: exactly five named failures out of ten tests, no errors or skips.
 - Recommendation baseline: exactly five named failures out of seven tests, no errors or skips.
 - Subscription baseline: exactly eight named failures out of thirteen tests, no errors or skips.
-- Candidate: all thirty tests pass.
-- Identical archive membership; only the three declared source members differ; GPL bytes match.
+- Personal-resource baseline: exactly nine named failures out of fifteen tests, no errors or skips.
+- Candidate: all forty-five tests pass.
+- Identical archive membership; only the four declared source members differ; GPL bytes match.
 - Failed publication leaves no archive; a racing publisher cannot overwrite an existing archive.
-- An altered upstream ZIP and each of the three altered source preimages are rejected.
+- An altered upstream ZIP and each of the four altered source preimages are rejected.
 - Every Python member in the repaired archive compiles successfully.
 
 The adaptive cases execute the real client builder, request ordering, stream
@@ -172,22 +217,25 @@ record; independently verify provenance through the native GitHub API:
    digests to `BEFORE_MEMBER_SHA256S` / `AFTER_MEMBER_SHA256S` loaded from the
    reviewed commit, not constants claimed only by the downloaded artifact.
 4. Compare complete archive membership and every member against the independently
-   checksum-verified upstream ZIP. Exactly the three allowlisted members may
+   checksum-verified upstream ZIP. Exactly the four allowlisted members may
    differ; every other file, including all licenses, must match byte for byte.
 
 A green unrelated workflow, earlier artifact or unverified ZIP is insufficient.
 Pull-request runs explicitly check out the source head, and the artifact name
 uses that same head rather than the synthetic merge commit.
 During the coordinated media window, verify Kodi is inactive and the installed
-addon is 7.4.4 with all three exact original member digests. Require regular files at
-the expected paths and owners. Back up all three originals privately, then atomically
-replace each source while preserving ownership and mode. If any replacement
-fails, restore all three originals before Kodi can start. Read back all three digests.
+addon is 7.4.4. For a pristine installation, require all four exact original member
+digests. For the already released three-member repair, require those three exact
+repaired digests and the original `resource_manager.py`; replace only that fourth
+file. Require regular files at the expected paths and owners. Back up every file
+that will change privately, then replace it atomically while preserving ownership
+and mode. If any replacement fails, restore this operation's originals before
+Kodi can start. Read back all four repaired member digests.
 Leave `settings.xml`, `api_keys.json` and `access_manager.json` unchanged. An
 unexpected preimage stops the installation and requires inspection.
 
-Rollback restores the three saved sources only while Kodi is inactive and all
-installed members still match this repair. Preserve an unrelated subsequent addon update.
+Rollback restores only this operation's saved sources while Kodi is inactive and
+all installed members still match this repair. Preserve an unrelated subsequent addon update.
 Kodi starts later through its normal coordinated route.
 
 ## Native acceptance
@@ -201,9 +249,20 @@ ask the user to log in again.
 Playback acceptance must use the official
 `plugin://plugin.video.youtube/play/?video_id=<public-id>` route. Record the repaired
 member digest, actual local addon proxy/MPD source and a bounded new log interval.
-Capture advancing native time and distinct frames at least 180 seconds apart,
-video/audio metadata and the output route. Check the interval for HTTP 403,
+Capture advancing native time continuously for at least 180 seconds, video/audio
+metadata, unmuted state and the output route. Capture actual video frames at
+separated points and verify that the pictured video advances. This spans the
+observed 60.5-second failure; it does not establish playback for every video or
+indefinite playback. Check the interval for HTTP 403,
 adaptive download exhaustion and stalls. A title alone, a working fireplace through
 SmartTube, or a running audio device cannot establish official-addon playback or
 that a person heard the speakers. No playback, service restart or volume action is
 part of the overnight package preparation.
+
+The first released three-member repair has a partial native result from
+29 November: one official-plugin public-video launch produced 76.664 seconds of
+advancing time, H264 video, two-channel AAC audio and an unchanged unmuted output.
+The selected media used DASH. That bounded observation is evidence beyond the
+original freeze point, but it did not complete the required 180 seconds or the
+comparison of separated actual frames. The full acceptance remains outstanding
+until those observations are recorded after the final source installation.

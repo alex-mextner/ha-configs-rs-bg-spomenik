@@ -32,6 +32,18 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13.5"
+      - name: Verify optional contract discovery without archive fixtures
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="/tmp/kodi-youtube-repair-discovery-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          printf '%s start log=%s\n' "$(date -Is)" "$task_log"
+          trap 'rc=$?; printf "%s completed rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          python3 -m unittest discover -s tests/kodi_youtube_official -t tests \
+            -p 'test_official_youtube*.py'
       - name: Verify the bounded upstream release and build the repair
         shell: bash
         run: |
