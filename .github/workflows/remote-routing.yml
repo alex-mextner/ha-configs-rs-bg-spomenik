@@ -109,6 +109,7 @@ jobs:
             tests/ekf_appliances/test_samsung_tv.py \
             tests/ekf_appliances/test_transport.py \
             tests/ekf_appliances/test_universal_remote_dispatch.py \
+            tests/ekf_appliances/test_universal_remote_native_dispatch.py \
             tests/ekf_appliances/test_universal_remote_yaml_contract.py \
             tests/submodule_updates/test_yaml_validation.py \
             tests/test_remote_announcements.py \

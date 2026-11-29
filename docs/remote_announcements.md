@@ -70,8 +70,12 @@ and shutdown still has a bounded wait. A command already accepted by a physical
 speaker cannot be recalled. These deadlines therefore provide best-effort
 controller recovery, not a guarantee of physical interruption or audible latency.
 
-All five mode labels use 6/10 while any living-room source is playing and 4/10
-otherwise. At the start of speech, the controller reads the routed Samsung TV
+TV and Kodi mode labels use at most 4/10, including during active playback and with
+older configurations that specify a higher speech minimum. A quieter level from
+the existing legacy policy stays quieter. Their corrected prepared
+audio is reused. Chromecast, projector and speaker labels retain 6/10 while any
+living-room source is playing and 4/10 otherwise. At the start of those labels,
+the controller reads the routed Samsung TV
 (active Chromecast, Android TV or Music Assistant session), Kodi on the projector,
 and the living-room Yandex Mini. The controller counts a display only when both the display
 and its selected player report active playback. Native Alice speech without underlying media does
@@ -84,7 +88,8 @@ disconnect does not raise the volume. The same rule applies when the
 studio speaker is selected for announcements. A louder speaker is temporarily
 turned down. The package configures the three source IDs on the target sensor through
 `homeassistant.customize`. Older configurations without a source list keep their configured minimum
-speech volume (default 5/10).
+speech volume (default 5/10) for the other three labels. The TV/Kodi cap also
+applies to the studio speaker; it does not change quiet cues or music volume.
 
 Restore the old volume only while the
 current level still equals our temporary level and the
