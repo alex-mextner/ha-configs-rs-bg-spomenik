@@ -47,6 +47,7 @@ class ReceiptBoundaryControls(unittest.TestCase):
         audit.CONTEXT.input_dir = cls.inputs
         audit.CONTEXT.log_dir = None
         audit.CONTEXT.deadline = float("inf")
+        (cls.directory / "audit" / "review").mkdir(parents=True)
         cls.result = audit.analyze(cls.candidate, cls.directory / "audit")
         cls.manifest = cls.directory / "manifest.json"
         cls.manifest.write_text(json.dumps({"candidates": [cls.candidate]}))
@@ -138,6 +139,7 @@ class ReceiptBoundaryControls(unittest.TestCase):
         self,
     ) -> None:
         audit.CONTEXT.input_dir = self.inputs
+        (self.directory / "export-failed" / "review").mkdir(parents=True)
         with patch.object(
             audit,
             "review_matches",
