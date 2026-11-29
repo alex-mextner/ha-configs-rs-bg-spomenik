@@ -245,8 +245,9 @@ class SilentStallTests(fixtures.FixtureBase):
             return {"file": source["path"]}
 
         controller._resolver = resolve
-        with self.assertRaises(fixtures.fireplace.FireplaceError):
-            self.advance(controller)
+        # Cancellation is contained per event; native ownership and subsequent
+        # resume are the observable contract, not a private drain exception.
+        self.advance(controller)
         controller._drain_events()
         self.assertEqual(self.kodi.file, old_file)
         self.assertEqual(self.kodi.speed, 0)

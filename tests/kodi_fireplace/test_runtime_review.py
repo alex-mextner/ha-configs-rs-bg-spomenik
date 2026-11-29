@@ -88,8 +88,9 @@ class RuntimeReviewTests(fixtures.FixtureBase):
         selection.write_text(json.dumps(state))
         before = list(self.kodi.calls)
         restored = self.multi(auto_monitor=True)
-        restored.start_monitor()
+        restored.native_event(event(restored._pending, "started"))
         self.wait_for(lambda: restored.status()["state"] == "playing")
+        self.assertTrue(restored._active["autoplay_armed"])
         self.assertIsNone(json.loads(selection.read_text())["pending"])
         self.assertEqual(restored.status()["request_id"], "survives-restart")
         self.assertFalse(

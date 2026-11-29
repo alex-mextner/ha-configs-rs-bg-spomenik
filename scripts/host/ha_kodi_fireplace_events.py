@@ -54,6 +54,16 @@ def seconds(value: dict[str, Any]) -> float:
 class FireplaceEvents:
     """Keep callback scheduling separate from source selection and native ownership."""
 
+    def _reset_automation_after_restart(self) -> None:
+        # A restart cannot reconstruct unseen user controls. Only a fresh native
+        # started event in this process may arm automatic advancement.
+        if self._active is not None:
+            self._active["autoplay_armed"] = False
+            self._active["native_start_pending"] = False
+        for identity in (self._active, self._pending):
+            if identity is not None:
+                identity.pop("deferred_started", None)
+
     @staticmethod
     def validate_event(value: dict[str, Any]) -> None:
         """Accept fixed native lifecycle evidence, never URLs or arbitrary RPC."""
@@ -495,6 +505,41 @@ class FireplaceEvents:
             delay = ACTIVE_PROGRESS_CHECK_SECONDS
         self._schedule_watchdog(identity, delay)
 
+    def _arm_started(
+        self, identity: dict[str, Any], event: dict[str, Any], proof: dict[str, Any]
+    ) -> None:
+        if (
+            identity is not self._active
+            or not identity.get("native_start_pending")
+            or identity.get("manual_intervened")
+            or not self._event_generation_current(identity)
+        ):
+            return
+        identity.update(
+            autoplay_armed=True,
+            autoplay_paused=proof["state"] == "paused",
+            latest_control_at=max(
+                event["occurred_at"], identity.get("latest_control_at", 0)
+            ),
+            native_start_pending=False,
+        )
+        identity.pop("deferred_started", None)
+        self._store()
+        self._cancel_watchdog()
+        self._schedule_watchdog(identity)
+
+    def _arm_deferred_start(self, proof: dict[str, Any]) -> None:
+        identity = self._active
+        if (
+            identity is not None
+            and identity.get("deferred_started")
+            and proof["owned"]
+            and proof["file_matches"]
+            and proof.get("repeat") == "off"
+            and proof.get("progressing")
+        ):
+            self._arm_started(identity, identity["deferred_started"], proof)
+
     def _started_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
         if not identity.get("native_start_pending") or identity.get(
             "manual_intervened"
@@ -502,21 +547,25 @@ class FireplaceEvents:
             return
         proof = self._owner.observe()
         duration = event["duration_seconds"]
-        if (
-            identity is self._active
-            and proof["owned"]
+        if not (
+            proof["owned"]
             and proof["file_matches"]
             and proof.get("repeat") == "off"
             and duration > 0
             and abs(duration - identity["duration_seconds"]) <= max(5, duration * 0.01)
-            and self._event_generation_current(identity)
         ):
-            identity["autoplay_armed"] = True
-            identity["latest_control_at"] = event["occurred_at"]
-            identity["native_start_pending"] = False
+            return
+        if (
+            identity is self._pending
+            and not self._cancelled.is_set()
+            and not self._stop_requested
+        ):
+            # A callback may prove native start before the second progress sample.
+            # Retain that exact event, but arm only after current lease promotion.
+            identity["deferred_started"] = dict(event)
             self._store()
-            self._cancel_watchdog()
-            self._schedule_watchdog(identity)
+        else:
+            self._arm_started(identity, event, proof)
 
     def _apply_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
         kind = event["event"]

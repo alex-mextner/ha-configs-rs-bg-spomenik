@@ -324,11 +324,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         self._load_generation()
         self._load_selection(media_path)
         self._publish_delivery()
-        # A restart cannot reconstruct unseen user controls. Only a fresh native
-        # started event in this process may arm automatic advancement.
-        if self._active is not None:
-            self._active["autoplay_armed"] = False
-            self._active["native_start_pending"] = False
+        self._reset_automation_after_restart()
         self._owner = owner_factory(
             self._rpc_adapter,
             self._receipt,
@@ -1435,6 +1431,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 previous = self.status()
                 previous.update(owned=True, progressing=False)
                 return self._publish(previous)
+            self._arm_deferred_start(value)
             return self._publish(value)
 
     def _cleanup_identity(self) -> dict[str, Any] | None:
