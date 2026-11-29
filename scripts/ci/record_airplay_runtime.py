@@ -52,7 +52,12 @@ def package_owner(path: Path) -> str:
             timeout=5,
         )
         if process.returncode == 0:
-            return process.stdout.splitlines()[0].split(": ", 1)[0]
+            for line in process.stdout.splitlines():
+                match = re.fullmatch(
+                    r"([a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?): (/.+)", line
+                )
+                if match and match[2] == candidate:
+                    return match[1]
     message = "Unowned runtime dependency: " + str(path)
     raise RuntimeError(message)
 

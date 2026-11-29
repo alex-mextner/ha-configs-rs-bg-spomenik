@@ -106,7 +106,7 @@ def without_idr(access_unit: bytes) -> bytes:
     return b"".join(chunks)
 
 
-def make_fixture(folder: Path, mode: str) -> Path:
+def make_fixture(folder: Path, mode: str = "mirror") -> Path:
     """Generate our own moving video and audible tone for the actual codecs."""
     video = checked(
         [
