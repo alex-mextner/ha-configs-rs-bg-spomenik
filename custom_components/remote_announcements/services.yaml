@@ -34,3 +34,36 @@ adopt_label_volume:
           min: 0
           max: 1
           step: 0.1
+
+announce_text:
+  name: Announce a current problem in its room
+  description: Use the configured native room speaker, quiet hours, current condition and shared guarded volume recovery. No retry or room fallback.
+  fields:
+    room:
+      name: Configured area ID
+      required: true
+      selector:
+        text:
+    message:
+      name: Brief plain-text message
+      required: true
+      selector:
+        text:
+    condition_entity:
+      name: Condition that must still hold
+      required: true
+      selector:
+        entity:
+          domain: binary_sensor
+    condition_last_changed:
+      name: Observed condition last_changed timestamp
+      description: Pass the incident's ISO timestamp; recovery and reactivation invalidate queued speech.
+      required: true
+      selector:
+        text:
+    condition_state:
+      name: Required current state
+      default: "on"
+      selector:
+        select:
+          options: ["on", "off"]

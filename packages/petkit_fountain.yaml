@@ -1,0 +1,379 @@
+# Bedroom PETKIT Max2: actual warning flags, event-driven incidents, native Alice.
+# No numeric maintenance thresholds or water-volume estimates are used for alerts.
+remote_announcements:
+  rooms:
+    spalnia:
+      speaker: media_player.yandex_station_m10dst310hxnpk
+      playback_entities:
+        - media_player.yandex_station_m10dst310hxnpk
+      enabled_entity: input_boolean.petkit_fountain_voice
+      start: "08:00:00"
+      end: "22:00:00"
+
+input_boolean:
+  # No initial value: preserve the owner's choice across restarts.
+  # Enable once through the HA service during the authorized deployment.
+  petkit_fountain_voice:
+    name: Поилка — Алиса в спальне
+    icon: mdi:account-voice
+  petkit_fountain_seen_water:
+    name: Поилка — уведомление о воде
+  petkit_fountain_seen_battery:
+    name: Поилка — уведомление о заряде
+  petkit_fountain_seen_filter:
+    name: Поилка — уведомление о фильтре
+  petkit_fountain_seen_fault:
+    name: Поилка — уведомление о неисправности
+  petkit_fountain_seen_connection:
+    name: Поилка — уведомление о связи
+
+template:
+  - binary_sensor:
+      - name: Связь с поилкой
+        default_entity_id: binary_sensor.petkit_fountain_connected
+        unique_id: petkit_fountain_connected
+        device_class: connectivity
+        state: >-
+          {{ has_value('sensor.petkit_ctw3_100_battery_percent')
+             and has_value('binary_sensor.petkit_ctw3_100_warning_water_missing')
+             and has_value('binary_sensor.petkit_ctw3_100_low_battery')
+             and has_value('binary_sensor.petkit_ctw3_100_warning_filter')
+             and has_value('binary_sensor.petkit_ctw3_100_warning_breakdown') }}
+
+script:
+  petkit_fountain_voice:
+    alias: Поилка — объявить актуальную проблему
+    mode: parallel
+    max: 5
+    sequence:
+      - action: remote_announcements.announce_text
+        data:
+          room: spalnia
+          message: "{{ message }}"
+          condition_entity: "{{ condition_entity }}"
+          condition_state: "{{ condition_state }}"
+          condition_last_changed: "{{ condition_last_changed }}"
+
+  petkit_fountain_mobile:
+    alias: Поилка — доставить уведомление на телефон
+    mode: queued
+    max: 20
+    sequence:
+      # Optional delivery cannot abort authoritative incident or voice handling.
+      - action: notify.mobile_app_echowhiskey536
+        continue_on_error: true
+        data:
+          title: "{{ title | default('') }}"
+          message: "{{ message }}"
+          data: "{{ notification_data }}"
+
+  petkit_fountain_problem:
+    alias: Поилка — обновить уведомление
+    mode: queued
+    max: 20
+    sequence:
+      - variables:
+          problems:
+            water:
+              entity: binary_sensor.petkit_ctw3_100_warning_water_missing
+              active: "on"
+              title: Нужна вода
+              message: В поилке в спальне не хватает воды. Долейте воду.
+            battery:
+              entity: binary_sensor.petkit_ctw3_100_low_battery
+              active: "on"
+              title: Низкий заряд
+              message: У поилки в спальне низкий заряд. Подключите питание.
+            filter:
+              entity: binary_sensor.petkit_ctw3_100_warning_filter
+              active: "on"
+              title: Заменить фильтр
+              message: Поилка в спальне сообщает, что пора заменить фильтр.
+            fault:
+              entity: binary_sensor.petkit_ctw3_100_warning_breakdown
+              active: "on"
+              title: Неисправность
+              message: Поилка в спальне сообщает о неисправности. Проверьте её.
+            connection:
+              entity: binary_sensor.petkit_fountain_connected
+              active: "off"
+              title: Нет связи
+              message: >-
+                Нет свежих данных от поилки в спальне. Проверьте питание и Bluetooth.
+                Это не сообщение о нехватке воды.
+          problem: "{{ problems.get(key, {}) }}"
+          tag: "{{ 'petkit_fountain_' ~ key }}"
+          latch: "{{ 'input_boolean.petkit_fountain_seen_' ~ key }}"
+      - condition: template
+        value_template: "{{ problem is mapping and 'entity' in problem }}"
+      # A qualified event cannot adopt a later active state while queued.
+      - condition: template
+        value_template: >-
+          {{ not (allow_new | default(false) | bool)
+             or (is_state(problem.entity, problem.active)
+                 and (condition_last_changed | default(''))
+                     == states[problem.entity].last_changed.isoformat()) }}
+      - variables:
+          # Preserve observed recovery even if a new warning is already queued.
+          current: "{{ observed_state | default(states(problem.entity)) }}"
+          seen: "{{ is_state(latch, 'on') }}"
+      - choose:
+          - conditions: "{{ current == problem.active and (seen or (allow_new | default(false) | bool)) }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: "{{ tag }}"
+                  title: "{{ 'Поилка в спальне · ' ~ problem.title }}"
+                  message: "{{ problem.message }}"
+              - if: "{{ not seen }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: "{{ latch }}"
+                  - action: script.turn_on
+                    target:
+                      entity_id: script.petkit_fountain_mobile
+                    data:
+                      variables:
+                        title: "{{ 'Поилка в спальне · ' ~ problem.title }}"
+                        message: "{{ problem.message }}"
+                        notification_data:
+                          tag: "{{ tag }}"
+                          url: /petkit-fountain/bedroom
+                          clickAction: /petkit-fountain/bedroom
+                  - if: "{{ voice | default(false) | bool }}"
+                    then:
+                      # Detached speech cannot hold up recovery notification clearing.
+                      - action: script.turn_on
+                        target:
+                          entity_id: script.petkit_fountain_voice
+                        data:
+                          variables:
+                            message: "{{ problem.message }}"
+                            condition_entity: "{{ problem.entity }}"
+                            condition_state: "{{ problem.active }}"
+                            condition_last_changed: "{{ condition_last_changed }}"
+                else:
+                  # Refresh the same unresolved incident without another alert.
+                  - action: script.turn_on
+                    target:
+                      entity_id: script.petkit_fountain_mobile
+                    data:
+                      variables:
+                        title: "{{ 'Поилка в спальне · ' ~ problem.title }}"
+                        message: "{{ problem.message }}"
+                        notification_data: &petkit_silent_update
+                          tag: "{{ tag }}"
+                          url: /petkit-fountain/bedroom
+                          clickAction: /petkit-fountain/bedroom
+                          alert_once: true
+                          channel: Petkit status
+                          importance: low
+                          push:
+                            interruption-level: passive
+        default:
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: "{{ tag }}"
+          - if: "{{ seen }}"
+            then:
+              - choose:
+                  - conditions: "{{ current in ['on', 'off'] and current != problem.active }}"
+                    sequence:
+                      - action: script.turn_on
+                        target:
+                          entity_id: script.petkit_fountain_mobile
+                        data:
+                          variables:
+                            message: clear_notification
+                            notification_data:
+                              tag: "{{ tag }}"
+                default:
+                  - action: script.turn_on
+                    target:
+                      entity_id: script.petkit_fountain_mobile
+                    data:
+                      variables:
+                        title: Поилка в спальне · Нет свежих данных
+                        message: >-
+                          Последнее предупреждение: {{ problem.title }}.
+                          Свежих данных сейчас нет; устранение проблемы ещё не подтверждено.
+                        notification_data: *petkit_silent_update
+          # Missing measurements relabel the mobile incident and retain dedupe.
+          # Only a known recovery clears it and permits the next new alert.
+          - if: "{{ current in ['on', 'off'] and current != problem.active }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ latch }}"
+
+automation:
+  - id: petkit_fountain_problem_events
+    alias: Поилка — предупреждения по событиям
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: state
+        entity_id: &petkit_warning_entities
+          - binary_sensor.petkit_ctw3_100_warning_water_missing
+          - binary_sensor.petkit_ctw3_100_low_battery
+          - binary_sensor.petkit_ctw3_100_warning_filter
+          - binary_sensor.petkit_ctw3_100_warning_breakdown
+        to: "on"
+        for: "00:00:30"
+        id: problem
+      - trigger: state
+        entity_id: *petkit_warning_entities
+        to:
+          - "off"
+          - "unknown"
+          - "unavailable"
+        id: recovery
+      - trigger: state
+        entity_id: *petkit_warning_entities
+        to: null
+        id: state_removed
+      - trigger: state
+        entity_id: binary_sensor.petkit_fountain_connected
+        to: "off"
+        for: "00:10:00"
+        id: connection_problem
+      - trigger: state
+        entity_id: binary_sensor.petkit_fountain_connected
+        to: "on"
+        id: connection_recovery
+      - trigger: homeassistant
+        event: start
+        id: start
+      - trigger: event
+        event_type: automation_reloaded
+        id: start
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.id != 'state_removed' or trigger.to_state is none }}"
+    actions:
+      - choose:
+          - conditions: "{{ trigger.id == 'start' }}"
+            sequence:
+              - repeat:
+                  for_each: [water, battery, filter, fault, connection]
+                  sequence:
+                    - action: script.petkit_fountain_problem
+                      data:
+                        key: "{{ repeat.item }}"
+                        voice: false
+                        # Startup restores existing incidents; grace paths admit new ones.
+                        allow_new: false
+        default:
+          - action: script.petkit_fountain_problem
+            data:
+              key: >-
+                {{ {
+                  'binary_sensor.petkit_ctw3_100_warning_water_missing': 'water',
+                  'binary_sensor.petkit_ctw3_100_low_battery': 'battery',
+                  'binary_sensor.petkit_ctw3_100_warning_filter': 'filter',
+                  'binary_sensor.petkit_ctw3_100_warning_breakdown': 'fault'
+                }.get(trigger.entity_id, 'connection') }}
+              voice: >-
+                {{ trigger.from_state is not none
+                   and ((trigger.id == 'connection_problem'
+                         and trigger.from_state.state == 'on')
+                        or (trigger.id == 'problem'
+                            and trigger.from_state.state == 'off')) }}
+              observed_state: >-
+                {{ trigger.to_state.state if trigger.to_state is not none else 'unknown' }}
+              condition_last_changed: >-
+                {{ trigger.to_state.last_changed.isoformat() if trigger.to_state is not none else '' }}
+              allow_new: "{{ trigger.id in ['problem', 'connection_problem'] }}"
+
+  - id: petkit_fountain_startup_connection_grace
+    alias: Поилка — проверить связь после запуска
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: automation_reloaded
+    actions:
+      - condition: template
+        value_template: "{{ not is_state('binary_sensor.petkit_fountain_connected', 'on') }}"
+      # Observe the connection event itself, including a brief on then off burst.
+      - wait_for_trigger:
+          - trigger: state
+            entity_id: binary_sensor.petkit_fountain_connected
+            to: "on"
+        timeout: "00:10:00"
+        continue_on_timeout: true
+      - condition: template
+        value_template: "{{ not wait.completed }}"
+      - condition: state
+        entity_id: binary_sensor.petkit_fountain_connected
+        state: "off"
+      - action: script.petkit_fountain_problem
+        data:
+          key: connection
+          observed_state: "off"
+          allow_new: true
+          voice: false
+          condition_last_changed: >-
+            {{ states.binary_sensor.petkit_fountain_connected.last_changed.isoformat() }}
+
+  # Automation-owned waits survive standalone script.reload; each flag is independent.
+  - id: petkit_fountain_startup_water_grace
+    alias: Поилка — подтвердить предупреждение о воде после загрузки
+    mode: single
+    variables:
+      key: water
+      entity: binary_sensor.petkit_ctw3_100_warning_water_missing
+    triggers: &petkit_startup_warning_triggers
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: automation_reloaded
+    actions: &petkit_startup_warning_actions
+      - condition: template
+        value_template: "{{ is_state(entity, 'on') }}"
+      - variables:
+          initial_last_changed: "{{ states[entity].last_changed.isoformat() }}"
+      # Any state transition cancels this original warning, even off then on.
+      - wait_template: >-
+          {{ not is_state(entity, 'on')
+             or states[entity].last_changed.isoformat() != initial_last_changed }}
+        timeout: "00:00:30"
+        continue_on_timeout: true
+      - condition: template
+        value_template: "{{ not wait.completed }}"
+      - action: script.petkit_fountain_problem
+        data:
+          key: "{{ key }}"
+          observed_state: "on"
+          allow_new: true
+          voice: false
+          condition_last_changed: "{{ initial_last_changed }}"
+
+  - id: petkit_fountain_startup_battery_grace
+    alias: Поилка — подтвердить предупреждение о заряде после загрузки
+    mode: single
+    variables:
+      key: battery
+      entity: binary_sensor.petkit_ctw3_100_low_battery
+    triggers: *petkit_startup_warning_triggers
+    actions: *petkit_startup_warning_actions
+
+  - id: petkit_fountain_startup_filter_grace
+    alias: Поилка — подтвердить предупреждение о фильтре после загрузки
+    mode: single
+    variables:
+      key: filter
+      entity: binary_sensor.petkit_ctw3_100_warning_filter
+    triggers: *petkit_startup_warning_triggers
+    actions: *petkit_startup_warning_actions
+
+  - id: petkit_fountain_startup_fault_grace
+    alias: Поилка — подтвердить неисправность после загрузки
+    mode: single
+    variables:
+      key: fault
+      entity: binary_sensor.petkit_ctw3_100_warning_breakdown
+    triggers: *petkit_startup_warning_triggers
+    actions: *petkit_startup_warning_actions

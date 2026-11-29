@@ -1,0 +1,896 @@
+{
+  "schema": "petkit-fountain-observed-state/v2",
+  "source": "Home Assistant REST and WebSocket APIs",
+  "observed_at": "2026-11-29T02:02:54.870048+00:00",
+  "registry_observed_at": "2026-11-29T02:06:04.462118+00:00",
+  "time_zone": "Europe/Belgrade",
+  "home_assistant_version": "2026.9.3",
+  "installed_frontend_version": "20260826.7",
+  "entities": [
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_dnd_active",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.770349+00:00",
+      "last_updated": "2026-11-28T22:50:21.770349+00:00",
+      "last_reported": "2026-11-28T22:50:21.770349+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Do Not Disturb"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_low_battery",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.770780+00:00",
+      "last_updated": "2026-11-28T22:50:21.770780+00:00",
+      "last_reported": "2026-11-28T22:50:21.770780+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Low Battery",
+        "device_class": "battery"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_on_ac_power",
+      "state": "on",
+      "last_changed": "2026-11-28T22:50:21.770661+00:00",
+      "last_updated": "2026-11-28T22:50:21.770661+00:00",
+      "last_reported": "2026-11-28T22:50:21.770661+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне AC Power",
+        "device_class": "plug"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_pet_detected",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.770481+00:00",
+      "last_updated": "2026-11-28T22:50:21.770481+00:00",
+      "last_reported": "2026-11-28T22:50:21.770481+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Pet Drinking",
+        "device_class": "occupancy"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_pump_running",
+      "state": "on",
+      "last_changed": "2026-11-28T22:50:21.769904+00:00",
+      "last_updated": "2026-11-28T22:50:21.769904+00:00",
+      "last_reported": "2026-11-28T22:50:21.769904+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Pump Running",
+        "device_class": "running"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_suspended",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.770896+00:00",
+      "last_updated": "2026-11-28T22:50:21.770896+00:00",
+      "last_reported": "2026-11-28T22:50:21.770896+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Pump Suspended"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_uvc_active",
+      "state": "on",
+      "last_changed": "2026-11-28T22:50:21.771008+00:00",
+      "last_updated": "2026-11-28T22:50:21.771008+00:00",
+      "last_reported": "2026-11-28T22:50:21.771008+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне UVC Sterilization"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_warning_breakdown",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.770242+00:00",
+      "last_updated": "2026-11-28T22:50:21.770242+00:00",
+      "last_reported": "2026-11-28T22:50:21.770242+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Hardware Failure",
+        "device_class": "problem"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_warning_filter",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.770130+00:00",
+      "last_updated": "2026-11-28T22:50:21.770130+00:00",
+      "last_reported": "2026-11-28T22:50:21.770130+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Filter Warning",
+        "device_class": "problem"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_warning_water_missing",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.770021+00:00",
+      "last_updated": "2026-11-28T22:50:21.770021+00:00",
+      "last_reported": "2026-11-28T22:50:21.770021+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Water Missing",
+        "device_class": "problem"
+      }
+    },
+    {
+      "entity_id": "button.petkit_ctw3_100_initialize_ctw3_settings",
+      "state": "unavailable",
+      "last_changed": "2026-11-28T14:50:35.520566+00:00",
+      "last_updated": "2026-11-28T14:51:18.037158+00:00",
+      "last_reported": "2026-11-28T14:51:18.037158+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Initialize CTW3 Settings"
+      }
+    },
+    {
+      "entity_id": "button.petkit_ctw3_100_reset_clean",
+      "state": "unknown",
+      "last_changed": "2026-11-28T22:50:21.771251+00:00",
+      "last_updated": "2026-11-28T22:50:21.771251+00:00",
+      "last_reported": "2026-11-28T22:50:21.771251+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Reset Clean Counter"
+      }
+    },
+    {
+      "entity_id": "button.petkit_ctw3_100_reset_filter",
+      "state": "unknown",
+      "last_changed": "2026-11-28T22:50:21.771137+00:00",
+      "last_updated": "2026-11-28T22:50:21.771137+00:00",
+      "last_reported": "2026-11-28T22:50:21.771137+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Reset Filter"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_battery_sleep_seconds",
+      "state": "3600",
+      "last_changed": "2026-11-28T22:50:21.772026+00:00",
+      "last_updated": "2026-11-28T22:50:21.772026+00:00",
+      "last_reported": "2026-11-28T22:50:21.772026+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Battery Sleep Duration",
+        "min": 1,
+        "max": 7200,
+        "step": 1,
+        "mode": "box"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_battery_work_seconds",
+      "state": "25",
+      "last_changed": "2026-11-28T22:50:21.771902+00:00",
+      "last_updated": "2026-11-28T22:50:21.771902+00:00",
+      "last_reported": "2026-11-28T22:50:21.771902+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Battery Work Duration",
+        "min": 1,
+        "max": 3600,
+        "step": 1,
+        "mode": "box"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_led_brightness",
+      "state": "2",
+      "last_changed": "2026-11-28T22:50:21.771775+00:00",
+      "last_updated": "2026-11-28T22:50:21.771775+00:00",
+      "last_reported": "2026-11-28T22:50:21.771775+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне LED Brightness",
+        "min": 1,
+        "max": 3,
+        "step": 1,
+        "mode": "slider"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_smart_sleep_minutes",
+      "state": "20",
+      "last_changed": "2026-11-28T22:50:21.771644+00:00",
+      "last_updated": "2026-11-28T22:50:21.771644+00:00",
+      "last_reported": "2026-11-28T22:50:21.771644+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Smart Mode Sleep Time",
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "mode": "box"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_smart_work_minutes",
+      "state": "3",
+      "last_changed": "2026-11-28T22:50:21.771495+00:00",
+      "last_updated": "2026-11-28T22:50:21.771495+00:00",
+      "last_reported": "2026-11-28T22:50:21.771495+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Smart Mode Work Time",
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "mode": "box"
+      }
+    },
+    {
+      "entity_id": "select.petkit_ctw3_100_mode",
+      "state": "normal",
+      "last_changed": "2026-11-28T22:50:21.772161+00:00",
+      "last_updated": "2026-11-28T22:50:21.772161+00:00",
+      "last_reported": "2026-11-28T22:50:21.772161+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Mode",
+        "options": [
+          "normal",
+          "smart"
+        ]
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_battery_percent",
+      "state": "100",
+      "last_changed": "2026-11-28T22:50:21.768110+00:00",
+      "last_updated": "2026-11-28T22:50:21.768110+00:00",
+      "last_reported": "2026-11-28T22:50:21.768110+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Battery",
+        "unit_of_measurement": "%",
+        "device_class": "battery",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_battery_voltage_mv",
+      "state": "4201",
+      "last_changed": "2026-11-29T02:01:47.797827+00:00",
+      "last_updated": "2026-11-29T02:01:47.797827+00:00",
+      "last_reported": "2026-11-29T02:01:47.797827+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Battery Voltage",
+        "unit_of_measurement": "mV",
+        "device_class": "voltage",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_days_since_clean",
+      "state": "0",
+      "last_changed": "2026-11-28T22:50:21.769113+00:00",
+      "last_updated": "2026-11-28T22:50:21.769113+00:00",
+      "last_reported": "2026-11-28T22:50:21.769113+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Days Since Cleaned",
+        "unit_of_measurement": "d",
+        "device_class": "duration",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_drink_count",
+      "state": "0",
+      "last_changed": "2026-11-28T22:50:21.769766+00:00",
+      "last_updated": "2026-11-28T22:50:21.769766+00:00",
+      "last_reported": "2026-11-28T22:50:21.769766+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Drink Events Today",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_energy_today",
+      "state": "0.0",
+      "last_changed": "2026-11-28T23:00:38.931012+00:00",
+      "last_updated": "2026-11-28T23:00:38.931012+00:00",
+      "last_reported": "2026-11-28T23:00:38.931012+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Energy Today",
+        "unit_of_measurement": "kWh",
+        "device_class": "energy",
+        "state_class": "total_increasing"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_energy_today_wh",
+      "state": "0.0",
+      "last_changed": "2026-11-28T23:00:38.931154+00:00",
+      "last_updated": "2026-11-28T23:00:38.931154+00:00",
+      "last_reported": "2026-11-28T23:00:38.931154+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Energy Today (Wh)",
+        "unit_of_measurement": "Wh"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_filter_days_remaining",
+      "state": "5",
+      "last_changed": "2026-11-28T22:50:21.768982+00:00",
+      "last_updated": "2026-11-28T22:50:21.768982+00:00",
+      "last_reported": "2026-11-28T22:50:21.768982+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Filter Days Remaining",
+        "unit_of_measurement": "d",
+        "device_class": "duration",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_filter_percent",
+      "state": "7",
+      "last_changed": "2026-11-28T22:50:21.767479+00:00",
+      "last_updated": "2026-11-28T22:50:21.767479+00:00",
+      "last_reported": "2026-11-28T22:50:21.767479+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Filter Life",
+        "unit_of_measurement": "%",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_firmware",
+      "state": "111",
+      "last_changed": "2026-11-28T22:50:21.769388+00:00",
+      "last_updated": "2026-11-28T22:50:21.769388+00:00",
+      "last_reported": "2026-11-28T22:50:21.769388+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Firmware"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_hardware_version",
+      "state": "1",
+      "last_changed": "2026-11-28T22:50:21.769510+00:00",
+      "last_updated": "2026-11-28T22:50:21.769510+00:00",
+      "last_reported": "2026-11-28T22:50:21.769510+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Hardware Version"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_last_cleaned",
+      "state": "2026-11-28T14:50:29+00:00",
+      "last_changed": "2026-11-28T22:50:21.769265+00:00",
+      "last_updated": "2026-11-28T22:50:21.769265+00:00",
+      "last_reported": "2026-11-28T22:50:21.769265+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Last Cleaned",
+        "device_class": "timestamp"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_power",
+      "state": "0.75",
+      "last_changed": "2026-11-28T22:50:21.768569+00:00",
+      "last_updated": "2026-11-28T22:50:21.768569+00:00",
+      "last_reported": "2026-11-28T22:50:21.768569+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Power",
+        "unit_of_measurement": "W",
+        "device_class": "power",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_pump_runtime",
+      "state": "2406421",
+      "last_changed": "2026-11-28T22:50:21.767970+00:00",
+      "last_updated": "2026-11-28T22:50:21.767970+00:00",
+      "last_reported": "2026-11-28T22:50:21.767970+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Total Pump Runtime",
+        "unit_of_measurement": "s",
+        "device_class": "duration",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_pump_runtime_today",
+      "state": "0",
+      "last_changed": "2026-11-28T23:00:38.930292+00:00",
+      "last_updated": "2026-11-28T23:00:38.930292+00:00",
+      "last_reported": "2026-11-28T23:00:38.930292+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Pump Runtime Today",
+        "unit_of_measurement": "s",
+        "device_class": "duration",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_rssi",
+      "state": "-87",
+      "last_changed": "2026-11-29T02:02:52.012830+00:00",
+      "last_updated": "2026-11-29T02:02:52.012830+00:00",
+      "last_reported": "2026-11-29T02:02:52.012830+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Signal Strength",
+        "unit_of_measurement": "dBm",
+        "device_class": "signal_strength",
+        "state_class": "measurement"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_water_purified_today",
+      "state": "0.0",
+      "last_changed": "2026-11-28T23:00:38.930775+00:00",
+      "last_updated": "2026-11-28T23:00:38.930775+00:00",
+      "last_reported": "2026-11-28T23:00:38.930775+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Water Purified Today",
+        "unit_of_measurement": "L",
+        "device_class": "volume",
+        "state_class": "total_increasing"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_battery_inductive_switch",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.779679+00:00",
+      "last_updated": "2026-11-28T22:50:21.779679+00:00",
+      "last_reported": "2026-11-28T22:50:21.779679+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Battery Mode Detection"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_child_lock",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.778897+00:00",
+      "last_updated": "2026-11-28T22:50:21.778897+00:00",
+      "last_reported": "2026-11-28T22:50:21.778897+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Child Lock"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_do_not_disturb",
+      "state": "off",
+      "last_changed": "2026-11-28T22:50:21.778351+00:00",
+      "last_updated": "2026-11-28T22:50:21.778351+00:00",
+      "last_reported": "2026-11-28T22:50:21.778351+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Do Not Disturb"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_led",
+      "state": "on",
+      "last_changed": "2026-11-28T22:50:21.772424+00:00",
+      "last_updated": "2026-11-28T22:50:21.772424+00:00",
+      "last_reported": "2026-11-28T22:50:21.772424+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне LED"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_power",
+      "state": "on",
+      "last_changed": "2026-11-28T22:50:21.772286+00:00",
+      "last_updated": "2026-11-28T22:50:21.772286+00:00",
+      "last_reported": "2026-11-28T22:50:21.772286+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Power"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_smart_inductive_switch",
+      "state": "on",
+      "last_changed": "2026-11-28T22:50:21.779369+00:00",
+      "last_updated": "2026-11-28T22:50:21.779369+00:00",
+      "last_reported": "2026-11-28T22:50:21.779369+00:00",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Smart Mode Detection"
+      }
+    }
+  ],
+  "registry": {
+    "provenance": "Minimal observed display-registry fields; actual 20260826.7 connection-mixin maps tk/pl/di to translation_key/platform/device_id. No Bluetooth address, unique_id, secret, connection or identifier is included.",
+    "areas": [
+      {
+        "area_id": "spalnia",
+        "name": "Спальня"
+      }
+    ],
+    "devices": [
+      {
+        "id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "name": "Petkit_CTW3_100",
+        "name_by_user": "Поилка в спальне",
+        "area_id": "spalnia",
+        "manufacturer": "Petkit",
+        "model": "CTW3"
+      }
+    ],
+    "entities": [
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_dnd_active",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "dnd_active",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_low_battery",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "low_battery",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_on_ac_power",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "on_ac_power",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_pet_detected",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "pet_detected",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_pump_running",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "pump_running",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_suspended",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "entity_category": "diagnostic",
+        "translation_key": "suspended",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_uvc_active",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "uvc_active",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_warning_breakdown",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "warning_breakdown",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_warning_filter",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "warning_filter",
+        "hidden": false
+      },
+      {
+        "entity_id": "binary_sensor.petkit_ctw3_100_warning_water_missing",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "warning_water_missing",
+        "hidden": false
+      },
+      {
+        "entity_id": "button.petkit_ctw3_100_initialize_ctw3_settings",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "initialize_ctw3_settings",
+        "hidden": false
+      },
+      {
+        "entity_id": "button.petkit_ctw3_100_reset_clean",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "reset_clean",
+        "hidden": false
+      },
+      {
+        "entity_id": "button.petkit_ctw3_100_reset_filter",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "reset_filter",
+        "hidden": false
+      },
+      {
+        "entity_id": "number.petkit_ctw3_100_battery_sleep_seconds",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "battery_sleep_seconds",
+        "hidden": false
+      },
+      {
+        "entity_id": "number.petkit_ctw3_100_battery_work_seconds",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "battery_work_seconds",
+        "hidden": false
+      },
+      {
+        "entity_id": "number.petkit_ctw3_100_led_brightness",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "led_brightness",
+        "hidden": false
+      },
+      {
+        "entity_id": "number.petkit_ctw3_100_smart_sleep_minutes",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "smart_sleep_minutes",
+        "hidden": false
+      },
+      {
+        "entity_id": "number.petkit_ctw3_100_smart_work_minutes",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "smart_work_minutes",
+        "hidden": false
+      },
+      {
+        "entity_id": "select.petkit_ctw3_100_mode",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "mode",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_battery_percent",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "battery_percent",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_battery_voltage_mv",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "battery_voltage_mv",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_days_since_clean",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "days_since_clean",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_drink_count",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "drink_count",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_energy_today",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "energy_today",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_energy_today_wh",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "energy_today_wh",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_filter_days_remaining",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "filter_days_remaining",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_filter_percent",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "filter_percent",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_firmware",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "entity_category": "diagnostic",
+        "translation_key": "firmware",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_hardware_version",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "entity_category": "diagnostic",
+        "translation_key": "hardware_version",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_last_cleaned",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "entity_category": "diagnostic",
+        "translation_key": "last_cleaned",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_power",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "power",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_pump_runtime",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "entity_category": "diagnostic",
+        "translation_key": "pump_runtime",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_pump_runtime_today",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "entity_category": "diagnostic",
+        "translation_key": "pump_runtime_today",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_rssi",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "entity_category": "diagnostic",
+        "translation_key": "rssi",
+        "hidden": false
+      },
+      {
+        "entity_id": "sensor.petkit_ctw3_100_water_purified_today",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "water_purified_today",
+        "hidden": false
+      },
+      {
+        "entity_id": "switch.petkit_ctw3_100_battery_inductive_switch",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "battery_inductive_switch",
+        "hidden": false
+      },
+      {
+        "entity_id": "switch.petkit_ctw3_100_child_lock",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "child_lock",
+        "hidden": false
+      },
+      {
+        "entity_id": "switch.petkit_ctw3_100_do_not_disturb",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "do_not_disturb",
+        "hidden": false
+      },
+      {
+        "entity_id": "switch.petkit_ctw3_100_led",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "led",
+        "hidden": false
+      },
+      {
+        "entity_id": "switch.petkit_ctw3_100_power",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "power",
+        "hidden": false
+      },
+      {
+        "entity_id": "switch.petkit_ctw3_100_smart_inductive_switch",
+        "platform": "petkit_ble",
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "translation_key": "smart_inductive_switch",
+        "hidden": false
+      }
+    ]
+  },
+  "preview_inputs": [
+    {
+      "entity_id": "binary_sensor.petkit_fountain_connected",
+      "state": "on",
+      "attributes": {
+        "friendly_name": "Поилка — связь"
+      },
+      "observed": false,
+      "basis": "Derived preview input: the existing PETKIT entry was loaded and its relevant entities were available at the captured time; this new helper was not deployed."
+    },
+    {
+      "entity_id": "input_boolean.petkit_fountain_voice",
+      "state": "on",
+      "attributes": {
+        "friendly_name": "Поилка — голосовые уведомления"
+      },
+      "observed": false,
+      "basis": "Planned enabled voice preference, not a live observation. The captured local time is outside 08:00–22:00 and no speech is performed by this preview."
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "observed",
+      "label": "Наблюдённое состояние",
+      "synthetic": false,
+      "overrides": []
+    },
+    {
+      "id": "warnings",
+      "label": "Тест CI: предупреждения",
+      "synthetic": true,
+      "basis": "Explicit browser-only warning stress case, never observed on or written to production Home Assistant.",
+      "overrides": [
+        {
+          "entity_id": "binary_sensor.petkit_ctw3_100_warning_water_missing",
+          "state": "on"
+        },
+        {
+          "entity_id": "binary_sensor.petkit_ctw3_100_warning_filter",
+          "state": "on"
+        },
+        {
+          "entity_id": "binary_sensor.petkit_ctw3_100_warning_breakdown",
+          "state": "on"
+        },
+        {
+          "entity_id": "binary_sensor.petkit_ctw3_100_low_battery",
+          "state": "on"
+        },
+        {
+          "entity_id": "binary_sensor.petkit_ctw3_100_pump_running",
+          "state": "off"
+        },
+        {
+          "entity_id": "sensor.petkit_ctw3_100_battery_percent",
+          "state": "15"
+        }
+      ]
+    },
+    {
+      "id": "unavailable",
+      "label": "Тест CI: связь недоступна",
+      "synthetic": true,
+      "basis": "Explicit browser-only unavailable-device case. All observed device entities become unavailable in this isolated fixture; it is not a real connectivity observation.",
+      "overrides": [
+        {
+          "entity_id": "binary_sensor.petkit_fountain_connected",
+          "state": "off"
+        }
+      ],
+      "device_state_override": {
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "state": "unavailable"
+      }
+    },
+    {
+      "id": "unknown",
+      "label": "Тест CI: значения неизвестны",
+      "synthetic": true,
+      "basis": "Explicit browser-only unknown-state case. Device values are unknown while the planned connection helper stays on; no production state or warning is changed.",
+      "device_state_override": {
+        "device_id": "22e062fa36c9c1325dc8e4f676458f4c",
+        "state": "unknown"
+      },
+      "overrides": []
+    }
+  ],
+  "preview_locale": "ru",
+  "comparison_baseline": {
+    "repository": "https://github.com/alex-mextner/ha-configs-rs-bg-spomenik",
+    "parent_commit": "38d9e268825bb5134f371267ac690c8977d45219",
+    "path": "ui-petkit.yaml",
+    "sha256": "e5b3786cc1b502c7da2f133fd4b1f04cffcb33d3443f4a05e386519e9a43623c"
+  }
+}

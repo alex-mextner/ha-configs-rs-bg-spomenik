@@ -1,0 +1,15 @@
+title: Поилка
+views:
+  - title: Поилка
+    path: bedroom
+    icon: mdi:water-pump
+    type: panel
+    cards:
+      - type: custom:petkit-ble-card
+        device_id: 22e062fa36c9c1325dc8e4f676458f4c
+        title: Поилка в спальне
+        show_diagnostics: false
+        alerts:
+          connection: binary_sensor.petkit_fountain_connected
+          voice_enabled: input_boolean.petkit_fountain_voice
+          voice_hours: "08:00–22:00"
