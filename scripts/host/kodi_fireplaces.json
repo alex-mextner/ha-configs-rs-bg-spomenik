@@ -348,7 +348,13 @@
           "https://fogforest.io/walks/new-england-clear/",
           "https://fogforest.io/about/"
         ],
-        "kind": "selected prefix of a real continuous on-location room recording; original uploaded sound excluded after observed short audio repeats"
+        "kind": "selected prefix of a real continuous on-location room recording; original uploaded sound excluded after observed short audio repeats",
+        "rights_basis": {
+          "scope": "Owner-authorized private household playback cache",
+          "open_video_licence_verified": false,
+          "redistribution_authorized": false,
+          "note": "No permission to redistribute this video is asserted. The separate audio licence does not license the video."
+        }
       },
       "audio_provenance": {
         "attribution": "Hear_it_use_it — 1 Hour of Relaxing fireplace with Crackling Sounds — Freesound873471",
@@ -375,7 +381,8 @@
           "docs/fireplace-media/2026-11-29/fogforest.json",
           "docs/fireplace-media/2026-11-29/receipt-index.json",
           "https://fogforest.io/walks/new-england-clear/",
-          "https://freesound.org/people/Hear_it_use_it/sounds/873471/"
+          "https://freesound.org/people/Hear_it_use_it/sounds/873471/",
+          "docs/fireplace-media/2026-11-29/current-validation.json"
         ]
       }
     },
@@ -406,7 +413,13 @@
         ],
         "kind": "Selected continuous prefix of the named operator’s real-time cabin camera recording. Native aspect ratio is preserved.",
         "selection_reason": "The complete source video and selected independent AAC source plus identity preview total 1357523348 bytes; holding full 3-hour output with those inputs would exceed unchanged 2 GiB working-media and 1 GiB output-file limits. Selected 90-minute camera prefix uses native dimensions and unchanged video packets.",
-        "original_uploaded_sound": "Excluded after manual sustained crackle/waveform repetition at observed offset282.7407890625 seconds in complete coverage CI46231560960."
+        "original_uploaded_sound": "Excluded after manual sustained crackle/waveform repetition at observed offset282.7407890625 seconds in complete coverage CI46231560960.",
+        "rights_basis": {
+          "scope": "Owner-authorized private household playback cache",
+          "open_video_licence_verified": false,
+          "redistribution_authorized": false,
+          "note": "No permission to redistribute this video is asserted. The separate audio licence does not license the video."
+        }
       },
       "audio_provenance": {
         "attribution": "MoneySavingVideos / hansendex — The Best Fireplace Video / Fireplace3hours — Freesound263994",
@@ -434,7 +447,8 @@
           "docs/fireplace-media/2026-11-29/aframe.json",
           "docs/fireplace-media/2026-11-29/receipt-index.json",
           "https://www.youtube.com/watch?v=UyVYTVktY90",
-          "https://freesound.org/people/hansendex/sounds/263994/"
+          "https://freesound.org/people/hansendex/sounds/263994/",
+          "docs/fireplace-media/2026-11-29/current-validation.json"
         ]
       }
     }

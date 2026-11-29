@@ -29,7 +29,13 @@
       ],
       "kind": "Selected continuous prefix of the named operator’s real-time cabin camera recording. Native aspect ratio is preserved.",
       "selection_reason": "The complete source video and selected independent AAC source plus identity preview total 1357523348 bytes; holding full 3-hour output with those inputs would exceed unchanged 2 GiB working-media and 1 GiB output-file limits. Selected 90-minute camera prefix uses native dimensions and unchanged video packets.",
-      "original_uploaded_sound": "Excluded after manual sustained crackle/waveform repetition at observed offset282.7407890625 seconds in complete coverage CI46231560960."
+      "original_uploaded_sound": "Excluded after manual sustained crackle/waveform repetition at observed offset282.7407890625 seconds in complete coverage CI46231560960.",
+      "rights_basis": {
+        "scope": "Owner-authorized private household playback cache",
+        "open_video_licence_verified": false,
+        "redistribution_authorized": false,
+        "note": "No permission to redistribute this video is asserted. The separate audio licence does not license the video."
+      }
     },
     "audio_provenance": {
       "attribution": "MoneySavingVideos / hansendex — The Best Fireplace Video / Fireplace3hours — Freesound263994",
@@ -57,7 +63,8 @@
         "docs/fireplace-media/2026-11-29/aframe.json",
         "docs/fireplace-media/2026-11-29/receipt-index.json",
         "https://www.youtube.com/watch?v=UyVYTVktY90",
-        "https://freesound.org/people/hansendex/sounds/263994/"
+        "https://freesound.org/people/hansendex/sounds/263994/",
+        "docs/fireplace-media/2026-11-29/current-validation.json"
       ]
     }
   },
@@ -129,15 +136,18 @@
     "Requested5400-second prefix ends at copied packet boundary5400.061333seconds; the whole finished file was audited.",
     "Peak inputs plus output2023385719bytes stayed below unchanged2GiB guard. Complete3-hour output would not fit together with required source inputs."
   ],
-  "review_image_alignment": "Paths are relative to the retained research directory. The audio image filename retains the coarse proposal 3459.278; its waveforms are plotted with the refined offset_samples value, corresponding to the reported 3459.2808125-second lag.",
+  "review_image_alignment": "The audio image filename retains the coarse proposal 3459.278; its waveforms are plotted with the refined offset_samples value, corresponding to the reported 3459.2808125-second lag.",
   "target_integrity_verification": {
     "receipt": "cache-aframe-field-46232480739/odroid-transfer-receipt.json",
-    "sha256": "b4ac0d61ca0e28af2dbc5ac6bc234e45c19ebd06e21bb0854c7f9cbd0ee98453",
     "interpretation": "An ordinary full-file SHA256 read immediately after transfer on Odroid; no forced cache flush or cold-read claim. The measured duration is below the unchanged 45-second source-preparation allowance.",
     "verified_at": "2026-11-29T06:43:11.967879+00:00",
     "file_sha256": "565f6a09ce6897c5f65a369e4ca8273db58a8a9db1e1f749ef979ddddc16a6f2",
-    "bytes": 665862371,
     "sha256_elapsed_seconds": 20.567219028947875,
-    "future_live_path": "/home/ultra/KodiLibrary/Ambience/aframe-winter-house-90m-real-fire-sound-native-h264.mp4"
-  }
+    "future_live_path": "/home/ultra/KodiLibrary/Ambience/aframe-winter-house-90m-real-fire-sound-native-h264.mp4",
+    "receipt_sha256": "b4ac0d61ca0e28af2dbc5ac6bc234e45c19ebd06e21bb0854c7f9cbd0ee98453",
+    "file_bytes": 665862371
+  },
+  "updated_at": "2026-11-29T07:14:32.542395+00:00",
+  "reviewed_images_base": "fireplace-curation-20261129/",
+  "current_same_bytes_validation": "docs/fireplace-media/2026-11-29/current-validation.json"
 }
