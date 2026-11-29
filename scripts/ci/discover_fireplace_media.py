@@ -76,7 +76,8 @@ QUERIES = (
     "English pub fireplace real fire no music",
     "cabin fireplace full room real recording",
 )
-CHANNELS = ("UC_kH6nzXJ-RKasBZ4pBc7SA", "UCQW6ArcP19LC8FvncUjB61Q")
+# Captured from the approved recordings; see docs/fireplace-discovery.md.
+CHANNELS = ("UCZpe0xr8vHFKI7JgPH29xGg", "UCflxoE14C6zalJV8s4UXJJA")
 
 
 def mapping(value: Any) -> dict[str, Any]:
@@ -354,7 +355,7 @@ def result_items(initial: dict[str, Any], origin: str) -> list[dict[str, str]]:
 
 
 def index_sources() -> list[str]:
-    """Prefer operator feeds while also searching for comparable new recordings."""
+    """Read verified operators and the same three comparable-room searches."""
     feeds = [
         "https://www.youtube.com/feeds/videos.xml?channel_id=" + channel
         for channel in CHANNELS
@@ -427,21 +428,40 @@ def retry_items(rows: list[dict[str, Any]], known: set[str]) -> list[dict[str, s
     ]
 
 
+def select_unseen(
+    groups: list[list[dict[str, str]]], known: set[str]
+) -> list[dict[str, str]]:
+    """Take one new ID per origin each round, skipping known/shared IDs for free."""
+    pending = deque(iter(group) for group in groups)
+    seen, selected = set(known), []
+    while pending and len(selected) < MAX_NEW:
+        origin = pending.popleft()
+        item = next((item for item in origin if item["id"] not in seen), None)
+        if item is None:
+            continue
+        selected.append(item)
+        seen.add(item["id"])
+        pending.append(origin)
+    return selected
+
+
 def discover(previous: dict[str, Any], known: set[str]) -> dict[str, Any]:
     """Inspect six new recordings plus three oldest incomplete metadata records."""
     client = PublicMetadata()
     rows = history_rows(previous)
     existing = {youtube_identity(item) for item in rows}
-    indexed, errors = {}, []
+    indexed, errors, groups = {}, [], []
     for url in index_sources():
         try:
-            for item in scan_index(client.get(url), url):
+            items = scan_index(client.get(url), url)
+            groups.append(items)
+            for item in items:
                 indexed.setdefault(item["id"], item)
         except METADATA_ERRORS as exc:
             errors.append({"url": url, "error_class": type(exc).__name__})
-    unseen = [item for ident, item in indexed.items() if ident not in existing | known]
+    unseen = select_unseen(groups, existing | known)
     retry = retry_items(rows, known)
-    found = [inspect_candidate(client, item, errors) for item in unseen[:MAX_NEW]]
+    found = [inspect_candidate(client, item, errors) for item in unseen]
     refreshed = [inspect_candidate(client, item, errors) for item in retry]
     queue = merge_candidates(previous, found + refreshed, known)
     queue["last_run"] = {

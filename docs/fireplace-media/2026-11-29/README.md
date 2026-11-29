@@ -27,3 +27,23 @@
 
 
 Окончательная повторная проверка неизменённых файлов [46236294898](https://github.com/alex-mextner/ha-androidtv-remote/actions/runs/46236294898) полностью завершилась успешно под анализатором cca4a48fbfc3e25448496c21be3ec12590b987a9: обе записи, все страницы и их полное объединение. Точные байты, сохранённые исторические ревизии и новое доказательство находятся в current-validation.json и receipt-index.json. Видеоряд используется как разрешённый владельцем частный домашний кэш; открытая лицензия на распространение видео не заявляется. Лицензии звуковых дорожек не распространяются на видеоряд.
+
+## Requested reference recordings
+
+The three supplied references have separate, bounded outcomes in
+[reference-dispositions.json](reference-dispositions.json). These findings do not
+change the two approved local entries above.
+
+| Reference | Observed evidence | Curation decision |
+| --- | --- | --- |
+| [WEwmnDa2s9k](https://www.youtube.com/watch?v=WEwmnDa2s9k) | The available 219.45-second prefix contains matching moving-flame sequences separated by 82.15 seconds. Native four-block correlation is at least 0.99779 against a 0.96 threshold; paired consecutive frames were independently inspected. | Reject the short video repeat. This is an observed repeated interval, not a claim about AI, the fundamental cycle or the complete audio. |
+| [q87NJ-696WM](https://www.youtube.com/watch?v=q87NJ-696WM) | The video's own watch-page panel says **Made with AI** and says sounds or visuals were altered or fully generated. | Exclude under the strict no-AI preference. The label does not establish specifically that the picture was generated. |
+| [nHLrPFCkhN4](https://www.youtube.com/watch?v=nHLrPFCkhN4) | The actual available 228-second prefix produced eight video and three audio proposals, with no native confirmed repeat. The whole recording is 52:34. | Keep unverified. A negative short sample does not approve or reject the complete recording or establish its capture provenance. |
+
+The sample analysis ran in genuine private
+[CI 46240977120](https://github.com/alex-mextner/ha-androidtv-remote/actions/runs/46240977120).
+Its actual analyzer commit is `ec4ac925742c4e1db339a7b02275ba5a2171a734`;
+the receipt retains that historical identity and the immutable input/artifact hashes.
+Only the already available playable bytes were inspected; no eleven-hour download,
+container repair or re-encode was used for these conclusions. The JSON also binds
+the original primary disclosure, the paired frames and the independent visual receipt.

@@ -1,8 +1,12 @@
 # Fireplace candidate discovery
 
 The monthly job runs at 09:31 UTC on the first day of the month. It reads public
-operator feeds and search pages, keeps their order, and adds at most six unseen
-recordings to `automation/fireplace-candidates`. It separately retries at most
+operator feeds and search pages and adds at most six unseen recordings to
+`automation/fireplace-candidates`. It takes one unseen ID from each available
+index in turn, keeping provider order inside that index, then starts another
+round if the budget remains. Existing history, catalog IDs and duplicates across
+indexes are skipped before consuming a turn. Empty or failed indexes cannot
+block the others. It separately retries at most
 three of the oldest incomplete watch-page or AI-disclosure metadata records.
 A failed public request is recorded and does not discard the next source. There
 are no authenticated downloads, cookie retries, full media downloads, playback,
@@ -58,6 +62,34 @@ and source/run identifiers. The workflow retains the log and resulting queue for
 `errors` list for public metadata failures. Push and pull-request runs execute
 fixture controls only, without public discovery or queue writes. Authorized manual
 dispatches use the selected branch; release verification dispatches use `main`.
+
+## Operator sources and bounded selection
+
+The two feed IDs come from the saved public metadata of the recordings already
+reviewed for the local pool. This identifies the operators; it does not approve
+other uploads from their channels.
+
+| Operator | Original recording | Exact channel ID | Saved metadata SHA-256 |
+| --- | --- | --- | --- |
+| Fog Forest Ambience | [t6HTrdGZFlk](https://www.youtube.com/watch?v=t6HTrdGZFlk) | `UCZpe0xr8vHFKI7JgPH29xGg` | `113bd318203288e95c2e3f68539b82243cc0254227e317a6f51d6947659cf4b4` |
+| The Escaper | [UyVYTVktY90](https://www.youtube.com/watch?v=UyVYTVktY90) | `UCflxoE14C6zalJV8s4UXJJA` | `8bdfc2090df5566cc4317f0935baa649b58f665f52471608d654301283749df7` |
+
+The retained metadata files are `<video-id>-ytdlp.json` under the project evidence
+directory `fireplace-curation-20261129/operator-leads-second/`; they were inspected
+on 2026-11-29. The three room/pub/cabin search queries are unchanged. There are
+still only five index requests and at most six new plus three retry watch-page
+requests. This allocation prevents a continuously updated feed from monopolizing
+the six candidate slots; it cannot guarantee suitable framing or authentic footage.
+
+The first two released discovery runs
+[46248693248](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/actions/runs/46248693248)
+and
+[46248850075](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/actions/runs/46248850075)
+completed publication but added twelve candidates from the old 24/7 operator
+feeds. That exposed the previous feed-first truncation. The follow-up regression
+uses twelve fresh results in every index and requires all five available origins
+to contribute before any origin receives a second slot. Another control verifies
+that known and shared IDs do not consume a source's turn or duplicate a request.
 
 ## Sources and validation
 
