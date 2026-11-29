@@ -18,6 +18,8 @@ A failed stop never revokes or terminates the receiver again. The relay sends at
 
 The default media buffer is 8 MiB, with at most two loopback streaming clients and eight HTTP handlers in total. Request-line and header reads time out after eight seconds, before dispatch. Requests must use the exact loopback Host header. Health diagnostics contain state, buffer size and cancellation counts; they never publish a session nonce or stream URL. A client that falls behind the retained continuous stream is disconnected. There is no unbounded queue or media file accumulation.
 
+A new HTTP subscription starts at the newest retained H.264 random-access point, prefixed by its CRC-checked PAT/PMT program tables. The index holds at most 128 points and discards entries with evicted media. If no decodable point remains, the subscription waits at most four seconds for a new one and otherwise returns unavailable; it does not serve a middle-of-GOP tail. This bounds replay delay to the sender's retained GOP rather than the entire warm-up buffer. Both streaming slots are reserved before this wait.
+
 ## Installation closure
 
 Install the reviewed and tested native receiver at `/opt/ha-airplay/uxplay` and the standalone Python entrypoint at `/opt/ha-airplay/ha_airplay_receiver.py`. Keep the entire directory owned by root and unwritable by other users. The entrypoint works with `python3 -I -S` and has no Python package dependencies.

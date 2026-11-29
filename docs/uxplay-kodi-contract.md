@@ -76,6 +76,10 @@ closes the native transport; it cannot accumulate an unbounded output queue.
 The owning supervisor is responsible for a controlled receiver restart after
 an IPC failure. An ordinary session end does not require a receiver restart.
 
+Repeated H.264 negotiation preserves the live video state. The bounded audio branch is prepared only after accepted video, with inactive mux pads ignored; an initial AAC-LC or AAC-ELD format arriving later therefore keeps the same video session and source clock. Replacing an already known audio format may still require a new session. Video-only and audio-only behavior are tested separately.
+
+A native pipeline ERROR ends its output once. The next upstream video callback tears down the failed pipeline outside the streaming thread, retains negotiated parameter sets and waits for the next real IDR before creating a new session. Recovery does not pretend that a previously failed output continued uninterrupted. The CI-only failure entry posts an actual GStreamer bus ERROR and is absent from the production receiver target.
+
 ## Private protocol
 
 The receiver connects to a mode-0600 Unix `SOCK_SEQPACKET` socket, checks its
@@ -132,6 +136,8 @@ records `ldd`, all required GStreamer plugin paths and exact Debian owners and
 versions. `native-tests.log` preserves the actual fixture results. The source
 archives, receiver, fixture binaries, source manifest, renderer, patch and
 receipt are mandatory components of a successful native artifact.
+
+The follow-up controls also cover repeated H.264 negotiation with one IDR, late AAC-LC and AAC-ELD setup, video without audio, and recovery after an actual bus ERROR. Paired immediate and delayed HTTP subscriptions decode the same native mux independently, verifying a recent GOP and aligned audio/video after the late join. Process-boundary controls reject joins after keyframe eviction and invalid program-table CRCs.
 
 Final acceptance requires the combined native-to-relay-to-HTTP fixture, the
 media-owner cancellation tests, normal review gates, package closure on the

@@ -266,11 +266,13 @@ class ReceiverProcessTests(unittest.TestCase):
         wait_until(lambda: self.operations("start"))
         self.data(TS_PACKET * 64)
         wait_until(lambda: self._health()["buffer_bytes"] == 188 * 64)
-        with self.assertRaises(urllib.error.HTTPError) as unavailable:
-            with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+        with (
+            self.assertRaises(urllib.error.HTTPError) as unavailable,
+            urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
                 self.url + "/airplay/" + NONCE + ".ts", timeout=6
-            ):
-                pass
+            ),
+        ):
+            pass
         self.assertEqual(unavailable.exception.code, 503)
         self.data()
         wait_until(lambda: self._health()["buffer_bytes"] == len(TS))
@@ -286,11 +288,13 @@ class ReceiverProcessTests(unittest.TestCase):
         broken[20] ^= 1  # Last PAT CRC byte, inside the first TS packet.
         self.data(bytes(broken))
         wait_until(lambda: self.operations("start"))
-        with self.assertRaises(urllib.error.HTTPError) as unavailable:
-            with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+        with (
+            self.assertRaises(urllib.error.HTTPError) as unavailable,
+            urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
                 self.url + "/airplay/" + NONCE + ".ts", timeout=6
-            ):
-                pass
+            ),
+        ):
+            pass
         self.assertEqual(unavailable.exception.code, 503)
         self.assertIsNone(self.process.poll())
 

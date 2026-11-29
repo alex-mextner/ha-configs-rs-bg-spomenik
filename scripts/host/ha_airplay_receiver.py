@@ -40,6 +40,9 @@ _NONCE = re.compile(r"[0-9a-f]{16}")
 _STREAM_PATH = re.compile(r"/airplay/([0-9a-f]{16})\.ts")
 _TS_SIZE = 188
 _TS_SYNC = 0x47
+_PSI_MIN_SECTION = 12
+_PMT_MIN_SECTION = 16
+_H264_STREAM_TYPE = 0x1B
 _MAX_PACKET = 60160
 _POLL_SECONDS = 3.0
 _MAX_CONFIG_BYTES = 16384
@@ -162,6 +165,108 @@ class ReceiverConfig:
             raise _error(message)
 
 
+def _transport_payload(packet: bytes) -> tuple[bytes, bool]:
+    """Locate clear TS payload and its random-access indication."""
+    control = (packet[3] >> 4) & 3
+    if not control & 1 or packet[3] & 0xC0:
+        return b"", False
+    offset = 4
+    random_access = False
+    if control & 2:
+        offset += 1 + packet[4]
+        random_access = packet[4] > 0 and bool(packet[5] & 0x40)
+    if offset >= _TS_SIZE:
+        return b"", False
+    return packet[offset:], random_access
+
+
+def _mpeg_crc(data: bytes) -> int:
+    """Verify the MPEG-2 PSI CRC before retaining a decoder's program tables."""
+    crc = 0xFFFFFFFF
+    for value in data:
+        crc ^= value << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ (0x04C11DB7 if crc & 0x80000000 else 0)) & 0xFFFFFFFF
+    return crc
+
+
+def _program_section(payload: bytes, table: int) -> bytes:
+    """Accept one complete current table from the pinned single-program mux."""
+    if not payload:
+        return b""
+    section = payload[1 + payload[0] :]
+    if len(section) < _PSI_MIN_SECTION or section[0] != table or not section[1] & 0x80:
+        return b""
+    length = 3 + ((section[1] & 15) << 8 | section[2])
+    if length > len(section) or length < _PSI_MIN_SECTION or not section[5] & 1:
+        return b""
+    section = section[:length]
+    return b"" if _mpeg_crc(section) else section
+
+
+class TransportIndex:
+    """Retain bounded PAT/PMT headers and only actual video random-access positions."""
+
+    def __init__(self) -> None:
+        """Start with no usable join until a complete program and H264 RAP arrive."""
+        self.pat = b""
+        self.pmt = b""
+        self.pmt_pid: int | None = None
+        self.video_pid: int | None = None
+        self.points: deque[tuple[int, int, bytes]] = deque(maxlen=128)
+
+    def _pat(self, packet: bytes, payload: bytes) -> None:
+        section = _program_section(payload, 0)
+        if (len(section) - _PSI_MIN_SECTION) % 4:
+            return
+        for offset in range(8, len(section) - 4, 4):
+            if section[offset : offset + 2] == b"\x00\x00":
+                continue
+            pid = ((section[offset + 2] & 31) << 8) | section[offset + 3]
+            if pid != self.pmt_pid:
+                self.pmt, self.video_pid = b"", None
+                self.points.clear()
+            self.pat, self.pmt_pid = packet, pid
+            return
+
+    def _pmt(self, packet: bytes, payload: bytes) -> None:
+        section = _program_section(payload, 2)
+        if len(section) < _PMT_MIN_SECTION:
+            return
+        offset = 12 + ((section[10] & 15) << 8 | section[11])
+        while offset + 5 <= len(section) - 4:
+            size = 5 + ((section[offset + 3] & 15) << 8 | section[offset + 4])
+            if offset + size > len(section) - 4:
+                return
+            if section[offset] == _H264_STREAM_TYPE:
+                pid = ((section[offset + 1] & 31) << 8) | section[offset + 2]
+                if pid != self.video_pid:
+                    self.points.clear()
+                self.pmt, self.video_pid = packet, pid
+                return
+            offset += size
+
+    def append(self, sequence: int, data: bytes) -> None:
+        """Index payload starts; delta packets never become join points."""
+        for offset in range(0, len(data), _TS_SIZE):
+            packet = data[offset : offset + _TS_SIZE]
+            if not packet[1] & 0x40:
+                continue
+            pid = ((packet[1] & 31) << 8) | packet[2]
+            payload, random_access = _transport_payload(packet)
+            if pid == 0:
+                self._pat(packet, payload)
+            elif pid == self.pmt_pid:
+                self._pmt(packet, payload)
+            elif pid == self.video_pid and random_access and self.pat and self.pmt:
+                self.points.append((sequence, offset, self.pat + self.pmt))
+
+    def prune(self, first_sequence: int) -> None:
+        """Discard join positions whose media has been evicted."""
+        while self.points and self.points[0][0] < first_sequence:
+            self.points.popleft()
+
+
 class StreamSession:
     """Keep a bounded TS buffer and an atomic cancellation/dispatch boundary."""
 
@@ -170,6 +275,7 @@ class StreamSession:
         self.nonce, self.pid, self.limit = nonce, pid, limit
         self.condition = threading.Condition()
         self.chunks: deque[tuple[int, bytes]] = deque()
+        self.index = TransportIndex()
         self.size = 0
         self.sequence = 0
         self.closed = False
@@ -182,11 +288,13 @@ class StreamSession:
         with self.condition:
             if self.closed:
                 return False
+            self.index.append(self.sequence, payload)
             self.chunks.append((self.sequence, payload))
             self.sequence += 1
             self.size += len(payload)
             while self.size > self.limit and self.chunks:
                 self.size -= len(self.chunks.popleft()[1])
+            self.index.prune(self.chunks[0][0] if self.chunks else self.sequence)
             first = not self.requested
             self.requested = True
             self.condition.notify_all()
@@ -206,16 +314,20 @@ class StreamSession:
             needs_stop = self.dispatched and not self.closed
             self.closed = True
             self.chunks.clear()
+            self.index = TransportIndex()
             self.size = 0
             self.condition.notify_all()
             return needs_stop
 
-    def cursor(self) -> int | None:
-        """Find the beginning of the currently retained continuous stream."""
+    def cursor(self) -> tuple[int, bytes] | None:
+        """Join the newest retained decodable GOP, waiting briefly if it was evicted."""
         with self.condition:
-            if self.closed or not self.chunks:
+            self.condition.wait_for(lambda: self.closed or self.index.points, timeout=4)
+            if self.closed or not self.index.points or not self.chunks:
                 return None
-            return self.chunks[0][0]
+            sequence, offset, headers = self.index.points[-1]
+            _, payload = self.chunks[sequence - self.chunks[0][0]]
+            return sequence + 1, headers + payload[offset:]
 
     def read(self, cursor: int) -> tuple[int, bytes] | None:
         """Disconnect a lagging client before transport packets are skipped."""
@@ -706,14 +818,17 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
             return
         match = _STREAM_PATH.fullmatch(self.path)
         active = self.server.relay.session(match[1]) if match else None
-        cursor = active.cursor() if active is not None else None
-        if active is None or cursor is None:
+        if active is None:
             self.send_error(404)
             return
         if not self.server.stream_slots.acquire(blocking=False):
             self.send_error(503)
             return
         try:
+            cursor = active.cursor()
+            if cursor is None:
+                self.send_error(503)
+                return
             self._stream(active, cursor)
         finally:
             self.server.stream_slots.release()
@@ -726,7 +841,7 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _stream(self, active: StreamSession, cursor: int) -> None:
+    def _stream(self, active: StreamSession, initial: tuple[int, bytes]) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "video/mp2t")
         self.send_header("Cache-Control", "no-store")
@@ -734,6 +849,9 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         try:
+            cursor, initial_payload = initial
+            self.wfile.write(initial_payload)
+            self.wfile.flush()
             while (chunk := active.read(cursor)) is not None:
                 cursor, payload = chunk
                 if payload:
