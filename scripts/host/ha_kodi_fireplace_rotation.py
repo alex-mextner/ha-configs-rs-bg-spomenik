@@ -1185,11 +1185,12 @@ class RotatingFireplaceController:
         raise self.Error(error_message)
 
     def _require_current_ownership(
-        self, deadline: float, *, require_owned: bool
+        self, deadline: float, *, require_owned: bool, preserve_ended: bool
     ) -> None:
         """Capture the exact current file before an admitted replacement begins."""
         self._required_file = None
-        self._delivery_ended = None
+        if not preserve_ended:
+            self._delivery_ended = None
         if not require_owned:
             return
         proof = self._owner.observe(deadline=deadline)
@@ -1241,7 +1242,11 @@ class RotatingFireplaceController:
             self._cancelled.clear()
         try:
             with self._lock:
-                self._require_current_ownership(deadline, require_owned=require_owned)
+                self._require_current_ownership(
+                    deadline,
+                    require_owned=require_owned,
+                    preserve_ended=automatic is not None,
+                )
                 return self._start_request(
                     {
                         "request_id": request_id,

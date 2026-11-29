@@ -108,6 +108,29 @@ class IntentSeamTests(fixtures.FixtureBase):
             controller.delivery_identities()[0]["intent_id"], "new-human-command"
         )
 
+    def test_eof_without_repeat_mutation_remains_visible_at_next_open(self) -> None:
+        controller = self.multi()
+        controller.start("human-command")
+        self.arm(controller)
+        ended = self.event(controller, "ended")
+        seen = []
+        original = controller._rpc
+
+        def observe_open(method, params, deadline) -> Any:
+            if method == "Player.Open":
+                seen.extend(controller.delivery_identities())
+            return original(method, params, deadline)
+
+        controller._rpc = observe_open
+        self.kodi.file, self.kodi.speed = None, 0
+        self.deliver(controller, ended)
+        self.assertEqual({row["phase"] for row in seen}, {"ended", "opening"})
+        self.assertEqual({row["intent_id"] for row in seen}, {"human-command"})
+        self.assertEqual(len({row["request_id"] for row in seen}), 2)
+        self.assertEqual(
+            {row["phase"] for row in controller.delivery_identities()}, {"active"}
+        )
+
     def test_absence_cannot_publish_native_ended_authority(self) -> None:
         controller = self.multi()
         controller.start("human-command")
