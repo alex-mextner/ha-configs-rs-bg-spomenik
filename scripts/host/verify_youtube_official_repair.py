@@ -229,6 +229,7 @@ def verify_bad_inputs(original: Path, reviewed: dict) -> dict:
             ("TARGET", "repaired_source"),
             ("PLAYER_TARGET", "repaired_player_source"),
             ("SPECIALS_TARGET", "repaired_specials_source"),
+            ("RESOURCE_TARGET", "repaired_resource_source"),
         ]
         with zipfile.ZipFile(original) as archive:
             for target, function in preimages:
