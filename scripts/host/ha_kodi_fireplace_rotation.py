@@ -541,10 +541,8 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         return f"{self._preparation_epoch}:{self._intent_seq}"
 
     def preparation_identity(self) -> str | None:
-        """Read an opaque admission identity without waiting for the resolver lock."""
+        """Read the current preparation independently of fireplace-only load errors."""
         with self._cancel_lock:
-            if self._load_error:
-                raise self.Error(self._load_error)
             return self._preparation_identity()
 
     def _retire_cancelled_preparation(self) -> None:
@@ -582,9 +580,12 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             # Persist before waiting: restart cannot revive this preparation.
             # This flag deliberately does not set the explicit Stop intent.
             self._write_generation(str(uuid4()))
-        if not self._lock.acquire(timeout=1.0):
-            error_message = "preparation_cancellation_pending"
-            raise self.Error(error_message)
+        if not self._lock.acquire(blocking=False):
+            # The durable fence is already authoritative. The resolver may still
+            # be reaping its child; observation retires its local preparation
+            # after the lock is released, without cancelling the next owner.
+            self.request_observation()
+            return True
         try:
             with self._cancel_lock:
                 if self._intent_seq != sequence:
