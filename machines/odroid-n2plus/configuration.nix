@@ -25,6 +25,7 @@ in
     ./modules/edge.nix
     ./modules/ultra-timers.nix
     ./modules/anton.nix
+    ./modules/cutover-gate.nix
     ../dotfiles/nixos.nix
   ];
 
@@ -96,6 +97,7 @@ in
     htop
     sops
     rsync
+    alsa-utils # alsactl: MIGRATION.md step 6 restores Armbian's mixer state with it
   ];
 
   # ~/.files for ultra, zsh as its login shell (../dotfiles/nixos.nix)
