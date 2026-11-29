@@ -179,3 +179,82 @@ class IntentSeamTests(fixtures.FixtureBase):
         self.assertEqual(transport.call_count, 2)
         with self.assertRaisesRegex(RuntimeError, "already_created"):
             endpoint.bind_media_rpc(admit)
+
+    def test_durable_preparation_fence_succeeds_while_resolver_is_still_retiring(
+        self,
+    ) -> None:
+        controller = self.multi(operation_timeout=5)
+        controller.start("active")
+        active_file = self.kodi.file
+        entered, release, returned = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+        launch_errors, outcome = [], []
+
+        def resolve(source, _deadline) -> dict[str, Any]:
+            entered.set()
+            release.wait(3)
+            return {"file": source["path"]}
+
+        controller._resolver = resolve
+
+        def launch() -> None:
+            try:
+                controller.next("preparing")
+            except fixtures.fireplace.FireplaceError as error:
+                launch_errors.append(str(error))
+
+        def cancel(identity) -> None:
+            try:
+                outcome.append(("ok", controller.cancel_preparation(identity)))
+            except fixtures.fireplace.FireplaceError as error:
+                outcome.append(("error", str(error)))
+            finally:
+                returned.set()
+
+        worker = threading.Thread(target=launch)
+        worker.start()
+        caller = None
+        try:
+            self.assertTrue(entered.wait(1))
+            identity = controller.preparation_identity()
+            before = self.actors()
+            caller = threading.Thread(target=cancel, args=(identity,))
+            caller.start()
+            self.assertTrue(
+                returned.wait(1.5), "A durable fence must not wait for the resolver"
+            )
+            self.assertEqual(outcome, [("ok", True)])
+            durable = json.loads(controller._generation.read_text())
+            self.assertTrue(durable["preparation_cancelled"])
+            self.assertEqual(self.actors(), before)
+            self.assertEqual(self.kodi.file, active_file)
+        finally:
+            release.set()
+            worker.join(2)
+            if caller is not None:
+                caller.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertIn("cancelled", launch_errors)
+        # The real monitor does this after launch releases its lock; the fixture
+        # explicitly drives one observation because its auto-monitor is disabled.
+        controller.observe()
+        self.assertIsNone(controller.preparation_identity())
+        self.assertEqual(controller.delivery_identities()[0]["request_id"], "active")
+        self.assertEqual(self.kodi.file, active_file)
+        self.assertEqual(self.actors(), before)
+
+    def test_fireplace_policy_corruption_does_not_block_other_media_admission(
+        self,
+    ) -> None:
+        (self.root / "fireplace-policy.json").write_text("{invalid-json")
+        controller = self.multi()
+        self.assertIsNone(controller.preparation_identity())
+        self.assertFalse(controller.cancel_preparation(None))
+        with self.assertRaisesRegex(
+            fixtures.fireplace.FireplaceError, "policy_unreadable"
+        ):
+            controller.start("still-reject-this-fireplace")
+        self.assertEqual(self.actors(), [])
