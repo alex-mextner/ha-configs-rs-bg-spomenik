@@ -273,3 +273,11 @@ user = "ultra"
 [modules.backup]
 # nightly restic backup to Google Drive: what is backed up is ../backup/hosts/bananapi-m4.toml (see ../backup/README.md)
 host = "bananapi-m4"
+
+# One node of the home LAN's DHCP/DNS service (../home-lan/README.md): the DNS forwarder, the firewall table and Kea
+# with its passive configuration run always; the election and so DHCP only after `home-lan enable` (the cutover).
+[modules.home-lan]
+node = "banana"
+# Write /etc/netplan/20-home-lan-static.yaml (the board's address as a static one: a DHCP server must not hold a lease
+# from itself). The module never applies it; the operator does (../home-lan/README.md, Install).
+static_ip = true
