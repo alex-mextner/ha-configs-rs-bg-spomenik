@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.core import SupportsResponse, callback
-from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+    UnknownUser,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.helpers.event import async_track_state_change_event
@@ -83,6 +88,16 @@ class TextCompletion:
             with suppress(TimeoutError):
                 async with asyncio.timeout_at(deadline):
                     await self.ended.wait()
+
+    async def wait_after_error(self, error: Exception, *, deadline: float) -> None:
+        """Release rejected dispatch unless fresh speech already owns the speaker."""
+        if (
+            isinstance(error, (ServiceValidationError, Unauthorized))
+            and not self.started.is_set()
+        ):
+            return
+        # Other failures may be a lost ACK, with a delayed speech-start report.
+        await self.wait(deadline=deadline)
 
 
 class RoomAnnouncements:
@@ -169,6 +184,8 @@ class RoomAnnouncements:
             state = self.hass.states.get(entity)
             if state is None:
                 continue
+            # Match Manager.entity_has_media: an explicit empty primary owner
+            # suppresses the paired fallback, so that fallback state is not read.
             owner = state.attributes.get(
                 "media_control_entity_id",
                 state.attributes.get("paired_player_entity_id"),
@@ -201,6 +218,8 @@ class RoomAnnouncements:
                 return {"status": "skipped", "reason": "condition_or_room_changed"}
             try:
                 return await self._speak(call, room)
+            except Unauthorized:
+                raise
             except (HomeAssistantError, ProviderNotReadyError, TimeoutError) as error:
                 reason = self.manager.failure_reason(error)
                 _LOGGER.info("Room announcement not delivered: %s", reason)
@@ -289,10 +308,10 @@ class RoomAnnouncements:
                     guard=admit_speech,
                     response_validator=validate_native_response,
                 )
-            except (HomeAssistantError, ProviderNotReadyError, TimeoutError):
-                # A lost ACK can follow a real start. Keep the shared lock and
-                # observation until its end or the same bounded work deadline.
-                await completion.wait(deadline=playback.work_deadline)
+            except (HomeAssistantError, ProviderNotReadyError, TimeoutError) as error:
+                await completion.wait_after_error(
+                    error, deadline=playback.work_deadline
+                )
                 raise
             if not sent:
                 return {"status": "skipped", "reason": "condition_changed"}

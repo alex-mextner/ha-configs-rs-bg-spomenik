@@ -1,10 +1,13 @@
-name: PETKIT native card preview
+name: PETKIT custom card preview
 
 on:
   pull_request:
     branches: [main]
     paths:
       - ui-petkit.yaml
+      - configuration.yaml
+      - submodules/ha-petkit
+      - petkit-card-asset.json
       - packages/petkit_fountain.yaml
       - tests/petkit_fountain/**
       - .github/workflows/petkit-fountain-preview.yml
@@ -12,6 +15,9 @@ on:
     branches: [main]
     paths:
       - ui-petkit.yaml
+      - configuration.yaml
+      - submodules/ha-petkit
+      - petkit-card-asset.json
       - packages/petkit_fountain.yaml
       - tests/petkit_fountain/**
       - .github/workflows/petkit-fountain-preview.yml
@@ -26,7 +32,7 @@ concurrency:
 
 jobs:
   component-preview:
-    name: PETKIT official native cards from observed state
+    name: PETKIT packaged card in the official frontend
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -40,17 +46,20 @@ jobs:
         with:
           repository: home-assistant/frontend
           ref: 8f0a6539ac2ad57efd76f8a57e931ee61dc09063
-          path: .cache/petkit-preview-frontend
+          # The pinned font-copy filter rejects dots in absolute parent paths.
+          path: petkit-preview-frontend
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: .cache/petkit-preview-frontend/.nvmrc
-      - name: Build the supported official embed and install the CI browser
-        working-directory: .cache/petkit-preview-frontend
+          node-version-file: petkit-preview-frontend/.nvmrc
+      - name: Fetch the pinned card, build the official embed, and install the CI browser
+        working-directory: petkit-preview-frontend
         shell: bash
         env:
           NODE_OPTIONS: --max_old_space_size=6144
           IS_TEST: "true"
+          # Official opt-out: build tracked English source without an OAuth prompt.
+          SKIP_FETCH_NIGHTLY_TRANSLATIONS: "true"
         run: |
           set -Eeuo pipefail
           umask 077
@@ -59,17 +68,23 @@ jobs:
           task_started=$SECONDS
           trap 'rc=$?; printf "%s finished rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
           printf '%s starting renderer=%s log=%s\n' "$(date -Is)" "$(git rev-parse HEAD)" "$task_log"
+          git -C "$GITHUB_WORKSPACE" submodule update --init --checkout -- submodules/ha-petkit
+          python3 "$GITHUB_WORKSPACE/tests/petkit_fountain/verify_artifact.py" \
+            --lock "$GITHUB_WORKSPACE/petkit-card-asset.json" \
+            --source "$GITHUB_WORKSPACE/submodules/ha-petkit" \
+            --output "$RUNNER_TEMP/petkit-card-preview"
           corepack enable
           pnpm install --frozen-lockfile
           ./node_modules/.bin/gulp build-demo-e2e
           npm install --prefix "$RUNNER_TEMP/petkit-card-browser" --no-save --package-lock=false --ignore-scripts playwright@1.65.1
           "$RUNNER_TEMP/petkit-card-browser/node_modules/.bin/playwright" install --with-deps chromium
-      - name: Render both real dashboard tabs at mobile and desktop widths
+      - name: Render the real packaged card with observed and explicit CI-only states
         env:
           NODE_PATH: ${{ runner.temp }}/petkit-card-browser/node_modules
         run: >-
           node tests/petkit_fountain/render_preview.mjs
-          --frontend-root .cache/petkit-preview-frontend/demo/dist
+          --frontend-root petkit-preview-frontend/demo/dist
+          --integration-root submodules/ha-petkit
           --snapshot tests/petkit_fountain/observed_states.json
           --dashboard ui-petkit.yaml
           --output "${{ runner.temp }}/petkit-card-preview"
@@ -77,9 +92,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: petkit-native-card-preview
+          name: petkit-custom-card-preview
           path: |
             ${{ runner.temp }}/petkit-card-preview/
             /tmp/ha-petkit-frontend-*.log
+            /tmp/petkit-package-verify-*/execution.log
           if-no-files-found: error
           retention-days: 14

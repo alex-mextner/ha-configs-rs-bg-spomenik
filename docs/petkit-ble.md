@@ -4,7 +4,9 @@ PETKIT Eversweet Max 2 (`Petkit_CTW3_100`) uses the `petkit_ble` integration for
 
 ## Install and add the fountain
 
-The integration source is the pinned `submodules/ha-petkit` Git submodule. `custom_components/petkit_ble` is a relative symlink into that source. Initialize the recorded submodule commit before restarting Home Assistant, and use the normal validated configuration reload procedure.
+The integration source is the pinned `submodules/ha-petkit` Git submodule. `custom_components/petkit_ble` is a relative symlink into that source. The Git tree contains the card TypeScript and its build configuration; the tested `petkit_ble.zip` release supplies the compiled JavaScript. Initialize the recorded source commit and install its verified release bundle before the normal validated Home Assistant reload.
+
+`petkit-card-asset.json` records the exact published `petkit-build.json`: source commit, version, package and bundle SHA-256 values, and source CI run. The shared artifact verifier checks that successful main-branch run against GitHub, compares every packaged integration source file with the pinned Git tree, and verifies the one generated `www/petkit-ble-card.js` asset. Guarded deployment installs that ready bundle and preserves unrelated files and the original index. Keep the source pin and asset lock together during later reviewed upgrades.
 
 Open **Settings → Devices & services → Add integration → Petkit BLE**, then choose the discovered fountain.
 
@@ -32,10 +34,29 @@ Bluetooth diagnostics should keep raw protocol debugging disabled: authenticatio
 
 ## Bedroom controls and notifications
 
-The YAML dashboard `/petkit-fountain/bedroom` uses the observed CTW3 entities.
-Its second tab contains every supported settings control, diagnostics, and explicit
-confirmation for filter replacement and cleaning. It does not expose initialization
-or re-pairing. Apply one setting at a time and wait for the device's reply.
+The **Поилка** sidebar opens `/petkit-fountain/bedroom`, a dedicated view of the
+reusable `custom:petkit-ble-card`. The card resolves the fountain's registered device
+and entities, shows pump and water status, battery and filter resource, and groups
+all 14 supported controls into primary actions and expandable settings. Maintenance
+resets require confirmation. Initialization and re-pairing are not daily controls.
+Apply one setting at a time and wait for the device's reply.
+
+The card TypeScript, visual editor, documentation and build configuration belong to
+the maintained integration repository. Its release ZIP contains the tested JavaScript
+bundle. The asset is served at
+`/petkit_ble/petkit-ble-card.js?v=1.12.0`; this household explicitly declares it as a
+module in the existing YAML resource collection. Storage resource mode is handled
+by the integration. The card can also be added through the editor to a manually
+configured dashboard. The generated bedroom area view remains intact: the installed
+Home Assistant home-area strategy has no supported additive custom-card hook.
+
+The card is bound to the device in area `spalnia`. Its optional alert settings reuse
+`binary_sensor.petkit_fountain_connected` and `input_boolean.petkit_fountain_voice`;
+no separate volume helper or speech stack is created. Diagnostics are available in
+the expandable card details. The original PETKIT app binding was deliberately
+replaced during the authorized household setup. The Home Assistant phone app uses
+this local HA integration; continued control through the old PETKIT app binding is
+not claimed.
 
 The resource counter at 10% or below produces a yellow maintenance hint only.
 Notification incidents use the actual water-shortage, low-battery, filter-warning
@@ -70,11 +91,20 @@ before dispatch. Queued speech carries the original condition's last-changed
 identity, so recovery and reactivation cannot revive an older announcement.
 The shared controller uses 4/10 while idle and 6/10 during identified media playback.
 If Alice is already speaking, the request is skipped. Confirmation requires a new
-start/end pair after dispatch. After a lost acknowledgement, the controller keeps
-the lock and observes speech until it ends or the original time budget expires.
+start/end pair after dispatch. A validation or service-unload rejection before
+speech starts releases the lock and restores the owned volume promptly. After a
+lost acknowledgement, or any response error following an observed speech start,
+the controller keeps the lock and observes speech until it ends or the original time budget expires.
 User volume changes remain authoritative; unconfirmed recovery blocks further
 speech until normal reconciliation clears it.
 No alternate-room fallback, synthesis provider, or playback stack is introduced.
+
+Calls made by a non-admin user require CONTROL and READ on the configured speaker,
+plus READ on the incident sensor, voice enable helper, every configured playback
+entity and the actual facade owner used by the shared media resolver. Owner checks
+run after acquiring the playback lock. Unknown callers and denied or unconfigured
+rooms raise the native authorization error before state-dependent decisions.
+Internal automations and administrator calls retain their existing permissions.
 
 The voice enable helper has no forced startup value, preserving the owner's choice.
 During the authorized first deployment, enable `input_boolean.petkit_fountain_voice`
@@ -82,12 +112,22 @@ once through the HA service after validating startup. Do not use a fake device
 fault, reset button, or unsolicited spoken test as verification.
 
 Deployment changes the HA Core custom component and requires the ordinary validated
-Core restart. `configuration.yaml` must receive only the new dashboard mapping;
-its unrelated staged/worktree edits must remain intact. The shared speech files
-need exact preimage checks because their production copies may be untracked.
-The CI preview uses actual official HA card components with sanitized observed data;
-its renderer version and limits are recorded with the artifact. It does not claim
-an authenticated production UI session, more-info dialogs or physical audio output.
+Core restart. `configuration.yaml` must receive only the reviewed dashboard mapping
+and custom-card module resource; its unrelated staged/worktree edits must remain
+intact. The shared speech files and the tracked asset lock use exact preimage checks;
+some existing speech files may be untracked in production. The only generated source
+file admitted by deployment is the verified card bundle, with its own exact preimage,
+hash and status check. It is the one expected untracked file in that source checkout.
+Every later source update must revalidate it against the tracked asset lock and
+published release package; the source-status allowlist covers exactly that file.
+The CI preview loads that same released JavaScript, verified against the source pin,
+asset lock and successful source CI run, together with the final dashboard
+YAML inside official Home Assistant frontend components. It records both source
+hashes and the renderer version, uses sanitized observed device/entity data, and
+labels synthetic warning or offline scenarios explicitly. Mobile and desktop,
+light and dark, and expanded controls are inspected. This isolated preview does
+not claim an authenticated production UI session, functional more-info dialogs or
+physical audio output.
 
 Keep the maintained `petkit_ble` submodule at its reviewed source pin. Normal HACS
 updates must not replace this integration or move the gitlink; upgrades go through

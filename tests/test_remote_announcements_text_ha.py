@@ -17,7 +17,12 @@ import yaml
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.config import merge_packages_config
 from homeassistant.core import Context
-from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+    UnknownUser,
+)
 from homeassistant.helpers import entity_registry
 from homeassistant.util import dt as dt_util
 
@@ -330,11 +335,12 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
                         entity != blocked and permission == POLICY_READ
                     )
 
+                permission_check = Mock(side_effect=can_read)
                 self.hass.auth = SimpleNamespace(
                     async_get_user=AsyncMock(
                         return_value=SimpleNamespace(
                             is_admin=False,
-                            permissions=SimpleNamespace(check_entity=can_read),
+                            permissions=SimpleNamespace(check_entity=permission_check),
                         )
                     )
                 )
@@ -345,6 +351,15 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
                     pending = asyncio.create_task(self.controller.announce(call))
                     await asyncio.sleep(0)
                     if private_entity == owner:
+                        self.assertFalse(pending.done())
+                        permission_check.assert_any_call(VOICE, POLICY_READ)
+                        self.assertNotIn(
+                            public_owner,
+                            [
+                                record.args[0]
+                                for record in permission_check.call_args_list
+                            ],
+                        )
                         # Re-resolve a facade owner after the queued call gets the lock.
                         self.hass.states.async_set(
                             player, "playing", {"media_control_entity_id": owner}
@@ -444,11 +459,12 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.volumes(), [0.4, 0.2])
 
     async def test_native_failures_keep_volume_until_observed_speech_ends(self) -> None:
-        for raises_error, reason in (
-            (False, "yandex_native_ack_timeout"),
-            (True, "HomeAssistantError"),
+        for error_type, reason in (
+            (None, "yandex_native_ack_timeout"),
+            (HomeAssistantError, "HomeAssistantError"),
+            (ServiceValidationError, "ServiceValidationError"),
         ):
-            with self.subTest(raises_error=raises_error):
+            with self.subTest(error_type=error_type):
                 self.fixture.calls.clear()
                 self.hass.states.async_set(
                     BEDROOM,
@@ -462,7 +478,7 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
                 started = asyncio.Event()
 
                 async def native(
-                    call, *, raise_error=raises_error, signal=started
+                    call, *, failure_type=error_type, signal=started
                 ) -> dict[str, str]:
                     self.fixture.calls.append((call.service, dict(call.data)))
                     attrs = dict(self.hass.states.get(BEDROOM).attributes)
@@ -471,9 +487,9 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
                     )
                     await asyncio.sleep(0)
                     signal.set()
-                    if raise_error:
+                    if failure_type is not None:
                         message = "simulated native service failure"
-                        raise HomeAssistantError(message)
+                        raise failure_type(message)
                     return {"error": "TimeoutError('simulated lost acknowledgement')"}
 
                 self.hass.services.async_register(
@@ -498,3 +514,129 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["status"], "not_delivered")
                 self.assertEqual(result["reason"], reason)
                 self.assertEqual(self.volumes(), [0.4, 0.9])
+
+    async def test_service_unload_after_preparation_restores_without_speech_wait(
+        self,
+    ) -> None:
+        prepare = self.manager.prepare_playback
+
+        async def unload_after_preparation(playback) -> None:
+            await prepare(playback)
+            self.hass.services.async_remove("yandex_station", "send_command")
+
+        with patch.object(
+            self.manager, "prepare_playback", side_effect=unload_after_preparation
+        ):
+            result = await asyncio.wait_for(self.announce(), 1)
+        self.assertEqual(
+            result, {"status": "not_delivered", "reason": "ServiceNotFound"}
+        )
+        self.assertEqual(self.volumes(), [0.4, 0.2])
+        self.assertFalse(self.manager.playback_lock.locked())
+        self.assertFalse(self.manager.services.pending)
+        self.assertNotIn("send_command", [name for name, _ in self.fixture.calls])
+
+    async def test_native_predispatch_rejections_restore_and_preserve_authorization(
+        self,
+    ) -> None:
+        for error_type in (ServiceValidationError, Unauthorized):
+            with self.subTest(error_type=error_type):
+                self.fixture.calls.clear()
+
+                async def reject(_call, *, failure_type=error_type) -> None:
+                    raise failure_type
+
+                self.hass.services.async_register(
+                    "yandex_station",
+                    "send_command",
+                    reject,
+                    supports_response=integration.SupportsResponse.OPTIONAL,
+                )
+                if error_type is Unauthorized:
+                    with self.assertRaises(Unauthorized):
+                        await asyncio.wait_for(self.announce(), 1)
+                else:
+                    result = await asyncio.wait_for(self.announce(), 1)
+                    self.assertEqual(
+                        result,
+                        {"status": "not_delivered", "reason": "ServiceValidationError"},
+                    )
+                self.assertEqual(self.volumes(), [0.4, 0.2])
+                self.assertFalse(self.manager.playback_lock.locked())
+                self.assertFalse(self.manager.services.pending)
+
+    async def test_owner_permissions_match_actual_media_fallback_semantics(
+        self,
+    ) -> None:
+        player = "media_player.room_facade"
+        private_owner = "media_player.private_owner"
+        public_owner = "media_player.public_owner"
+        self.manager.config["rooms"]["spalnia"]["playback_entities"] = [BEDROOM, player]
+        self.hass.states.async_set(private_owner, "playing")
+        self.hass.states.async_set(public_owner, "playing")
+        permission_check = Mock(
+            side_effect=lambda entity, permission: (
+                not (entity == private_owner and permission == POLICY_READ)
+            )
+        )
+        self.hass.auth = SimpleNamespace(
+            async_get_user=AsyncMock(
+                return_value=SimpleNamespace(
+                    is_admin=False,
+                    permissions=SimpleNamespace(check_entity=permission_check),
+                )
+            )
+        )
+        call = SimpleNamespace(
+            data={
+                "room": "spalnia",
+                "message": "Проверка",
+                "condition_entity": PROBLEM,
+                "condition_state": "on",
+                "condition_last_changed": self.hass.states.get(
+                    PROBLEM
+                ).last_changed.isoformat(),
+            },
+            context=Context(user_id="restricted"),
+        )
+        for attributes, denied, volume in (
+            ({"paired_player_entity_id": private_owner}, True, None),
+            (
+                {
+                    "media_control_entity_id": None,
+                    "paired_player_entity_id": private_owner,
+                },
+                False,
+                0.4,
+            ),
+            (
+                {
+                    "media_control_entity_id": public_owner,
+                    "paired_player_entity_id": private_owner,
+                },
+                False,
+                0.6,
+            ),
+            (None, False, 0.4),
+        ):
+            with self.subTest(attributes=attributes):
+                self.fixture.calls.clear()
+                permission_check.reset_mock()
+                if attributes is None:
+                    self.hass.states.async_remove(player)
+                else:
+                    self.hass.states.async_set(player, "playing", attributes)
+                if denied:
+                    with self.assertRaises(Unauthorized) as error:
+                        await self.controller.announce(call)
+                    self.assertEqual(error.exception.entity_id, private_owner)
+                    self.assertEqual(self.fixture.calls, [])
+                else:
+                    self.assertEqual(
+                        (await self.controller.announce(call))["status"], "completed"
+                    )
+                    self.assertEqual(self.volumes(), [volume, 0.2])
+                    self.assertNotIn(
+                        private_owner,
+                        [record.args[0] for record in permission_check.call_args_list],
+                    )
