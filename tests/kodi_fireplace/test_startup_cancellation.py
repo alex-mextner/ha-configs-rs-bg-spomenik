@@ -120,7 +120,9 @@ class StartupCancellationTests(unittest.TestCase):
         self.host._fireplace_endpoints = types.SimpleNamespace(
             cancel_for_power=Mock(), confirm_power_stopped=Mock()
         )
-        self.host._PHONE = types.SimpleNamespace(cancel_media_intent=Mock())
+        self.host._PHONE = types.SimpleNamespace(
+            cancel_media_intent=Mock(), confirm_power_stopped=Mock()
+        )
         if hasattr(getattr(self.host, "_fireplace_http", None), "stop"):
             self.host._fireplace_endpoints.stop = types.MethodType(
                 self.host._fireplace_http.stop, self.host._fireplace_endpoints

@@ -243,6 +243,8 @@ class AirplayIntent:
             state = self._observe_airplay_file(
                 session_id, lease, self._native_hash(deadline)
             )
+            if state == "cancelled":
+                reject("native_owner_changed")
             if state != "playing":
                 return state
             return self._apply_airplay_control(session_id, lease, deadline)
