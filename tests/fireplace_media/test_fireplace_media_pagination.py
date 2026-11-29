@@ -248,6 +248,39 @@ class PageCoverageControls(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     merge.merge_receipts(paths, native)
 
+    def test_incomplete_export_and_missing_proposer_binding_cannot_merge(self) -> None:
+        pages = self.require_pager()
+        for change in ["export", "proposer", "status"]:
+            records = evidence(pages)
+            coarse, native = records[0]
+            for a, n in records:
+                a["results"][0]["manual_review_media_complete"] = True
+                n["results"][0]["proposer_binding_verified"] = True
+            if change == "export":
+                coarse["results"][0]["manual_review_media_complete"] = False
+            elif change == "proposer":
+                native["results"][0]["proposer_binding_verified"] = False
+            else:
+                coarse["results"][0]["status"] = "candidate"
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                paths, confirmations = write_evidence(Path(tmp), records)
+                with self.assertRaises(ValueError):
+                    merge.merge_receipts(paths, confirmations)
+
+    def test_invalid_timestamps_fail_before_any_native_decode(self) -> None:
+        scan = self.require_pager()[0]
+        self.assertTrue(scan["matches"])
+        for key, value in [
+            ("first_start_seconds", -1e9),
+            ("first_start_seconds", None),
+            ("second_start_seconds", 1e9),
+            ("lag_seconds", 1e306),
+        ]:
+            changed = copy.deepcopy(scan)
+            changed["matches"][0][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                merge.validate_scan(changed, 0, 10800)
+
 
 if __name__ == "__main__":
     unittest.main()

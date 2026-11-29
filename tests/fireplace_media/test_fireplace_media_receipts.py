@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -150,6 +151,98 @@ class ReceiptBoundaryControls(unittest.TestCase):
         self.assertFalse(result["manual_review_media_complete"])
         self.assertIn("export budget exhausted", result["review_export_error"])
 
+    def test_real_main_success_preserves_binding_in_both_receipts_and_merges(
+        self,
+    ) -> None:
+        prior = {
+            "analysis_source_sha": os.environ.get(
+                "ANALYSIS_SOURCE_SHA", os.environ.get("GITHUB_SHA")
+            ),
+            "run_id": os.environ.get("GITHUB_RUN_ID"),
+            "runner_environment": "github-hosted",
+            "manifest_sha256": audit.sha256(self.manifest),
+            "script_sha256": audit.sha256(audit.__file__),
+            "lag_page_index": 0,
+            "limits": {
+                "threads": 2,
+                "work_bytes": audit.MAX_BYTES,
+                "script_wall_seconds": 1500,
+            },
+            "automatically_approved": False,
+            "results": [self.result],
+        }
+        path = self.directory / "fresh-proposer.json"
+        path.write_text(json.dumps(prior))
+        output = self.directory / "fresh-confirmation"
+        argv = [
+            "confirm",
+            "--manifest",
+            str(self.manifest),
+            "--input-directory",
+            str(self.inputs),
+            "--prior-receipt",
+            str(path),
+            "--output",
+            str(output),
+        ]
+        affinity = os.sched_getaffinity(0)
+        try:
+            with patch.object(sys, "argv", argv):
+                self.assertEqual(confirm.main(), 0)
+        finally:
+            os.sched_setaffinity(0, affinity)
+        overall = output / "confirmation-receipt.json"
+        individual = read_json = json.loads(
+            (output / (self.candidate["id"] + "-confirmation.json")).read_text()
+        )
+        self.assertTrue(individual.get("proposer_binding_verified"))
+        self.assertEqual(read_json, json.loads(overall.read_text())["results"][0])
+        merger = confirm.load_page_validator()
+        result = merger.merge_receipts([path], [overall])
+        self.assertTrue(result["coverage_complete"])
+        self.assertFalse(result["approved_for_catalog"])
+
+    def test_shorter_audio_track_is_incomplete_at_the_audit_boundary(self) -> None:
+        shortened = self.inputs / "shorter.mka"
+        subprocess.run(  # noqa: S603 - copy only the deterministic generated control.
+            [
+                *audit.ffmpeg(),
+                "-i",
+                str(self.source),
+                "-map",
+                "0:a:0",
+                "-t",
+                "25",
+                "-c",
+                "copy",
+                str(shortened),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        candidate = copy.deepcopy(self.candidate)
+        candidate["input_files"][1] = {
+            "filename": shortened.name,
+            "bytes": shortened.stat().st_size,
+            "sha256": audit.sha256(shortened),
+        }
+        output = self.directory / "shorter-track"
+        (output / "review").mkdir(parents=True)
+        audit.CONTEXT.input_dir = self.inputs
+        result = audit.analyze(candidate, output)
+        self.assertEqual(result["status"], "incomplete_analysis", result)
+        self.assertGreater(
+            result["source"]["duration_seconds"]
+            - result["audio_analysis"]["full_timeline_seconds"],
+            1,
+        )
+        self.assertLess(
+            result["source"]["duration_seconds"]
+            - result["audio_analysis"]["full_timeline_seconds"],
+            5,
+        )
+
 
 class InvalidMetadataControls(unittest.TestCase):
     """Bad metadata must become a bounded candidate failure, not kill a batch."""
@@ -166,7 +259,15 @@ class InvalidMetadataControls(unittest.TestCase):
     def test_malformed_prefix_endpoints_raise_value_error_before_file_access(
         self,
     ) -> None:
-        for span in [[0, None], [0, {}], [0, True], [False, 20], [0, "20"], "20"]:
+        for span in [
+            [0, None],
+            [0, {}],
+            [0, True],
+            [False, 20],
+            [0, "20"],
+            [0, 10**500],
+            "20",
+        ]:
             for method in ["duration", "source"]:
                 with (
                     self.subTest(span=span, method=method),
