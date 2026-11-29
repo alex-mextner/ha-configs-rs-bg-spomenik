@@ -260,7 +260,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T09:42:22.759527+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:22.759527+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:45.700508+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -294,7 +294,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T09:42:23.327701+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:23.327701+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:46.308141+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -328,7 +328,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T09:42:24.005515+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:24.005515+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:46.899644+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -628,56 +628,224 @@
           "https://www.youtube.com/watch?v=3RWyHlPbbcQ"
         ]
       }
+    },
+    {
+      "youtube_id": "7Lcza86rUNY",
+      "id": "youtube-7Lcza86rUNY",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=7Lcza86rUNY",
+      "title": "NYC Skyline at Night | Ambient City Soundscape",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T10:11:41.981048+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:41.981048+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCZpe0xr8vHFKI7JgPH29xGg",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=7Lcza86rUNY"
+        ]
+      }
+    },
+    {
+      "youtube_id": "eBV2WhhWKkA",
+      "id": "youtube-eBV2WhhWKkA",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=eBV2WhhWKkA",
+      "title": "Calming Autumn Stream — Misty Pond hidden deep in the Woods | Real Nature (4K) 🍂",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T10:11:42.673286+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:42.673286+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCflxoE14C6zalJV8s4UXJJA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=eBV2WhhWKkA"
+        ]
+      }
+    },
+    {
+      "youtube_id": "IoNE2dycFkA",
+      "id": "youtube-IoNE2dycFkA",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=IoNE2dycFkA",
+      "title": "Real Fireplace, NO LOOP. Two Chimney Fires, 3 hours of relaxation. 2 Cheminées, 3 heures de detente.",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T10:11:43.094944+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:43.094944+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=real%20fireplace%20room%20no%20loop%20camera%20recording",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=IoNE2dycFkA"
+        ]
+      }
+    },
+    {
+      "youtube_id": "RLqBG7FGrNE",
+      "id": "youtube-RLqBG7FGrNE",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=RLqBG7FGrNE",
+      "title": "Cosy Traditional English Country Pub Ambience | Crackling Fireplace, No Music",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T10:11:43.923983+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:43.923983+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=English%20pub%20fireplace%20real%20fire%20no%20music",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "creator_ai_disclosure",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "rejected",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=RLqBG7FGrNE"
+        ]
+      }
+    },
+    {
+      "youtube_id": "FJz0jEmoNAQ",
+      "id": "youtube-FJz0jEmoNAQ",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=FJz0jEmoNAQ",
+      "title": "Birchwood Bliss: Cozy Fireplace Ambiance for Supreme Relaxation. Real time, No loop, 4K HDR",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T10:11:44.515587+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:44.515587+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=cabin%20fireplace%20full%20room%20real%20recording",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=FJz0jEmoNAQ"
+        ]
+      }
+    },
+    {
+      "youtube_id": "sjLI1cvkjrI",
+      "id": "youtube-sjLI1cvkjrI",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=sjLI1cvkjrI",
+      "title": "Snowstorm Walk Through a Quiet New England Town | Winter Night Ambience",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T10:11:45.051946+00:00",
+      "metadata_checked_at": "2026-11-29T10:11:45.051946+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCZpe0xr8vHFKI7JgPH29xGg",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=sjLI1cvkjrI"
+        ]
+      }
     }
   ],
   "policy": "Candidate queue only. No metadata-based playback admission.",
-  "updated_at": "2026-11-29T09:44:36.670632+00:00",
+  "updated_at": "2026-11-29T10:11:46.900164+00:00",
   "last_run": {
-    "source_sha": "c8225eca68cb3b8d15235e1561cfd0135f8e1c47",
-    "run_id": "46248850075",
-    "indexed": 45,
+    "source_sha": "e3b1356ad91c21e9cf0612825e04b5d3d15602bd",
+    "run_id": "46251059283",
+    "indexed": 54,
     "new_candidates": 6,
     "metadata_retries": 3,
-    "bytes_downloaded": 4309297,
+    "bytes_downloaded": 16561637,
     "full_media_downloaded": false,
     "status": "completed",
-    "errors": [
-      {
-        "id": "chgMFL7qW3U",
-        "error_class": "HTTPError"
-      },
-      {
-        "id": "5oPFZIrwVug",
-        "error_class": "HTTPError"
-      },
-      {
-        "id": "PP6j0yFBHrM",
-        "error_class": "HTTPError"
-      },
-      {
-        "id": "LGrprQ_h6dM",
-        "error_class": "HTTPError"
-      },
-      {
-        "id": "DTW_raIbwy0",
-        "error_class": "HTTPError"
-      },
-      {
-        "id": "3RWyHlPbbcQ",
-        "error_class": "HTTPError"
-      },
-      {
-        "id": "w69Z4MZWMdo",
-        "error_class": "HTTPError"
-      },
-      {
-        "id": "Lj2yW_6rkS4",
-        "error_class": "HTTPError"
-      },
-      {
-        "id": "UKHXCo8gq4A",
-        "error_class": "HTTPError"
-      }
-    ]
+    "errors": []
   }
 }
