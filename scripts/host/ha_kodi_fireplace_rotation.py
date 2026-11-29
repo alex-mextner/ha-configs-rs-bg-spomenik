@@ -324,7 +324,12 @@ class RotatingFireplaceController:
         self._launch_admitted = False
         self._fallback_repeat = None
         self._stop_requested = False
+        self._preparation_cancelled = False
+        self._preparation_retired = False
+        self._preparation_epoch = uuid4().hex
         self._intent_seq = 0
+        self._delivery_snapshot = []
+        self._delivery_ended = None
         self._snapshot = self._empty()
         try:
             self._policy = _policy.SourcePolicy(
@@ -337,6 +342,7 @@ class RotatingFireplaceController:
             self._load_error = "policy_unreadable"
         self._load_generation()
         self._load_selection(media_path)
+        self._publish_delivery()
         # A restart cannot reconstruct unseen user controls. Only a fresh native
         # started event in this process may arm automatic advancement.
         if self._active is not None:
@@ -357,14 +363,23 @@ class RotatingFireplaceController:
         )
         if self._owner.status().get("error") == "owner_unreadable":
             self._load_error = "selection_unreadable"
+        if self._preparation_cancelled and not self._load_error:
+            self._retire_cancelled_preparation()
         if self._load_error:
             self._snapshot.update(state="error", error=self._load_error)
         elif self._owner.status()["owned"]:
             self._snapshot.update(state="recovering", owned=True)
 
     @staticmethod
-    def _require_valid_generation(cancelled: object, sequence: object) -> None:
-        if type(cancelled) is not bool or type(sequence) is not int or sequence < 0:
+    def _require_valid_generation(
+        cancelled: object, sequence: object, *, preparation_cancelled: object = False
+    ) -> None:
+        if (
+            type(cancelled) is not bool
+            or type(sequence) is not int
+            or sequence < 0
+            or type(preparation_cancelled) is not bool
+        ):
             error_message = "invalid_generation"
             raise ValueError(error_message)
 
@@ -377,9 +392,13 @@ class RotatingFireplaceController:
                 value.get("cancelled", False),
                 value.get("intent_seq", 0),
             )
-            self._require_valid_generation(cancelled, sequence)
+            preparation_cancelled = value.get("preparation_cancelled", False)
+            self._require_valid_generation(
+                cancelled, sequence, preparation_cancelled=preparation_cancelled
+            )
+            self._preparation_cancelled = preparation_cancelled
             self._stop_requested, self._intent_seq = cancelled, sequence
-            if cancelled:
+            if cancelled or preparation_cancelled:
                 self._cancelled.set()
         except (OSError, ValueError, TypeError, AttributeError):
             self._load_error = "selection_unreadable"
@@ -496,6 +515,7 @@ class RotatingFireplaceController:
                 "pending": self._pending,
             },
         )
+        self._publish_delivery()
 
     def _asset_check(self) -> None:
         if (
@@ -525,8 +545,100 @@ class RotatingFireplaceController:
                 "request_id": attempt_id,
                 "cancelled": self._stop_requested,
                 "intent_seq": self._intent_seq,
+                **(
+                    {"preparation_cancelled": True}
+                    if self._preparation_cancelled
+                    else {}
+                ),
             },
         )
+
+    def _preparation_identity(self) -> str | None:
+        if (
+            self._cancelled.is_set()
+            or self._opening
+            or (self._pending and self._pending.get("phase") == "opening")
+            or not (self._launch_admitted or self._pending)
+        ):
+            return None
+        return f"{self._preparation_epoch}:{self._intent_seq}"
+
+    def preparation_identity(self) -> str | None:
+        """Read an opaque admission identity without waiting for the resolver lock."""
+        with self._cancel_lock:
+            if self._load_error:
+                raise self.Error(self._load_error)
+            return self._preparation_identity()
+
+    def _retire_cancelled_preparation(self) -> None:
+        with self._cancel_lock:
+            if (
+                not self._preparation_cancelled
+                or self._stop_requested
+                or self._preparation_retired
+            ):
+                return
+            if self._pending and self._pending.get("phase") == "opening":
+                # This cannot be produced by the synchronized pre-Open boundary.
+                # Preserve ambiguous durable media rather than deleting its identity.
+                self._load_error = "preparation_cancellation_conflict"
+                return
+            self._pending = self._target = None
+            self._store()
+            active = self._active.get("attempt_id") if self._active else None
+            self._write_generation(active or str(uuid4()))
+            self._preparation_retired = True
+
+    def cancel_preparation(self, expected_identity: str | None) -> bool:
+        """Fence only the captured preparation and preserve active playback delivery."""
+        with self._cancel_lock:
+            if (
+                expected_identity is None
+                or expected_identity != self._preparation_identity()
+            ):
+                return False
+            self._intent_seq += 1
+            sequence = self._intent_seq
+            self._preparation_cancelled = True
+            self._preparation_retired = False
+            self._cancelled.set()
+            # Persist before waiting: restart cannot revive this preparation.
+            # This flag deliberately does not set the explicit Stop intent.
+            self._write_generation(str(uuid4()))
+        if not self._lock.acquire(timeout=1.0):
+            error_message = "preparation_cancellation_pending"
+            raise self.Error(error_message)
+        try:
+            with self._cancel_lock:
+                if self._intent_seq != sequence:
+                    return False
+            self._retire_cancelled_preparation()
+            return True
+        finally:
+            self._lock.release()
+
+    def _publish_delivery(self) -> None:
+        """Expose durable delivery leases without taking the resolver lock."""
+        rows = []
+        if self._active is not None:
+            rows.append({**self._active, "phase": "active"})
+        if self._delivery_ended is not None:
+            ended = {**self._delivery_ended, "phase": "ended"}
+            rows = [
+                row for row in rows if row.get("attempt_id") != ended.get("attempt_id")
+            ]
+            rows.append(ended)
+        if self._pending is not None and self._pending.get("phase") == "opening":
+            rows.append(dict(self._pending))
+        for row in rows:
+            row.setdefault("intent_id", row.get("request_id"))
+        with self._snapshot_lock:
+            self._delivery_snapshot = rows
+
+    def delivery_identities(self) -> list[dict[str, Any]]:
+        """Read durable delivery identities without waiting for preparation."""
+        with self._snapshot_lock:
+            return [dict(row) for row in self._delivery_snapshot]
 
     def _set_generation(self, attempt_id: str) -> None:
         with self._cancel_lock:
@@ -1072,12 +1184,30 @@ class RotatingFireplaceController:
         )
         raise self.Error(error_message)
 
+    def _require_current_ownership(
+        self, deadline: float, *, require_owned: bool
+    ) -> None:
+        """Capture the exact current file before an admitted replacement begins."""
+        self._required_file = None
+        self._delivery_ended = None
+        if not require_owned:
+            return
+        proof = self._owner.observe(deadline=deadline)
+        if not proof["owned"] or not proof["file_matches"] or self._active is None:
+            error_message = "not_playing"
+            raise self.Error(error_message)
+        self._required_file = {
+            self._active.get("file_hash"),
+            self._active.get("open_hash"),
+        }
+
     def start(
         self,
         request_id: str | None = None,
         *,
         automatic: tuple[int, int, str | None] | None = None,
         require_owned: bool = False,
+        intent_id: str | None = None,
     ) -> dict[str, Any]:
         """Admit one explicit command and select a distinct progressing source."""
         request_id = uuid4().hex if request_id is None else request_id
@@ -1106,25 +1236,21 @@ class RotatingFireplaceController:
                 self._session_recoveries = 0
             self._intent_seq += 1
             self._stop_requested = False
+            self._preparation_cancelled = False
+            self._preparation_retired = False
             self._cancelled.clear()
         try:
             with self._lock:
-                self._required_file = None
-                if require_owned:
-                    proof = self._owner.observe(deadline=deadline)
-                    if (
-                        not proof["owned"]
-                        or not proof["file_matches"]
-                        or self._active is None
-                    ):
-                        error_message = "not_playing"
-                        raise self.Error(error_message)
-                    self._required_file = {
-                        self._active.get("file_hash"),
-                        self._active.get("open_hash"),
-                    }
+                self._require_current_ownership(deadline, require_owned=require_owned)
                 return self._start_request(
-                    {"request_id": request_id, "launch_started_at": utc()}, deadline
+                    {
+                        "request_id": request_id,
+                        "intent_id": (intent_id or request_id)
+                        if automatic is not None
+                        else request_id,
+                        "launch_started_at": utc(),
+                    },
+                    deadline,
                 )
         finally:
             with self._cancel_lock:
@@ -1350,6 +1476,7 @@ class RotatingFireplaceController:
         try:
             with self._cancel_lock:
                 sequence = self._intent_seq
+            self._retire_cancelled_preparation()
             self._recover_prepared()
             proof = (
                 self._owner.stop()
@@ -1611,6 +1738,8 @@ class RotatingFireplaceController:
                     else None
                 )
             identity["autoplay_armed"] = False
+            if not failed:
+                self._delivery_ended = dict(identity)
             self._store()
             if self._transition_intent != (self._intent_seq, self._manual_epoch):
                 return None
@@ -1640,12 +1769,12 @@ class RotatingFireplaceController:
             or not self._event_generation_current(identity)
         ):
             return
-        automatic = self._settle_event_end(identity, failed=failed)
-        if automatic is None:
-            return
-        owned_recovery = automatic[2] is None
         self._advancing_from = identity
         try:
+            automatic = self._settle_event_end(identity, failed=failed)
+            if automatic is None:
+                return
+            owned_recovery = automatic[2] is None
             identity["autoplay_armed"] = False
             if not owned_recovery:
                 self._active = self._pending = self._ended_identity = None
@@ -1673,9 +1802,11 @@ class RotatingFireplaceController:
                 "auto-" + uuid4().hex,
                 automatic=automatic,
                 require_owned=owned_recovery,
+                intent_id=identity.get("intent_id") or identity["request_id"],
             )
         finally:
-            self._advancing_from = None
+            self._advancing_from = self._delivery_ended = None
+            self._publish_delivery()
 
     def _control_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
         kind = event["event"]

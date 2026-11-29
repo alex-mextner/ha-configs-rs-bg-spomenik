@@ -123,3 +123,18 @@ cooldown across restarts. This playback history is separate from the stricter
 content-admission rule: short internal audio or video loops remain ineligible even
 for an explicit command. A failed native dispatch also prevents retrying an alias
 of that same recording within the current request.
+
+
+### Shared media admission
+
+The controller publishes `delivery_identities()` without waiting for source resolution.
+Each durable active/opening record includes its real `request_id` and a stable
+`intent_id`: an explicit start/next creates the intent, while its automatic EOF or
+recovery children retain it. Only a correlated native EOF publishes `phase: ended`
+during idle repeat settlement. An empty player list does not grant that authority.
+
+`preparation_identity()` captures a pending admission; `cancel_preparation(expected)`
+fences exactly that preparation durably without stopping active playback. A stale
+identity cannot cancel a newer request. The HTTP adapter's `bind_media_rpc(dispatch)`
+must run before controller construction; owned operations then pass through the shared
+media arbiter, while `rpc()` remains the raw bounded transport to avoid recursion.

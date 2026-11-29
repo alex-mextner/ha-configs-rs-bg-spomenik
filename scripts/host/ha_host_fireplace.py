@@ -53,6 +53,7 @@ class FireplaceEndpoints:
         self._audit = audit
         self._failure_logged_at: dict[tuple[str, str, str], float] = {}
         self._controller = None
+        self._media_rpc = None
         self._lock = threading.Lock()
 
     def _audit_rpc(
@@ -120,12 +121,29 @@ class FireplaceEndpoints:
             self._audit_rpc(method, "acknowledged", started)
         return body["result"]
 
+    def bind_media_rpc(self, dispatch: Callable[..., Any]) -> None:
+        """Bind the shared intent arbiter before recovery can construct a lease."""
+        if not callable(dispatch):
+            error_message = "invalid_media_dispatch"
+            raise TypeError(error_message)
+        with self._lock:
+            if self._controller is not None:
+                error_message = "fireplace_controller_already_created"
+                raise RuntimeError(error_message)
+            self._media_rpc = dispatch
+
+    def _controller_rpc(
+        self, method: str, params: dict[str, Any], deadline: float
+    ) -> Any:
+        """Route owned operations through admission while rpc stays raw transport."""
+        return (self._media_rpc or self.rpc)(method, params, deadline)
+
     def controller(self) -> Any:
         """Create the existing shared controller once under its lock."""
         with self._lock:
             if self._controller is None:
                 self._controller = _fireplace_module.FireplaceController(
-                    self.rpc, self.config_dir / "fireplace-owner.json"
+                    self._controller_rpc, self.config_dir / "fireplace-owner.json"
                 )
                 self._controller.start_monitor()
             return self._controller
