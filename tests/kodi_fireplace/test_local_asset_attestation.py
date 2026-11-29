@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -40,6 +41,7 @@ class LocalAttestationTests(fixtures.FixtureBase):
             )
         self.hashed = []
         self.sha256 = hashlib.sha256
+        self.after_hash_update = lambda: None
 
     def recording_digest(self, *args: Any, **kwargs: Any) -> Mock:
         """Observe actual content hashing, without replacing reads or digest checks."""
@@ -50,6 +52,8 @@ class LocalAttestationTests(fixtures.FixtureBase):
             if data in self.payloads:
                 self.hashed.append(data)
             digest.update(data)
+            if data in self.payloads:
+                self.after_hash_update()
 
         wrapped.update.side_effect = update
         return wrapped
@@ -144,3 +148,61 @@ class LocalAttestationTests(fixtures.FixtureBase):
             controller.start("changed-after-hash")
         self.assertTrue(changed)
         self.assertFalse(any(method == "Player.Open" for method, _ in self.kodi.calls))
+
+    def test_changed_while_hashing_never_becomes_verified(self) -> None:
+        controller = self.player()
+        controller._sources = controller._sources[:1]
+        self.after_hash_update = lambda: self.paths[0].write_bytes(
+            b"X" * len(self.payloads[0])
+        )
+        with (
+            patch.object(hashlib, "sha256", side_effect=self.recording_digest),
+            self.assertRaises(fixtures.fireplace.FireplaceError),
+        ):
+            controller.start("changed-during-full-read")
+        self.assertFalse(any(method == "Player.Open" for method, _ in self.kodi.calls))
+        self.assertFalse((self.root / "fireplace-media-cache.json").exists())
+
+    def test_cancelled_full_read_does_not_write_a_successful_attestation(self) -> None:
+        controller = self.player()
+        controller._sources = controller._sources[:1]
+        outcomes = []
+
+        def cancel() -> None:
+            outcomes.append(
+                controller.cancel_preparation(controller.preparation_identity())
+            )
+
+        self.after_hash_update = cancel
+        with (
+            patch.object(hashlib, "sha256", side_effect=self.recording_digest),
+            self.assertRaises(fixtures.fireplace.FireplaceError),
+        ):
+            controller.start("cancel-during-full-read")
+        self.assertEqual(outcomes, [True])
+        self.assertFalse(any(method == "Player.Open" for method, _ in self.kodi.calls))
+        self.assertFalse((self.root / "fireplace-media-cache.json").exists())
+
+    def test_expired_preparation_cannot_accept_even_a_valid_cache(self) -> None:
+        controller = self.player()
+        self.start_pair(controller)
+        rotation = fixtures.fireplace._rotation
+        with self.assertRaises(rotation.SourceUnavailable):
+            rotation.resolve_local(
+                self.sources[0],
+                time.monotonic() - 1,
+                controller._cancelled,
+                cache=controller._local_cache,
+            )
+
+    def test_symlinked_cache_is_not_trusted(self) -> None:
+        with patch.object(hashlib, "sha256", side_effect=self.recording_digest):
+            controller = self.player()
+            self.start_pair(controller)
+            cache = self.root / "fireplace-media-cache.json"
+            original = self.root / "foreign-cache.json"
+            cache.replace(original)
+            cache.symlink_to(original)
+            self.assertEqual(controller.start("symlinked-cache")["state"], "playing")
+        self.assertEqual(self.hashed.count(self.payloads[0]), 2)
+        self.assertFalse(cache.is_symlink())

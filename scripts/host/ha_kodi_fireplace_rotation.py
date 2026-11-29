@@ -11,6 +11,7 @@ import queue
 import random
 import re
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -117,25 +118,61 @@ class SourceResolutionTimeoutError(SourceUnavailableError):
 SourceUnavailable = SourceUnavailableError
 
 
-def resolve_local(
-    source: dict[str, Any], deadline: float, cancelled: threading.Event
-) -> dict[str, Any]:
-    """Verify the local asset digest within its cancellation deadline."""
+def _local_deadline(deadline: float, cancelled: threading.Event) -> None:
+    if time.monotonic() >= deadline or cancelled.is_set():
+        error_message = "asset_deadline"
+        raise SourceUnavailable(error_message)
+
+
+def _local_digest(stream: Any, deadline: float, cancelled: threading.Event) -> str:
     digest = hashlib.sha256()
+    while True:
+        _local_deadline(deadline, cancelled)
+        chunk = stream.read(1024 * 1024)
+        if not chunk:
+            break
+        digest.update(chunk)
+    _local_deadline(deadline, cancelled)
+    return digest.hexdigest()
+
+
+def resolve_local(
+    source: dict[str, Any],
+    deadline: float,
+    cancelled: threading.Event,
+    *,
+    cache: Any = None,
+) -> dict[str, Any]:
+    """Verify unchanged local bytes once, with cancellation and final path checks."""
+    _local_deadline(deadline, cancelled)
+    path = Path(source["path"])
+    expected = source["sha256"]
     try:
-        with Path(source["path"]).open("rb") as stream:
-            for chunk in iter(lambda: stream.read(65536), b""):
-                if time.monotonic() >= deadline or cancelled.is_set():
-                    error_message = "asset_deadline"
-                    raise SourceUnavailable(error_message)
-                digest.update(chunk)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                error_message = "asset_unavailable"
+                raise SourceUnavailable(error_message)
+            stamp = _policy.local_stamp(before)
+            cached = cache is not None and cache.verified(path, expected, stamp)
+            if not cached and _local_digest(stream, deadline, cancelled) != expected:
+                error_message = "asset_unverified"
+                raise SourceUnavailable(error_message)
+            if _policy.local_stamp(os.fstat(stream.fileno())) != stamp:
+                error_message = "asset_changed"
+                raise SourceUnavailable(error_message)
+        if not _policy.local_identity_matches(path, stamp):
+            error_message = "asset_changed"
+            raise SourceUnavailable(error_message)
     except OSError as error:
         error_message = "asset_unavailable"
         raise SourceUnavailable(error_message) from error
-    if digest.hexdigest() != source["sha256"]:
-        error_message = "asset_unverified"
-        raise SourceUnavailable(error_message)
-    return {"file": str(source["path"]), "title": source.get("title")}
+    _local_deadline(deadline, cancelled)
+    if not cached and cache is not None:
+        cache.remember(path, expected, stamp)
+    _local_deadline(deadline, cancelled)
+    return {"file": str(path), "title": source.get("title"), "local_stamp": stamp}
 
 
 def resolver_output(
@@ -181,11 +218,13 @@ def resolve_source(
     deadline: float,
     attempt_id: str,
     cancelled: threading.Event | None = None,
+    *,
+    cache: Any = None,
 ) -> dict[str, Any]:
     """Prepare a catalog source with a bounded, isolated resolver process."""
     cancelled = cancelled or threading.Event()
     if source["kind"] == "local":
-        return resolve_local(source, deadline, cancelled)
+        return resolve_local(source, deadline, cancelled, cache=cache)
     script = Path(__file__).with_name("ha_kodi_youtube_resolve.py")
     process = None
     try:
@@ -263,6 +302,9 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         self._rpc = rpc
         self._write_state = state_writer
         self._receipt = Path(receipt_path)
+        self._local_cache = _policy.LocalAssetCache(
+            self._receipt.with_name("fireplace-media-cache.json"), state_writer
+        )
         self._state_path = self._receipt.with_name("fireplace-selection.json")
         self._generation = self._receipt.parent / "youtube/current-request.json"
         self._sources = (
@@ -509,6 +551,12 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         ):
             error_message = "selection_unverified"
             raise self.Error(error_message)
+        stamp = self._target.get("local_stamp")
+        if stamp is not None and not _policy.local_identity_matches(
+            Path(self._target["file"]), stamp
+        ):
+            error_message = "asset_changed"
+            raise self.Error(error_message)
 
     def _check_cancelled(self) -> None:
         if (
@@ -661,6 +709,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             self._check_fallback_intent(deadline)
             self._check_required_file(deadline)
             self._check_recovery_speed(deadline)
+            self._asset_check()
             self._check_deadline(deadline)
         except Exception:
             try:
@@ -1085,7 +1134,11 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 self._resolver(source, resolve_deadline)
                 if self._resolver
                 else resolve_source(
-                    source, resolve_deadline, attempt_id, self._cancelled
+                    source,
+                    resolve_deadline,
+                    attempt_id,
+                    self._cancelled,
+                    cache=self._local_cache,
                 )
             )
         except SourceUnavailable as error:
