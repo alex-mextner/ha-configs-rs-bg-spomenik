@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from typing import Any
+from unittest.mock import patch
 
 import test_rotation as fixtures
 from test_runtime_review import event
@@ -78,3 +79,45 @@ class PreflightLaunchThreadTests(fixtures.FixtureBase):
             if requester.ident is not None:
                 requester.join(4)
         self.assertFalse(requester.is_alive())
+
+    def test_manual_preflight_never_inherits_an_admitted_automatic_cooldown(
+        self,
+    ) -> None:
+        controller = self.multi()
+        controller.start("first")
+        controller.next("second")
+        # All three must have recent history, while the third is the exact active
+        # file. Manual selection may return to first; automatic selection may not.
+        controller.next("third")
+        entered, release = threading.Event(), threading.Event()
+        original = controller._cancelled.clear
+        automatic = controller._intent_seq, controller._manual_epoch, None
+        failures = []
+
+        def pause_admission() -> None:
+            original()
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError
+
+        def admit_automatic() -> None:
+            try:
+                controller.start("automatic", automatic=automatic, require_owned=True)
+            except fixtures.fireplace.FireplaceError as error:
+                failures.append(str(error))
+
+        worker = threading.Thread(target=admit_automatic)
+        with patch.object(controller._cancelled, "clear", side_effect=pause_admission):
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(1))
+                before = list(self.kodi.calls)
+                proof = controller.preflight("manual-during-admission")
+                self.assertTrue(proof["available"])
+                self.assertGreater(proof["eligible_count"], 0)
+                self.assertEqual(self.kodi.calls, before)
+            finally:
+                release.set()
+                worker.join(4)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(failures, ["no_eligible_source"])
