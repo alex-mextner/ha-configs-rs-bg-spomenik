@@ -1,13 +1,18 @@
+"""Regression tests for the physical-desktop installer."""
+
 import importlib.util
+import json
 import os
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def installer():
+def installer() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "physical_installer", ROOT / "scripts/physical-desktop/install.py"
     )
@@ -20,7 +25,7 @@ def installer():
 
 
 @pytest.fixture
-def systemctl(tmp_path, monkeypatch):
+def systemctl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     stub = tmp_path / "systemctl"
     stub.write_text(
         '#!/bin/sh\nprintf "%s\\n" "$*" >> "$COMMAND_LOG"\ncase "$*" in\n *show*) echo "$LOAD_STATE"; test "$LOAD_STATE" = loaded;;\n *) exit 0;;\nesac\n'
@@ -32,28 +37,31 @@ def systemctl(tmp_path, monkeypatch):
     return log
 
 
-def test_absent_legacy_unit_does_not_abort_fresh_setup(systemctl, monkeypatch):
+def test_absent_legacy_unit_does_not_abort_fresh_setup(systemctl, monkeypatch) -> None:
     monkeypatch.setenv("LOAD_STATE", "not-found")
     assert installer().disable_legacy_service() is False
     assert "disable" not in systemctl.read_text()
 
 
-def test_existing_legacy_unit_is_disabled(systemctl, monkeypatch):
+def test_existing_legacy_unit_is_disabled(systemctl, monkeypatch) -> None:
     monkeypatch.setenv("LOAD_STATE", "loaded")
     assert installer().disable_legacy_service() is True
     assert "disable --now chatgpt-native-ha.service" in systemctl.read_text()
 
 
-def test_unexpected_systemctl_failure_is_not_ignored(systemctl, monkeypatch):
+@pytest.mark.usefixtures("systemctl")
+def test_unexpected_systemctl_failure_is_not_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("LOAD_STATE", "")
     with pytest.raises(RuntimeError):
         installer().disable_legacy_service()
 
 
 @pytest.fixture
-def simulated_host(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
+def simulated_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ModuleType, Path, Path, Path, list[tuple[str, ...]]]:
     mod = installer()
     monkeypatch.setattr(mod.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(mod.os, "getuid", lambda: 1000)
@@ -87,7 +95,7 @@ def simulated_host(tmp_path, monkeypatch):
         file.write_text("test-runtime")
     calls = []
 
-    def command(*args, **kwargs):
+    def command(*args: str, **_kwargs: Any) -> SimpleNamespace:
         calls.append(args)
         return SimpleNamespace(stdout="old-settings", returncode=0)
 
@@ -96,7 +104,7 @@ def simulated_host(tmp_path, monkeypatch):
     return mod, base, config, units, calls
 
 
-def test_existing_rdp_is_stopped_before_credentials_or_enable(simulated_host):
+def test_existing_rdp_is_stopped_before_credentials_or_enable(simulated_host) -> None:
     mod, _, _, _, calls = simulated_host
     mod.install("192.0.2.10", "192.0.2.20", 6082)
     stop = ("systemctl", "--user", "stop", "gnome-remote-desktop.service")
@@ -107,9 +115,7 @@ def test_existing_rdp_is_stopped_before_credentials_or_enable(simulated_host):
     )
 
 
-def test_rerun_preserves_network_and_service_settings_in_backup(simulated_host):
-    import json
-
+def test_rerun_preserves_network_and_service_settings_in_backup(simulated_host) -> None:
     mod, base, config, units, _ = simulated_host
     units.mkdir(parents=True, exist_ok=True)
     old_env = "CHATGPT_NATIVE_LISTEN_PORT=6082\n"
@@ -125,19 +131,21 @@ def test_rerun_preserves_network_and_service_settings_in_backup(simulated_host):
     assert manifest[str(base / "session.py")] is None
 
 
-def test_root_installation_is_rejected_before_changes(monkeypatch):
+def test_root_installation_is_rejected_before_changes(monkeypatch) -> None:
     mod = installer()
     monkeypatch.setattr(mod.os, "getuid", lambda: 0)
     with pytest.raises(RuntimeError, match="not root"):
         mod.install("192.0.2.10", "192.0.2.20", 6081)
 
 
-def test_missing_runtime_is_rejected_before_service_changes(tmp_path, monkeypatch):
+def test_missing_runtime_is_rejected_before_service_changes(
+    tmp_path, monkeypatch
+) -> None:
     mod = installer()
     calls = []
     monkeypatch.setattr(mod.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(mod.os, "getuid", lambda: 1000)
-    monkeypatch.setattr(mod, "command", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(mod, "command", lambda *a, **_k: calls.append(a))
     with pytest.raises(RuntimeError, match="dependency is absent"):
         mod.install("192.0.2.10", "192.0.2.20", 6081)
     assert calls == []
@@ -146,7 +154,7 @@ def test_missing_runtime_is_rejected_before_service_changes(tmp_path, monkeypatc
 @pytest.mark.parametrize("missing", ["/usr/bin/xauth", "/usr/bin/xsetroot"])
 def test_missing_capture_utility_is_rejected_before_service_changes(
     simulated_host, monkeypatch, missing
-):
+) -> None:
     mod, _, _, _, calls = simulated_host
     exists = mod.Path.exists
     monkeypatch.setattr(
@@ -157,7 +165,7 @@ def test_missing_capture_utility_is_rejected_before_service_changes(
     assert calls == []
 
 
-def test_previous_keyring_credentials_are_preserved_privately(simulated_host):
+def test_previous_keyring_credentials_are_preserved_privately(simulated_host) -> None:
     mod, base, _, _, calls = simulated_host
     mod.install("192.0.2.10", "192.0.2.20", 6082)
     backup = next((base / "backups").iterdir()) / "rdp-credentials.txt"

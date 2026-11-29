@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 
-def test_native_desktop_declares_http_and_documentation():
+def test_native_desktop_declares_http_and_documentation() -> None:
     manifest = json.loads(
         (
             Path(__file__).resolve().parents[2]

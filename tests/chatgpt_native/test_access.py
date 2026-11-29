@@ -72,5 +72,8 @@ async def test_role_revocation_invalidates_existing_session() -> None:
 
 def test_empty_yaml_configuration_is_accepted() -> None:
     config = {"chatgpt_native": {}}
-    if module.CONFIG_SCHEMA(config)["chatgpt_native"]["backend_url"] != module.DEFAULT_BACKEND:
+    if (
+        module.CONFIG_SCHEMA(config)["chatgpt_native"]["backend_url"]
+        != module.DEFAULT_BACKEND
+    ):
         pytest.fail("The existing empty YAML configuration was changed")

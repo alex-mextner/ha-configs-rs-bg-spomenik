@@ -1,13 +1,17 @@
+"""Tests for the physical-desktop session supervisor."""
+
 import importlib.util
 import subprocess
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def module():
+def module() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "physical_session", ROOT / "scripts/physical-desktop/session.py"
     )
@@ -17,24 +21,23 @@ def module():
 
 
 @pytest.mark.asyncio
-async def test_refuses_to_start_rdp_in_host_network(monkeypatch):
+async def test_refuses_to_start_rdp_in_host_network(monkeypatch) -> None:
     monkeypatch.delenv("HA_DESKTOP_PARENT_NETNS", raising=False)
     with pytest.raises(RuntimeError, match="private network namespace"):
         await module().serve()
 
 
 @pytest.mark.asyncio
-async def test_refuses_a_false_namespace_claim(monkeypatch):
-    import os
-
-    monkeypatch.setenv("HA_DESKTOP_PARENT_NETNS", os.readlink("/proc/self/ns/net"))
+async def test_refuses_a_false_namespace_claim(monkeypatch) -> None:
+    netns = Path("/proc/self/ns/net").readlink().as_posix()  # noqa: ASYNC240 - tiny procfs read
+    monkeypatch.setenv("HA_DESKTOP_PARENT_NETNS", netns)
     with pytest.raises(RuntimeError, match="private network namespace"):
         await module().serve()
 
 
-def test_rdp_pins_certificate_and_avoids_file_clipboard(tmp_path):
+def test_rdp_pins_certificate_and_avoids_file_clipboard(tmp_path) -> None:
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run(
+    subprocess.run(  # noqa: S603 - fixed openssl argv, temp paths only
         [
             "/usr/bin/openssl",
             "req",
@@ -63,7 +66,7 @@ def test_rdp_pins_certificate_and_avoids_file_clipboard(tmp_path):
     assert "/cert:ignore" not in args
 
 
-def test_reconnect_delay_is_capped_and_resets_after_stable_session():
+def test_reconnect_delay_is_capped_and_resets_after_stable_session() -> None:
     mod = module()
     assert hasattr(mod, "next_retry_delay")
     delay = 5
@@ -74,9 +77,9 @@ def test_reconnect_delay_is_capped_and_resets_after_stable_session():
 
 
 @pytest.mark.asyncio
-async def test_child_output_uses_parent_journal_not_unbounded_files(tmp_path, capfd):
-    import sys
-
+async def test_child_output_uses_parent_journal_not_unbounded_files(
+    tmp_path, capfd
+) -> None:
     mod = module()
     assert hasattr(mod, "launch_child")
     child = await mod.launch_child(

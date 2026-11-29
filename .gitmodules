@@ -28,7 +28,7 @@
 [submodule "submodules/YandexStation"]
 	path = submodules/YandexStation
 	url = https://github.com/alex-mextner/YandexStation.git
-	branch = master
+	branch = local/ha-3.22.3-remote-announcements-20261118
 [submodule "submodules/hass-ingress-fork"]
 	path = submodules/hass-ingress-fork
 	url = https://github.com/alex-mextner/hass_ingress.git
@@ -60,3 +60,15 @@
 [submodule "3d-cli"]
 	path = 3d-cli
 	url = https://github.com/alex-mextner/3d-cli.git
+
+[submodule "submodules/ha-androidtv-remote"]
+	path = submodules/ha-androidtv-remote
+	url = https://github.com/alex-mextner/ha-androidtv-remote.git
+	branch = local/ime-fix
+[submodule "submodules/adaptive-plant"]
+	path = submodules/adaptive-plant
+	url = https://github.com/Big-Xan/adaptive_plant.git
+[submodule "submodules/ha-petkit"]
+	path = submodules/ha-petkit
+	url = https://github.com/alex-mextner/ha-petkit.git
+	branch = main

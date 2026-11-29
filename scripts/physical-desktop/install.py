@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
 """Install the private physical-desktop bridge as the existing desktop user."""
+
+# Path-run standalone script outside an importable package.
+# ruff: noqa: INP001
 
 import argparse
 import ipaddress
@@ -8,18 +10,23 @@ import os
 import secrets
 import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+
+MAX_PORT = 65535
+LEGACY_PORT = 6081
 
 
-def command(*args, **kwargs):
-    return subprocess.run(args, check=True, timeout=120, **kwargs)
+def command(*args: str, **kwargs: Any) -> subprocess.CompletedProcess:
+    """Run a fixed-argv desktop command, failing on a non-zero exit."""
+    return subprocess.run(args, check=True, timeout=120, **kwargs)  # noqa: S603 - fixed argv
 
 
-def disable_legacy_service():
+def disable_legacy_service() -> bool:
     """Disable the old separate session only when its unit actually exists."""
     result = subprocess.run(
-        [
+        [  # noqa: S607 - preserve caller PATH lookup
             "systemctl",
             "--user",
             "show",
@@ -31,24 +38,30 @@ def disable_legacy_service():
         capture_output=True,
         text=True,
         timeout=15,
+        check=False,
     )
     if result.stdout.strip() == "not-found":
         return False
     if result.returncode or result.stdout.strip() != "loaded":
-        raise RuntimeError("Could not determine the legacy desktop service state")
+        message = "Could not determine the legacy desktop service state"
+        raise RuntimeError(message)
     command("systemctl", "--user", "disable", "--now", "chatgpt-native-ha.service")
     return True
 
 
-def install(listen, peer, port):
+def install(listen: str, peer: str, port: int) -> None:  # noqa: PLR0912, PLR0915 - existing sequential installer
+    """Install and enable the physical-desktop bridge services."""
     if os.getuid() == 0:
-        raise RuntimeError("Run this installer as the logged-in desktop user, not root")
+        message = "Run this installer as the logged-in desktop user, not root"
+        raise RuntimeError(message)
     for address in (listen, peer):
         value = ipaddress.ip_address(address)
         if value.is_unspecified or value.is_multicast:
-            raise ValueError("Explicit unicast host and peer addresses are required")
-    if not 1 <= port <= 65535:
-        raise ValueError("Invalid bridge port")
+            message = "Explicit unicast host and peer addresses are required"
+            raise ValueError(message)
+    if not 1 <= port <= MAX_PORT:
+        message = "Invalid bridge port"
+        raise ValueError(message)
     os.umask(0o077)
     source = Path(__file__).resolve().parent
     base = Path.home() / ".local/share/ha-physical-desktop"
@@ -74,8 +87,9 @@ def install(listen, peer, port):
     ]
     for item in dependencies:
         if not item.exists():
-            raise RuntimeError(f"Required desktop runtime dependency is absent: {item}")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            message = f"Required desktop runtime dependency is absent: {item}"
+            raise RuntimeError(message)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     backup = base / "backups" / stamp
     backup.mkdir(parents=True, exist_ok=True)
     before = command(
@@ -203,10 +217,12 @@ def install(listen, peer, port):
         "ha-physical-desktop-web.service",
     )
     command("systemctl", "--user", "restart", "gnome-remote-desktop.service")
-    if port == 6081:
+    if port == LEGACY_PORT:
         disable_legacy_service()
     command("systemctl", "--user", "restart", "ha-physical-desktop-web.service")
-    print(f"Physical desktop services installed. Previous configuration: {backup}")
+    print(  # noqa: T201 - CLI result
+        f"Physical desktop services installed. Previous configuration: {backup}"
+    )
 
 
 if __name__ == "__main__":

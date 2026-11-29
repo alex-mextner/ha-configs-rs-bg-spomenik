@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
 """Verify the actual framebuffer and keyboard input through HA's admin proxy."""
+
+# Path-run standalone script outside an importable package.
+# ruff: noqa: INP001
 
 import argparse
 import asyncio
@@ -12,8 +14,12 @@ from pathlib import Path
 import aiohttp
 from PIL import Image, ImageChops
 
+RFB_FRAMEBUFFER_UPDATE = 0
+RFB_BELL = 2
+RFB_SERVER_CUT_TEXT = 3
 
-def save_private(image, path):
+
+def save_private(image: Image.Image, path: Path) -> None:
     """Atomically save a private screenshot without following destination symlinks."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor, name = tempfile.mkstemp(prefix=".frame-", dir=path.parent)
@@ -21,35 +27,41 @@ def save_private(image, path):
     try:
         with os.fdopen(descriptor, "wb") as handle:
             image.save(handle, format="PNG")
-        os.replace(temporary, path)
+        temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
 class RFB:
-    def __init__(self, ws):
+    """Minimal RFB client over HA's WebSocket proxy."""
+
+    def __init__(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        """Wrap the WebSocket carrying the RFB stream."""
         self.ws = ws
         self.buffer = bytearray()
         self.width = self.height = 0
 
-    async def read(self, size):
+    async def read(self, size: int) -> bytes:
+        """Read exactly size bytes from the stream."""
         while len(self.buffer) < size:
             message = await self.ws.receive(timeout=20)
             if message.type != aiohttp.WSMsgType.BINARY:
-                raise RuntimeError(f"Unexpected RFB WebSocket message: {message.type}")
+                error = f"Unexpected RFB WebSocket message: {message.type}"
+                raise RuntimeError(error)
             self.buffer.extend(message.data)
         data = bytes(self.buffer[:size])
         del self.buffer[:size]
         return data
 
-    async def start(self):
-        assert (await self.read(12)).startswith(b"RFB ")
+    async def start(self) -> str:
+        """Handshake and return the desktop name."""
+        assert (await self.read(12)).startswith(b"RFB ")  # noqa: S101 - protocol check
         await self.ws.send_bytes(b"RFB 003.008\n")
         count = (await self.read(1))[0]
         modes = await self.read(count)
-        assert 1 in modes, "Expected private transport without a second login"
+        assert 1 in modes, "Expected private transport without a second login"  # noqa: S101 - protocol check
         await self.ws.send_bytes(b"\x01")
-        assert await self.read(4) == b"\0\0\0\0"
+        assert await self.read(4) == b"\0\0\0\0"  # noqa: S101 - protocol check
         await self.ws.send_bytes(b"\x01")
         header = await self.read(24)
         self.width, self.height = struct.unpack(">HH", header[:4])
@@ -59,39 +71,44 @@ class RFB:
         await self.ws.send_bytes(struct.pack(">BBHi", 2, 0, 1, 0))
         return name.decode(errors="replace")
 
-    async def frame(self):
+    async def frame(self) -> Image.Image:
+        """Request and return a full framebuffer image."""
         await self.ws.send_bytes(
             struct.pack(">BBHHHH", 3, 0, 0, 0, self.width, self.height)
         )
         image = Image.new("RGB", (self.width, self.height))
         while True:
             kind = (await self.read(1))[0]
-            if kind == 0:
+            if kind == RFB_FRAMEBUFFER_UPDATE:
                 count = struct.unpack(">BH", await self.read(3))[1]
                 for _ in range(count):
                     x, y, w, h, encoding = struct.unpack(">HHHHi", await self.read(12))
                     if encoding != 0:
-                        raise RuntimeError(f"Unexpected RFB encoding {encoding}")
+                        error = f"Unexpected RFB encoding {encoding}"
+                        raise RuntimeError(error)
                     pixels = await self.read(w * h * 4)
                     tile = Image.frombytes("RGB", (w, h), pixels, "raw", "BGRX")
                     image.paste(tile, (x, y))
                 if count:
                     return image
-            elif kind == 2:
+            elif kind == RFB_BELL:
                 continue
-            elif kind == 3:
+            elif kind == RFB_SERVER_CUT_TEXT:
                 size = struct.unpack(">3xI", await self.read(7))[0]
                 await self.read(size)
             else:
-                raise RuntimeError(f"Unexpected RFB type {kind}")
+                error = f"Unexpected RFB type {kind}"
+                raise RuntimeError(error)
 
-    async def key(self, keysym):
+    async def key(self, keysym: int) -> None:
+        """Press and release a key."""
         for down in (1, 0):
             await self.ws.send_bytes(struct.pack(">BBHI", 4, down, 0, keysym))
             await asyncio.sleep(0.08)
 
 
-async def run(args):
+async def run(args: argparse.Namespace) -> None:
+    """Capture the framebuffer and optionally verify keyboard input."""
     values = {}
     for line in args.env.read_text().splitlines():
         key, sep, value = line.removeprefix("export ").partition("=")
@@ -105,7 +122,7 @@ async def run(args):
         async with client.ws_connect(url + "/api/websocket") as ws:
             await ws.receive_json()
             await ws.send_json({"type": "auth", "access_token": token})
-            assert (await ws.receive_json())["type"] == "auth_ok"
+            assert (await ws.receive_json())["type"] == "auth_ok"  # noqa: S101 - protocol check
             await ws.send_json({"id": 1, "type": "ha-ingress/session"})
             session = (await ws.receive_json())["result"]
         async with client.post(
@@ -146,14 +163,13 @@ async def run(args):
                         ImageChops.difference(before, after).getbbox() is not None
                     )
                     if not result["input_changed_screen"]:
-                        raise RuntimeError(
-                            "Super key did not change the physical desktop"
-                        )
+                        error = "Super key did not change the physical desktop"
+                        raise RuntimeError(error)
                 finally:
                     await rfb.key(
                         0xFF1B
                     )  # Escape restores the previously focused window.
-            print(json.dumps(result, indent=2))
+            print(json.dumps(result, indent=2))  # noqa: T201 - CLI result
 
 
 if __name__ == "__main__":

@@ -2,17 +2,21 @@
 
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/ha_submodule_update.py"
 
 
-def git(path, *args):
-    result = subprocess.run(
-        [
+def git(path: Path, *args: str) -> str:
+    result = subprocess.run(  # noqa: S603 - fixed argv, test-controlled paths
+        [  # noqa: S607 - git from PATH
             "git",
             "-c",
             "protocol.file.allow=always",
@@ -26,12 +30,13 @@ def git(path, *args):
         ],
         capture_output=True,
         text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
 
-def installer():
+def installer() -> ModuleType:
     assert SCRIPT.exists(), "HACS needs a transactional Git-managed installer"
     spec = importlib.util.spec_from_file_location("ha_submodule_update_test", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
@@ -40,7 +45,7 @@ def installer():
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path: Path) -> tuple[Path, Path]:
     source = tmp_path / "source"
     source.mkdir()
     git(source, "init", "-b", "main")
@@ -83,27 +88,25 @@ def repo(tmp_path):
     return root, source
 
 
-def install(root, **kw):
-    args = dict(
-        root=root,
-        domain="demo",
-        repository="owner/demo",
-        ref="v2.0.0",
-        ha_version="2026.9.3",
-    )
+def install(root: Path, **kw: object) -> dict:
+    args = {
+        "root": root,
+        "domain": "demo",
+        "repository": "owner/demo",
+        "ref": "v2.0.0",
+        "ha_version": "2026.9.3",
+    }
     args.update(kw)
     return installer().install(**args)
 
 
-def test_update_checks_out_pins_and_deploys_a_plain_directory(repo):
+def test_update_checks_out_pins_and_deploys_a_plain_directory(repo) -> None:
     root, source = repo
     result = install(root)
     target = git(source, "rev-parse", "v2.0.0")
-    assert (
-        result["managed"]
-        and result["commit"] == target
-        and result["version"] == "2.0.0"
-    )
+    assert result["managed"]
+    assert result["commit"] == target
+    assert result["version"] == "2.0.0"
     assert git(root / "submodules/demo", "rev-parse", "HEAD") == target
     assert target in git(root, "ls-tree", "HEAD", "submodules/demo")
     assert not (root / "custom_components/demo").is_symlink()
@@ -116,7 +119,7 @@ def test_update_checks_out_pins_and_deploys_a_plain_directory(repo):
     assert list((root / "backups/integration-updates").glob("*/deployed/manifest.json"))
 
 
-def test_parent_unrelated_staged_work_is_not_committed_or_lost(repo):
+def test_parent_unrelated_staged_work_is_not_committed_or_lost(repo) -> None:
     root, _ = repo
     (root / "unrelated.txt").write_text("other-agent")
     git(root, "add", "unrelated.txt")
@@ -126,7 +129,7 @@ def test_parent_unrelated_staged_work_is_not_committed_or_lost(repo):
     assert (root / "unrelated.txt").read_text() == "other-agent"
 
 
-def test_dirty_submodule_is_refused_without_overwrite(repo):
+def test_dirty_submodule_is_refused_without_overwrite(repo) -> None:
     root, _ = repo
     code = root / "submodules/demo/custom_components/demo/__init__.py"
     code.write_text("my_patch = True\n")
@@ -135,7 +138,7 @@ def test_dirty_submodule_is_refused_without_overwrite(repo):
     assert code.read_text() == "my_patch = True\n"
 
 
-def test_unregistered_repository_cannot_replace_a_fork(repo):
+def test_unregistered_repository_cannot_replace_a_fork(repo) -> None:
     root, _ = repo
     with pytest.raises(RuntimeError, match="repository"):
         install(root, repository="attacker/demo")
@@ -145,12 +148,12 @@ def test_unregistered_repository_cannot_replace_a_fork(repo):
 @pytest.mark.parametrize(
     "ref", ["--upload-pack=evil", "../main", "main:other", "v2.0.0;echo x"]
 )
-def test_rejects_unsafe_refs(repo, ref):
+def test_rejects_unsafe_refs(repo, ref) -> None:
     with pytest.raises(RuntimeError, match="ref"):
         install(repo[0], ref=ref)
 
 
-def test_compatibility_check_precedes_checkout_and_deployment(repo):
+def test_compatibility_check_precedes_checkout_and_deployment(repo) -> None:
     root, source = repo
     (source / "hacs.json").write_text(json.dumps({"homeassistant": "2027.1.0"}))
     git(source, "add", ".")
@@ -163,7 +166,7 @@ def test_compatibility_check_precedes_checkout_and_deployment(repo):
     assert (root / "custom_components/demo").is_symlink()
 
 
-def test_invalid_source_preserves_deployment(repo):
+def test_invalid_source_preserves_deployment(repo) -> None:
     root, source = repo
     (source / "custom_components/demo/manifest.json").write_text("{broken")
     git(source, "add", ".")
@@ -176,7 +179,7 @@ def test_invalid_source_preserves_deployment(repo):
     assert (root / "custom_components/demo").is_symlink()
 
 
-def test_commit_failure_rolls_back_checkout_and_deployment(repo):
+def test_commit_failure_rolls_back_checkout_and_deployment(repo) -> None:
     root, _ = repo
     hook = root / ".git/hooks/pre-commit"
     hook.write_text("#!/bin/sh\nexit 1\n")
@@ -194,12 +197,14 @@ def test_commit_failure_rolls_back_checkout_and_deployment(repo):
     )
 
 
-def test_unmanaged_integration_is_left_to_hacs(repo):
+def test_unmanaged_integration_is_left_to_hacs(repo) -> None:
     result = install(repo[0], domain="ordinary", repository="owner/ordinary")
     assert result == {"managed": False}
 
 
-def test_existing_tracked_symlink_is_preserved_when_updating_its_submodule(repo):
+def test_existing_tracked_symlink_is_preserved_when_updating_its_submodule(
+    repo,
+) -> None:
     root, source = repo
     git(root, "add", "-f", "custom_components/demo")
     git(root, "commit", "-m", "track integration link")
@@ -217,7 +222,7 @@ def test_existing_tracked_symlink_is_preserved_when_updating_its_submodule(repo)
     )
 
 
-def test_pinned_sync_does_not_need_the_remote(repo):
+def test_pinned_sync_does_not_need_the_remote(repo) -> None:
     root, source = repo
     source.rename(source.with_name("offline-source"))
     result = installer().install(
@@ -232,9 +237,7 @@ def test_pinned_sync_does_not_need_the_remote(repo):
     assert not (root / "custom_components/demo").is_symlink()
 
 
-def test_local_plain_copy_patch_is_not_silently_overwritten(repo):
-    import shutil
-
+def test_local_plain_copy_patch_is_not_silently_overwritten(repo) -> None:
     root, _ = repo
     deployed = root / "custom_components/demo"
     deployed.unlink()
@@ -245,7 +248,7 @@ def test_local_plain_copy_patch_is_not_silently_overwritten(repo):
     assert (deployed / "__init__.py").read_text() == "local_user_patch = True\n"
 
 
-def test_protected_branch_cannot_masquerade_as_a_different_release(repo):
+def test_protected_branch_cannot_masquerade_as_a_different_release(repo) -> None:
     root, _ = repo
     policies = json.loads((root / "integration-sources.json").read_text())
     policies["demo"]["protected_branch"] = "main"
@@ -260,27 +263,24 @@ def test_protected_branch_cannot_masquerade_as_a_different_release(repo):
     )
 
 
-def test_release_result_does_not_misidentify_tag_as_branch(repo):
+def test_release_result_does_not_misidentify_tag_as_branch(repo) -> None:
     result = install(repo[0])
     assert result["requested_is_branch"] is False
 
 
-def test_pinned_sync_refuses_unrecorded_checkout(repo):
+def test_pinned_sync_refuses_unrecorded_checkout(repo) -> None:
     root, _ = repo
     git(root / "submodules/demo", "checkout", "v2.0.0")
     with pytest.raises(RuntimeError, match="recorded pin"):
         install(root, pinned=True)
 
 
-def test_cli_repairs_invalid_home_for_git_hooks(repo):
-    import os
-    import sys
-
+def test_cli_repairs_invalid_home_for_git_hooks(repo) -> None:
     root, _ = repo
     hook = root / ".git/hooks/pre-commit"
     hook.write_text('#!/bin/sh\n[ -d "$HOME" ] && [ -w "$HOME" ]\n')
     hook.chmod(0o755)
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603 - fixed argv, test-controlled paths
         [
             sys.executable,
             str(SCRIPT),
@@ -297,19 +297,19 @@ def test_cli_repairs_invalid_home_for_git_hooks(repo):
         ],
         capture_output=True,
         text=True,
+        check=False,
         env={**os.environ, "HOME": str(root / "missing-home")},
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
 
 
-def run_setup(root, *args, env=None):
-    import os
-    import sys
-
+def run_setup(
+    root: Path, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     script = SCRIPT.with_name("ha_setup_integrations.py")
     assert script.exists(), "Clone setup must deploy only recorded submodule pins"
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603 - fixed argv, test-controlled paths
         [
             sys.executable,
             str(script),
@@ -321,12 +321,13 @@ def run_setup(root, *args, env=None):
         ],
         capture_output=True,
         text=True,
+        check=False,
         timeout=20,
         env={**os.environ, "GIT_ALLOW_PROTOCOL": "file", **(env or {})},
     )
 
 
-def test_clone_setup_initializes_exact_pin_and_preserves_tracked_symlink(repo):
+def test_clone_setup_initializes_exact_pin_and_preserves_tracked_symlink(repo) -> None:
     root, source = repo
     git(root, "add", "-f", "custom_components/demo")
     git(root, "commit", "-m", "track link")
@@ -341,9 +342,9 @@ def test_clone_setup_initializes_exact_pin_and_preserves_tracked_symlink(repo):
     assert git(clone, "status", "--porcelain") == ""
 
 
-def test_setup_without_initialize_is_offline_and_preserves_plain_copy_patches(repo):
-    import shutil
-
+def test_setup_without_initialize_is_offline_and_preserves_plain_copy_patches(
+    repo,
+) -> None:
     root, source = repo
     deployed = root / "custom_components/demo"
     deployed.unlink()
@@ -356,7 +357,7 @@ def test_setup_without_initialize_is_offline_and_preserves_plain_copy_patches(re
     assert (deployed / "__init__.py").read_text() == "user_patch = True\n"
 
 
-def test_setup_requires_explicit_initialize_for_missing_submodule(repo):
+def test_setup_requires_explicit_initialize_for_missing_submodule(repo) -> None:
     root, _ = repo
     clone = root.parent / "clone"
     git(root.parent, "clone", str(root), str(clone))
@@ -366,16 +367,11 @@ def test_setup_requires_explicit_initialize_for_missing_submodule(repo):
     assert not (clone / "custom_components/demo").exists()
 
 
-def test_sync_wrapper_uses_its_checkout_and_never_production(repo):
-    import os
-    import sys
-
+def test_sync_wrapper_uses_its_checkout_and_never_production(repo) -> None:
     root, _ = repo
     scripts = root / "scripts"
     scripts.mkdir()
     wrapper = SCRIPT.with_name("sync-submodule-to-custom-components.sh")
-    import shutil
-
     for name in (
         "sync-submodule-to-custom-components.sh",
         "ha_setup_integrations.py",
@@ -384,10 +380,11 @@ def test_sync_wrapper_uses_its_checkout_and_never_production(repo):
         source = wrapper.with_name(name)
         assert source.exists(), source
         shutil.copy(source, scripts / name)
-    result = subprocess.run(
-        ["bash", str(scripts / wrapper.name), "demo", "--ha-version", "2026.9.3"],
+    result = subprocess.run(  # noqa: S603 - fixed argv, test-controlled paths
+        ["bash", str(scripts / wrapper.name), "demo", "--ha-version", "2026.9.3"],  # noqa: S607 - bash from PATH
         capture_output=True,
         text=True,
+        check=False,
         timeout=20,
         env={**os.environ, "HA_PYTHON": sys.executable},
     )
@@ -400,7 +397,7 @@ def test_sync_wrapper_uses_its_checkout_and_never_production(repo):
     )
 
 
-def test_setup_preserves_existing_hook_manager(repo):
+def test_setup_preserves_existing_hook_manager(repo) -> None:
     root, _ = repo
     git(root, "config", "core.hooksPath", "/existing/hooks")
     result = run_setup(root, "--install-hooks")
@@ -409,17 +406,18 @@ def test_setup_preserves_existing_hook_manager(repo):
     assert git(root, "config", "--get", "core.hooksPath") == "/existing/hooks"
 
 
-def test_file_checkout_hook_does_not_deploy_or_require_initialized_sources(repo):
-    import os
-
+def test_file_checkout_hook_does_not_deploy_or_require_initialized_sources(
+    repo,
+) -> None:
     root, _ = repo
     hook = SCRIPT.parents[1] / ".githooks/post-checkout"
     assert hook.exists()
-    result = subprocess.run(
-        ["bash", str(hook), "old", "new", "0"],
+    result = subprocess.run(  # noqa: S603 - fixed argv, test-controlled paths
+        ["bash", str(hook), "old", "new", "0"],  # noqa: S607 - bash from PATH
         cwd=root,
         capture_output=True,
         text=True,
+        check=False,
         timeout=10,
         env={**os.environ, "HOME": str(root)},
     )
@@ -428,7 +426,9 @@ def test_file_checkout_hook_does_not_deploy_or_require_initialized_sources(repo)
     assert not (root / "backups").exists()
 
 
-def test_protected_fork_installs_matching_release_without_fetching_upstream_tag(repo):
+def test_protected_fork_installs_matching_release_without_fetching_upstream_tag(
+    repo,
+) -> None:
     root, source = repo
     policies = json.loads((root / "integration-sources.json").read_text())
     policies["demo"]["protected_branch"] = "main"
@@ -441,7 +441,7 @@ def test_protected_fork_installs_matching_release_without_fetching_upstream_tag(
     assert result["commit"] == git(source, "rev-parse", "main")
 
 
-def test_release_without_v_prefix_fetches_exact_tag(repo):
+def test_release_without_v_prefix_fetches_exact_tag(repo) -> None:
     root, source = repo
     git(source, "tag", "2.0.0")
     result = install(root, ref="2.0.0")
@@ -451,13 +451,9 @@ def test_release_without_v_prefix_fetches_exact_tag(repo):
 
 
 @pytest.mark.parametrize(
-    "event,args", [("post-checkout", ["old", "new", "1"]), ("post-merge", ["0"])]
+    ("event", "args"), [("post-checkout", ["old", "new", "1"]), ("post-merge", ["0"])]
 )
-def test_git_hooks_sync_offline_recorded_pin(repo, event, args):
-    import os
-    import shutil
-    import sys
-
+def test_git_hooks_sync_offline_recorded_pin(repo, event, args) -> None:
     root, source = repo
     scripts = root / "scripts"
     scripts.mkdir()
@@ -472,11 +468,12 @@ def test_git_hooks_sync_offline_recorded_pin(repo, event, args):
     if event == "post-checkout":
         current = git(root, "rev-parse", "HEAD")
         args = [current, current, "1"]
-    result = subprocess.run(
-        ["bash", str(hook), *args],
+    result = subprocess.run(  # noqa: S603 - fixed argv, test-controlled paths
+        ["bash", str(hook), *args],  # noqa: S607 - bash from PATH
         cwd=root,
         capture_output=True,
         text=True,
+        check=False,
         timeout=15,
         env={
             **os.environ,
@@ -499,10 +496,10 @@ def test_git_hooks_sync_offline_recorded_pin(repo, event, args):
 
 
 @pytest.mark.parametrize(
-    "domain,branch",
+    ("domain", "branch"),
     [("webrtc", "master"), ("yandex_dialogs", "master"), ("yandex_smart_home", "dev")],
 )
-def test_configured_default_branch_is_fetched_as_branch(repo, domain, branch):
+def test_configured_default_branch_is_fetched_as_branch(repo, domain, branch) -> None:
     root, source = repo
     git(source, "branch", "-m", "main", branch)
     policy = json.loads((root / "integration-sources.json").read_text())
@@ -516,7 +513,7 @@ def test_configured_default_branch_is_fetched_as_branch(repo, domain, branch):
     assert result["requested_is_branch"] is True
 
 
-def test_offline_sync_uses_the_previous_parent_pin_for_plain_copy(repo):
+def test_offline_sync_uses_the_previous_parent_pin_for_plain_copy(repo) -> None:
     root, _ = repo
     install(root, pinned=True)
     previous = git(root, "rev-parse", "HEAD")
@@ -533,7 +530,7 @@ def test_offline_sync_uses_the_previous_parent_pin_for_plain_copy(repo):
     )
 
 
-def test_offline_sync_still_preserves_patches_against_the_previous_pin(repo):
+def test_offline_sync_still_preserves_patches_against_the_previous_pin(repo) -> None:
     root, _ = repo
     install(root, pinned=True)
     previous = git(root, "rev-parse", "HEAD")
@@ -551,7 +548,7 @@ def test_offline_sync_still_preserves_patches_against_the_previous_pin(repo):
     ).read_text() == "preserve_my_patch = True\n"
 
 
-def test_unchanged_pinned_sync_does_not_replace_files_or_add_backup(repo):
+def test_unchanged_pinned_sync_does_not_replace_files_or_add_backup(repo) -> None:
     root, _ = repo
     install(root, pinned=True)
     deployed = root / "custom_components/demo"
@@ -563,9 +560,9 @@ def test_unchanged_pinned_sync_does_not_replace_files_or_add_backup(repo):
     assert list((root / "backups/integration-updates").iterdir()) == backups
 
 
-def test_checkout_hook_applies_a_changed_pin_without_touching_unrelated_files(repo):
-    import shutil, os
-
+def test_checkout_hook_applies_a_changed_pin_without_touching_unrelated_files(
+    repo,
+) -> None:
     root, _ = repo
     install(root, pinned=True)
     git(root, "switch", "-c", "new-pins")
@@ -587,11 +584,12 @@ def test_checkout_hook_applies_a_changed_pin_without_touching_unrelated_files(re
         SCRIPT.parents[1] / ".githooks/post-checkout", root / ".githooks/post-checkout"
     )
     git(root, "config", "core.hooksPath", ".githooks")
-    proc = subprocess.run(
-        ["git", "-C", str(root), "switch", "new-pins"],
+    proc = subprocess.run(  # noqa: S603 - fixed argv, test-controlled paths
+        ["git", "-C", str(root), "switch", "new-pins"],  # noqa: S607 - git from PATH
         env={**os.environ, "HOME": str(root), "HA_VERSION": "2026.9.3"},
         capture_output=True,
         text=True,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr
     assert git(root, "rev-parse", "HEAD") == target
@@ -604,8 +602,10 @@ def test_checkout_hook_applies_a_changed_pin_without_touching_unrelated_files(re
     assert (root / "unrelated.txt").read_text() == "original"
 
 
-def test_git_hook_parent_index_does_not_poison_submodule_commands(repo, monkeypatch):
-    root, source = repo
+def test_git_hook_parent_index_does_not_poison_submodule_commands(
+    repo, monkeypatch
+) -> None:
+    root, _ = repo
     monkeypatch.setenv("GIT_INDEX_FILE", str(root / ".git/index"))
     result = install(root)
     assert result["version"] == "2.0.0"
@@ -617,7 +617,7 @@ def test_git_hook_parent_index_does_not_poison_submodule_commands(repo, monkeypa
     )
 
 
-def test_repeating_a_parent_transition_is_idempotent(repo):
+def test_repeating_a_parent_transition_is_idempotent(repo) -> None:
     root, _ = repo
     install(root, pinned=True)
     previous = git(root, "rev-parse", "HEAD")
@@ -634,7 +634,7 @@ def test_repeating_a_parent_transition_is_idempotent(repo):
 
 
 @pytest.mark.parametrize("length", [7, 40])
-def test_hacs_commit_version_uses_verified_default_branch_head(repo, length):
+def test_hacs_commit_version_uses_verified_default_branch_head(repo, length) -> None:
     root, source = repo
     expected = git(source, "rev-parse", "main")
     result = install(root, ref=expected[:length])
@@ -642,7 +642,7 @@ def test_hacs_commit_version_uses_verified_default_branch_head(repo, length):
     assert result["requested_is_branch"] is True
 
 
-def test_stale_commit_update_is_rejected_before_deployment(repo):
+def test_stale_commit_update_is_rejected_before_deployment(repo) -> None:
     root, source = repo
     stale = git(source, "rev-parse", "v1.0.0")
     with pytest.raises(RuntimeError, match="commit"):

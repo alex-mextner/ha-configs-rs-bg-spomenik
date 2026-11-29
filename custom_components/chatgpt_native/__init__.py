@@ -10,17 +10,22 @@ from homeassistant.auth.models import User
 from homeassistant.components import panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.helpers import config_validation as cv
 
 BASE = "/api/chatgpt_native"
 DEFAULT_BACKEND = "http://127.0.0.1:6081"
-CONFIG_SCHEMA = vol.Schema({
-    "chatgpt_native": vol.Schema({
-        vol.Optional("backend_url", default=DEFAULT_BACKEND): cv.url,
-    }),
-}, extra=vol.ALLOW_EXTRA)
+CONFIG_SCHEMA = vol.Schema(
+    {
+        "chatgpt_native": vol.Schema(
+            {
+                vol.Optional("backend_url", default=DEFAULT_BACKEND): cv.url,
+            }
+        ),
+    },
+    extra=vol.ALLOW_EXTRA,
+)
 COOKIE = "ha_ingress_session"
 
 

@@ -2,10 +2,9 @@
 
 import argparse
 import importlib.util
-import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,15 +12,18 @@ import pytest
 WRAPPER = Path(__file__).resolve().parents[2] / "scripts/apply-fork-update.sh"
 
 
-def test_wrapper_passes_exact_entity_and_release_to_public_api_cli(tmp_path):
+def test_wrapper_passes_exact_entity_and_release_to_public_api_cli(
+    tmp_path: Path,
+) -> None:
     recorder = tmp_path / "python-recorder"
     recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     recorder.chmod(0o755)
-    result = subprocess.run(
-        ["bash", str(WRAPPER), "update.demo_update", "--version", "v2.0.0"],
+    result = subprocess.run(  # noqa: S603 - fixed argv for the repo wrapper
+        ["bash", str(WRAPPER), "update.demo_update", "--version", "v2.0.0"],  # noqa: S607 - bash from PATH
         capture_output=True,
         text=True,
         timeout=5,
+        check=False,
         env={**os.environ, "HA_PYTHON": str(recorder)},
     )
     assert result.returncode == 0, result.stderr
@@ -36,7 +38,7 @@ def test_wrapper_passes_exact_entity_and_release_to_public_api_cli(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_cli_calls_public_install_with_exact_release():
+async def test_cli_calls_public_install_with_exact_release() -> None:
     spec = importlib.util.spec_from_file_location(
         "ha_updates_test", WRAPPER.with_name("ha_updates.py")
     )
@@ -68,12 +70,13 @@ async def test_cli_calls_public_install_with_exact_release():
     )
 
 
-def test_wrapper_refuses_obsolete_submodule_fork_branch_arguments():
-    result = subprocess.run(
-        ["bash", str(WRAPPER), "YandexStation", "owner/fork", "master"],
+def test_wrapper_refuses_obsolete_submodule_fork_branch_arguments() -> None:
+    result = subprocess.run(  # noqa: S603 - fixed argv for the repo wrapper
+        ["bash", str(WRAPPER), "YandexStation", "owner/fork", "master"],  # noqa: S607 - bash from PATH
         capture_output=True,
         text=True,
         timeout=5,
+        check=False,
     )
     assert result.returncode == 2
     assert "update.* entity" in result.stderr

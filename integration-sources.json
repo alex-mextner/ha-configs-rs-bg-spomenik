@@ -54,7 +54,7 @@
   "yandex_station": {
     "submodule": "submodules/YandexStation",
     "repository": "alex-mextner/YandexStation",
-    "branch": "master",
+    "branch": "local/ha-3.22.3-remote-announcements-20261118",
     "aliases": [
       "AlexxIT/YandexStation"
     ]
@@ -107,5 +107,19 @@
     "submodule": "submodules/ha_creality_ws",
     "repository": "3dg1luk43/ha_creality_ws",
     "branch": "main"
+  },
+  "adaptive_plant": {
+    "submodule": "submodules/adaptive-plant",
+    "repository": "Big-Xan/adaptive_plant",
+    "branch": "main"
+  },
+  "petkit_ble": {
+    "submodule": "submodules/ha-petkit",
+    "repository": "alex-mextner/ha-petkit",
+    "branch": "main",
+    "protected_branch": "main",
+    "aliases": [
+      "aavdberg/ha-petkit"
+    ]
   }
 }
