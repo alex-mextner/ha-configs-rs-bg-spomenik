@@ -271,6 +271,8 @@ class PhoneBridge:
         if payload.get("action") not in ("start", "next", "stop"):
             return self.original_fireplace(payload)
         if payload["action"] == "stop":
+            if not self._cleanup_coordinated():
+                return self.original_fireplace(payload)
             payload = fireplace_payload(payload)
             self._fence_fireplace_stop()
         elif self.coordinated():
@@ -305,15 +307,17 @@ class PhoneBridge:
             if isinstance(file, str) and file:
                 coordinator.observe_native_file(digest(file.split("|", 1)[0]))
 
+    def _cleanup_coordinated(self) -> bool:
+        """Keep the exact cleanup guard active even with broken optional config."""
+        try:
+            return self.coordinated()
+        except (OSError, ValueError, TypeError, KeyError):
+            return True
+
     def _fireplace_dispatch_bound(self, method: str) -> bool:
         """Resolve admission before dispatch, with independent owned cleanup."""
         cleanup = method in {"Player.Stop", "Player.SetRepeat"}
-        try:
-            coordinated = self.coordinated()
-        except (OSError, ValueError, TypeError, KeyError):
-            if not cleanup:
-                raise
-            coordinated = True
+        coordinated = self._cleanup_coordinated() if cleanup else self.coordinated()
         if not coordinated:
             return False
         if cleanup:

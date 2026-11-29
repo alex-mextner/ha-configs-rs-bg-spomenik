@@ -225,6 +225,13 @@ def _prepare(
     return prepare_subprocess(request, state, cancelled, deadline)
 
 
+def native_object(value: Any) -> dict[str, Any]:
+    """Treat malformed native JSON as an unavailable observation, never ownership."""
+    if not isinstance(value, dict):
+        reject("native_response_invalid")
+    return value
+
+
 class HostBackend:
     """Persist intent before preparation, and acquire control only after progress."""
 
@@ -594,6 +601,7 @@ class HostBackend:
 
     @staticmethod
     def _seconds(value: dict[str, Any]) -> float:
+        value = native_object(value)
         return (
             value.get("hours", 0) * 3600
             + value.get("minutes", 0) * 60
@@ -618,10 +626,14 @@ class HostBackend:
         ):
             reject("native_owner_changed")
         player_id = video["playerid"]
-        item = self.host.rpc(
+        response = self.host.rpc(
             "Player.GetItem", {"playerid": player_id, "properties": ["file"]}, deadline
-        )["item"]
-        file_hash = digest(str(item.get("file") or ""))
+        )
+        item = native_object(native_object(response).get("item"))
+        file = item.get("file")
+        if not isinstance(file, str):
+            reject("native_response_invalid")
+        file_hash = digest(file)
         if file_hash not in (row.get("file_sha256"), row.get("open_sha256")):
             if row["phase"] == "opening" and not row.get("matched"):
                 return None
@@ -646,11 +658,12 @@ class HostBackend:
         )
         if not self.host.current(request, row["lease"], deadline):
             reject("intent_changed")
+        props, app = native_object(props), native_object(app)
         position = seconds(self._seconds(props["time"]))
         previous = self.last_position.get(request.request_id, position)
         self.last_position[request.request_id] = position
-        video_stream = props.get("currentvideostream") or {}
-        audio_stream = props.get("currentaudiostream") or {}
+        video_stream = native_object(props.get("currentvideostream") or {})
+        audio_stream = native_object(props.get("currentaudiostream") or {})
         row["player_id"] = player_id
         speed = props.get("speed")
         return NativeProof(

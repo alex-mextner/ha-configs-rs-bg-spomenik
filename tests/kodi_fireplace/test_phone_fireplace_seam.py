@@ -67,9 +67,15 @@ class PublicPreparationCancellationTests(rotation_fixture.FixtureBase):
         identity = controller.preparation_identity()
         self.assertIsInstance(identity, str)
         self.assertTrue(controller.cancel_preparation(identity))
+        generation_path = self.root / "youtube/current-request.json"
+        self.assertTrue(
+            json.loads(generation_path.read_text())["preparation_cancelled"]
+        )
+        release.set()
         thread.join(timeout=2)
         self.assertFalse(thread.is_alive())
         self.assertTrue(any(isinstance(result, Exception) for result in results))
+        controller.observe()
         generation = json.loads(
             (self.root / "youtube/current-request.json").read_text()
         )
@@ -99,8 +105,14 @@ class PublicPreparationCancellationTests(rotation_fixture.FixtureBase):
         self.assertTrue(
             controller.cancel_preparation(controller.preparation_identity())
         )
+        generation_path = self.root / "youtube/current-request.json"
+        self.assertTrue(
+            json.loads(generation_path.read_text())["preparation_cancelled"]
+        )
+        release.set()
         thread.join(timeout=2)
         self.assertFalse(thread.is_alive())
+        controller.observe()
         selection = json.loads((self.root / "fireplace-selection.json").read_text())
         generation = json.loads(
             (self.root / "youtube/current-request.json").read_text()
