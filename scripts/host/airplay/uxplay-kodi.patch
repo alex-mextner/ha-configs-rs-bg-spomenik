@@ -30,10 +30,11 @@
          } else if (arg == "-h265") {
              h265_support = true;
          } else if (arg == "-nofreeze") {
-@@ -3126,6 +3135,20 @@
+@@ -3126,7 +3135,21 @@
          append_hostname(server_name);
      }
  
+-    if (!gstreamer_init()) {
 +    if (!kodi_socket.empty()) {
 +        use_video = false;
 +        use_audio = false;
@@ -48,10 +49,10 @@
 +        }
 +    }
 +
--    if (!gstreamer_init()) {
 +    if (kodi_socket.empty() && !gstreamer_init()) {
          LOGE ("stopping");
          exit (1);
+     }
 @@ -3271,6 +3294,7 @@
  }
   
