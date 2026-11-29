@@ -30,12 +30,14 @@ Private configuration belongs at `/home/ultra/.config/ha-airplay/config.json`, o
 
 - `runtime_directory`: `/run/ha-airplay`
 - `receiver`: `/opt/ha-airplay/uxplay`
-- `receiver_arguments`: the reviewed native options, as a list of strings
+- `receiver_arguments`: the reviewed native options, as a list of strings; include `-m` followed by the stable interface MAC supplied privately on the target
 - `host_url`: `http://172.20.0.1:8787/kodi/airplay`
 - `token`: the existing private host-action token
 - `http_port`: 8798
 - `buffer_bytes`: 8388608
 - `name`: `Проектор`
+
+The stable MAC belongs only in the private target configuration, not in public examples or receipts. It keeps the native device identity stable and bypasses automatic interface enumeration, which is restricted by the service sandbox. Do not regenerate it on each restart.
 
 Do not put the token in git, command-line arguments or logs. The systemd unit creates its runtime directory and keeps the GStreamer registry there, so discovery does not require writable program or home directories.
 
