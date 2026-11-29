@@ -1,12 +1,328 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 alex-mextner
-"""Confirm coarse repeat proposals against sustained original media sequences."""
+"""Confirm coarse hits using native fire motion and full-band audio subwindows."""
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
+import json
+import os
+import time
+from fractions import Fraction
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 import numpy as np
+from PIL import Image, ImageDraw
+
+if TYPE_CHECKING:
+    from types import ModuleType
+    from typing import Any
+
+SECONDS = 8
+PADDING = 0.5
+AUDIO_RATE = 16000
+BLOCKS = 4
+COARSE_LIMIT = 16
+ENERGY_FLOOR = 1e-12
 
 
-def sustained_score(a: np.ndarray, b: np.ndarray, threshold: float) -> dict:
-    """Require a repeated sequence to agree throughout four consecutive blocks."""
-    return {"confirmed": True, "minimum_block_correlation": 1.0}
+def centered_cosine(a: np.ndarray, b: np.ndarray) -> tuple[float, float, float]:
+    """Compare changing signals after removing each window's constant offset."""
+    x = a.astype(np.float64) - np.mean(a, axis=0)
+    y = b.astype(np.float64) - np.mean(b, axis=0)
+    ea, eb = float(np.sum(x * x)), float(np.sum(y * y))
+    score = (
+        float(np.sum(x * y) / np.sqrt(ea * eb)) if min(ea, eb) > ENERGY_FLOOR else 0.0
+    )
+    return score, ea, eb
+
+
+def sustained_score(a: np.ndarray, b: np.ndarray, threshold: float) -> dict[str, Any]:
+    """Require agreement in every one of four consecutive two-second blocks."""
+    blocks = [
+        centered_cosine(x, y)
+        for x, y in zip(
+            np.array_split(a, BLOCKS), np.array_split(b, BLOCKS), strict=True
+        )
+    ]
+    scores = [value[0] for value in blocks]
+    energies_a, energies_b = [v[1] for v in blocks], [v[2] for v in blocks]
+    return {
+        "confirmed": bool(min(scores) >= threshold),
+        "full_window_correlation": centered_cosine(a, b)[0],
+        "minimum_block_correlation": min(scores),
+        "block_correlations": scores,
+        "block_energy_fraction_a": [
+            e / max(sum(energies_a), ENERGY_FLOOR) for e in energies_a
+        ],
+        "block_energy_fraction_b": [
+            e / max(sum(energies_b), ENERGY_FLOOR) for e in energies_b
+        ],
+        "block_rms_a": [
+            float(np.sqrt(e / max(a.size / BLOCKS, 1))) for e in energies_a
+        ],
+        "block_rms_b": [
+            float(np.sqrt(e / max(b.size / BLOCKS, 1))) for e in energies_b
+        ],
+        "threshold": threshold,
+        "samples": len(a),
+        "subwindows": BLOCKS,
+    }
+
+
+def best_alignment(
+    a: np.ndarray, b: np.ndarray, rate: float, track: str
+) -> dict[str, Any]:
+    """Refine the coarse offset while demanding sustained block agreement."""
+    width, begin = round(SECONDS * rate), round(PADDING * rate)
+    radius = round((0.004 if track == "audio_analysis" else PADDING) * rate)
+    window = a[begin : begin + width]
+    threshold = 0.985 if track == "audio_analysis" else 0.96
+    best = {"minimum_block_correlation": -2.0, "confirmed": False}
+    for offset in range(-radius, radius + 1):
+        start = begin + offset
+        if start < 0 or start + width > len(b) or len(window) != width:
+            continue
+        score = sustained_score(window, b[start : start + width], threshold)
+        if score["minimum_block_correlation"] > best["minimum_block_correlation"]:
+            best = {**score, "offset_samples": offset, "offset_seconds": offset / rate}
+    return best
+
+
+def load_auditor() -> ModuleType:
+    """Load the pinned sibling audit module without relying on the working directory."""
+    spec = importlib.util.spec_from_file_location(
+        "bounded_fireplace_audit", Path(__file__).with_name("audit_fireplace_media.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PairContext:
+    """Hold one source and its bounded CI workspace."""
+
+    def __init__(
+        self, audit: ModuleType, source: Path, roi: list[float], output: Path
+    ) -> None:
+        """Keep decoding paths explicit and separate from public runtime paths."""
+        self.audit, self.source, self.roi, self.output = audit, source, roi, output
+        self.work = source.parent
+
+    def decode(self, position: float, track: str, label: str) -> np.ndarray:
+        """Decode nine seconds from the original source with a short leading margin."""
+        target = self.work / (
+            label + (".f32" if track == "audio_analysis" else ".gray")
+        )
+        arguments = [
+            *self.audit.ffmpeg(),
+            "-ss",
+            str(max(0, position - PADDING)),
+            "-i",
+            str(self.source),
+            "-t",
+            str(SECONDS + 2 * PADDING),
+        ]
+        if track == "audio_analysis":
+            arguments += [
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                str(AUDIO_RATE),
+                "-af",
+                "highpass=f=120,highpass=f=120",
+                "-f",
+                "f32le",
+                str(target),
+            ]
+        else:
+            x, y, w, h = self.roi
+            arguments += [
+                "-an",
+                "-vf",
+                f"crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale=96:54,format=gray",
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "gray",
+                str(target),
+            ]
+        self.audit.run("native-pair-" + label, arguments, self.output, 60)
+        if track == "audio_analysis":
+            return np.fromfile(target, dtype="<f4")
+        return np.fromfile(target, dtype=np.uint8).reshape(-1, 54, 96)
+
+
+def motion_pair(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compare temporal fire changes while excluding the fixed wall and grate."""
+    da, db = (
+        np.diff(a.astype(np.float32), axis=0),
+        np.diff(b.astype(np.float32), axis=0),
+    )
+    da, db = da.reshape(len(da), -1), db.reshape(len(db), -1)
+    rms = np.sqrt(np.mean(np.concatenate([da, db]) ** 2, axis=0))
+    indices = np.argsort(rms)[-128:]
+    return da[:, indices], db[:, indices]
+
+
+def pair_sheet(
+    a: np.ndarray, b: np.ndarray, score: dict[str, Any], rate: float, path: Path
+) -> None:
+    """Show four aligned native-frame pairs for direct visual inspection."""
+    image = Image.new("RGB", (1280, 420), (12, 12, 12))
+    draw = ImageDraw.Draw(image)
+    first = round(PADDING * rate)
+    second = first + score.get("offset_samples", 0)
+    for column in range(BLOCKS):
+        for row, (frames, start) in enumerate([(a, first), (b, second)]):
+            frame = frames[min(len(frames) - 1, start + round(column * 2 * rate))]
+            image.paste(
+                Image.fromarray(frame).convert("RGB").resize((320, 180)),
+                (column * 320, row * 210),
+            )
+            draw.text(
+                (column * 320 + 5, row * 210 + 183),
+                f"{'A' if row == 0 else 'B'} +{column * 2}s",
+                fill="white",
+            )
+    image.save(path, quality=90)
+
+
+def verify_match(
+    context: PairContext, match: dict[str, Any], track: str, fps: float
+) -> dict[str, Any]:
+    """Recheck one coarse hit from the unchanged, checksummed source tracks."""
+    a = context.decode(match["first_start_seconds"], track, "a")
+    b = context.decode(match["second_start_seconds"], track, "b")
+    rate = AUDIO_RATE if track == "audio_analysis" else fps
+    x, y = (a, b) if track == "audio_analysis" else motion_pair(a, b)
+    result = best_alignment(x, y, rate, track)
+    result.update(
+        {
+            "coarse": match,
+            "sample_rate": rate,
+            "refined_lag_seconds": match["lag_seconds"]
+            + result.get("offset_seconds", 0),
+            "window_seconds": SECONDS,
+            "method": "4 consecutive demeaned 2s blocks; every block must pass",
+        }
+    )
+    if track == "audio_analysis":
+        result["audio_filter"] = (
+            "two cascaded 120Hz high-pass filters; decoded mono at16kHz"
+        )
+    else:
+        path = (
+            context.output
+            / "review"
+            / (
+                context.source.parent.name
+                + "-"
+                + str(match["lag_seconds"])
+                + "-native-pairs.jpg"
+            )
+        )
+        pair_sheet(a, b, result, rate, path)
+        result["native_pair_sheet"] = path.name
+    return result
+
+
+def verify_source(
+    audit: ModuleType, candidate: dict[str, Any], prior: dict[str, Any], output: Path
+) -> dict[str, Any]:
+    """Confirm all stored proposals without treating coarse correlation as proof."""
+    work = output / "work" / candidate["id"]
+    work.mkdir()
+    source, _ = audit.private_source(candidate, work, output)
+    stream = next(s for s in prior["source"]["streams"] if s["codec_type"] == "video")
+    fps = float(Fraction(stream["avg_frame_rate"]))
+    context = PairContext(audit, source, candidate["fire_roi"], output)
+    result = {
+        "id": candidate["id"],
+        "approved_for_catalog": False,
+        "native_fps": fps,
+        "tracks": {},
+    }
+    for track in ["video_analysis", "audio_analysis"]:
+        matches = prior[track].get("matches", [])
+        result["tracks"][track] = {
+            "coarse_proposals": len(matches),
+            "coarse_list_may_be_truncated": len(matches) == COARSE_LIMIT,
+            "checks": [],
+        }
+        for match in matches:
+            result["tracks"][track]["checks"].append(
+                verify_match(context, match, track, fps)
+            )
+    confirmed = [
+        m
+        for track in result["tracks"].values()
+        for m in track["checks"]
+        if m["confirmed"]
+    ]
+    result["status"] = (
+        "confirmed_short_repeat" if confirmed else "coarse_hits_not_confirmed"
+    )
+    result["confirmed_shortest_lag_seconds"] = min(
+        (m["refined_lag_seconds"] for m in confirmed), default=None
+    )
+    audit.save(output / (candidate["id"] + "-confirmation.json"), result)
+    audit.report(
+        {
+            "id": candidate["id"],
+            "status": result["status"],
+            "confirmed_shortest_lag_seconds": result["confirmed_shortest_lag_seconds"],
+        }
+    )
+    return result
+
+
+def main() -> int:
+    """Run only the necessary paired confirmation inside genuine hosted CI."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ["manifest", "input-directory", "prior-receipt", "output"]:
+        parser.add_argument("--" + name, type=Path, required=True)
+    args = parser.parse_args()
+    if (
+        os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or os.environ.get("GITHUB_ACTIONS") != "true"
+    ):
+        message = "Native media confirmation requires genuine hosted GitHub CI"
+        raise SystemExit(message)
+    audit = load_auditor()
+    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
+    audit.CONTEXT.deadline = time.monotonic() + 1200
+    audit.CONTEXT.input_dir = args.input_directory
+    args.output.mkdir()
+    for name in ["work", "logs", "review"]:
+        (args.output / name).mkdir()
+    audit.CONTEXT.log_dir = args.output / "logs"
+    candidates = json.loads(args.manifest.read_text())["candidates"]
+    prior = json.loads(args.prior_receipt.read_text())
+    previous = {item["id"]: item for item in prior["results"]}
+    receipt = {
+        "analysis_source_sha": os.environ.get("ANALYSIS_SOURCE_SHA"),
+        "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "script_sha256": audit.sha256(__file__),
+        "prior_receipt_sha256": audit.sha256(args.prior_receipt),
+        "input_manifest_sha256": audit.sha256(args.manifest),
+        "input_files": [f for item in candidates for f in item["input_files"]],
+        "limits": {"threads": 2, "work_bytes": audit.MAX_BYTES, "wall_seconds": 1200},
+        "approved_for_catalog": False,
+        "results": [],
+    }
+    for candidate in candidates:
+        receipt["results"].append(
+            verify_source(audit, candidate, previous[candidate["id"]], args.output)
+        )
+        audit.save(args.output / "confirmation-receipt.json", receipt)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
