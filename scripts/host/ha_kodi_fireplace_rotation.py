@@ -995,10 +995,16 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 self._write_generation(attempt_id)
 
     def _failure(
-        self, request: dict[str, Any], code: str, *, uncertain: bool = False
+        self,
+        request: dict[str, Any],
+        code: str,
+        *,
+        uncertain: bool = False,
+        sequence: int | None = None,
     ) -> None:
         with self._cancel_lock:
-            if self._launch_sequence != self._intent_seq:
+            expected = self._launch_sequence if sequence is None else sequence
+            if expected != self._intent_seq:
                 return
         if not uncertain:
             self._restore_active_generation()
@@ -1017,7 +1023,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             owned=self._owner.status()["owned"],
         )
         with self._cancel_lock:
-            if self._launch_sequence != self._intent_seq:
+            if expected != self._intent_seq:
                 return
             self._publish(value)
         self.start_monitor()
@@ -1753,6 +1759,8 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 request = {
                     key: value.get(key) for key in ("request_id", "launch_started_at")
                 }
-                self._failure(request, "stop_unconfirmed", uncertain=True)
+                self._failure(
+                    request, "stop_unconfirmed", uncertain=True, sequence=sequence
+                )
                 error_message = "stop_unconfirmed"
                 raise self.Error(error_message) from error

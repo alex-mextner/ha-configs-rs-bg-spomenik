@@ -39,20 +39,37 @@ def load_stop_functions() -> types.ModuleType:
     exec(code, module.__dict__)  # noqa: S102 - execute only exact selected source functions
     helper_path = BRIDGE.with_name("ha_host_fireplace.py")
     if helper_path.exists():
-        helper = types.ModuleType("startup_cancellation_helpers")
-        helper_tree = ast.parse(helper_path.read_text(), filename=str(helper_path))
-        helper_nodes = [
-            node
-            for node in helper_tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in {"stop_kodi", "_kodi_active_state"}
-        ]
-        helper_code = compile(
-            ast.Module(body=helper_nodes, type_ignores=[]), str(helper_path), "exec"
-        )
-        exec(helper_code, helper.__dict__)  # noqa: S102 - exact selected source functions
-        module._fireplace_http = helper
+        module._fireplace_http = load_stop_helpers(helper_path)
     return module
+
+
+def load_stop_helpers(helper_path: Path) -> types.ModuleType:
+    """Load the actual shutdown helper and endpoint delegation without host actors."""
+    helper = types.ModuleType("startup_cancellation_helpers")
+    tree = ast.parse(helper_path.read_text(), filename=str(helper_path))
+    nodes = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"stop_kodi", "_kodi_active_state"}
+    ]
+    endpoint = next(
+        (
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "FireplaceEndpoints"
+        ),
+        None,
+    )
+    if endpoint is not None:
+        nodes.extend(
+            method
+            for method in endpoint.body
+            if isinstance(method, ast.FunctionDef) and method.name == "stop"
+        )
+    code = compile(ast.Module(body=nodes, type_ignores=[]), str(helper_path), "exec")
+    exec(code, helper.__dict__)  # noqa: S102 - exact selected source functions
+    return helper
 
 
 class UnitFixture:
@@ -99,7 +116,13 @@ class StartupCancellationTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.host = load_stop_functions()
-        self.host._fireplace_endpoints = types.SimpleNamespace(cancel_for_power=Mock())
+        self.host._fireplace_endpoints = types.SimpleNamespace(
+            cancel_for_power=Mock(), confirm_power_stopped=Mock()
+        )
+        if hasattr(getattr(self.host, "_fireplace_http", None), "stop"):
+            self.host._fireplace_endpoints.stop = types.MethodType(
+                self.host._fireplace_http.stop, self.host._fireplace_endpoints
+            )
         self.unit = UnitFixture("activating")
         self.host.run = self.unit.run
         self.host.kodi_jsonrpc_quit = Mock(side_effect=self.unit.quit)
