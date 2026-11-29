@@ -735,28 +735,35 @@ class RotatingFireplaceController:
         self._refresh_catalog()
         return [source for source in self._sources if _policy.admitted(source)]
 
-    def _candidates(self) -> list[dict[str, Any]]:
+    def _candidates(self, *, automatic: bool | None = None) -> list[dict[str, Any]]:
+        if automatic is None:
+            automatic = self._automatic_epoch is not None
         approved = self._approved_sources()
         excluded = {
             value.get("content_id", value["source_id"])
             for value in (self._active, self._pending)
             if value is not None
         }
-        # A pre-policy durable last selection has no timestamp; keep its
-        # adjacent-repeat protection until a newly admitted source succeeds.
+        # Manual commands may cycle the recordings, but an alternate upload or
+        # cache alias must never turn the last recording into apparent variety.
         legacy_last = next(
             (item for item in self._sources if item["id"] == self._last_source), None
         )
-        if legacy_last and legacy_last.get("content_id") not in self._policy.history:
-            excluded.add(legacy_last.get("content_id", legacy_last["id"]))
+        if legacy_last:
+            content = legacy_last.get("content_id", legacy_last["id"])
+            stamp = self._policy.history.get(content)
+            if stamp is None or self._policy.clock() - stamp < _policy.REPLAY_INTERVAL:
+                excluded.add(content)
         eligible = [
             source
             for source in approved
-            if source["content_id"] not in excluded and self._policy.eligible(source)
+            if source["content_id"] not in excluded
+            and self._policy.eligible(source, cooldown=automatic)
         ]
         self._shuffle(eligible)
         eligible.sort(
             key=lambda item: (
+                self._policy.history.get(item["content_id"], 0),
                 self._policy.preferences.get(item["content_id"]) != "favorite",
                 item["kind"] != "local",
             )
@@ -1033,11 +1040,14 @@ class RotatingFireplaceController:
         deadline: float,
     ) -> dict[str, Any]:
         resolution_timed_out = opened_source = False
+        dispatched_content = set()
         for index, source in enumerate(candidates):
             self._check_cancelled()
             if time.monotonic() >= deadline:
                 break
-            if not self._policy.eligible(source):
+            if source["content_id"] in dispatched_content or not self._policy.eligible(
+                source, cooldown=self._automatic_epoch is not None
+            ):
                 continue
             try:
                 self._prepare(source, request, deadline)
@@ -1047,6 +1057,7 @@ class RotatingFireplaceController:
                 self._cancel_attempt()
                 continue
             opened_source = True
+            dispatched_content.add(source["content_id"])
             value = self._await_progress(
                 opened, deadline, final=index == len(candidates) - 1
             )
@@ -1644,7 +1655,7 @@ class RotatingFireplaceController:
             )
             if (
                 self._session_recoveries > MAX_AUTOMATIC_RECOVERIES
-                or not self._candidates()
+                or not self._candidates(automatic=True)
             ):
                 value = self.status() if owned_recovery else self._empty()
                 value.update(

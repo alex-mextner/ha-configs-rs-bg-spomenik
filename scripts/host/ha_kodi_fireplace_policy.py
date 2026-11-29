@@ -107,12 +107,12 @@ class SourcePolicy:
             {"version": 1, "history": self.history, "preferences": self.preferences},
         )
 
-    def eligible(self, source: dict[str, Any]) -> bool:
-        """Apply recording identity cooldown and explicit exclusion."""
+    def eligible(self, source: dict[str, Any], *, cooldown: bool = True) -> bool:
+        """Apply exclusion and, for automation, the recording cooldown."""
         content = source["content_id"]
         stamp = self.history.get(content)
         return self.preferences.get(content) != "exclude" and (
-            stamp is None or self.clock() - stamp >= REPLAY_INTERVAL
+            not cooldown or stamp is None or self.clock() - stamp >= REPLAY_INTERVAL
         )
 
     def remember(self, content: str) -> None:

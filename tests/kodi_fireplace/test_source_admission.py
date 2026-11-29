@@ -149,6 +149,22 @@ class AdmissionTests(fixtures.FixtureBase):
         now[0] = 4600.0
         self.assertEqual(controller.start("one-hour")["state"], "playing")
 
+    def test_three_manual_commands_cycle_two_recordings_without_cache_alias_repeat(
+        self,
+    ) -> None:
+        first = approved_source(self.root, "first", content_id="recording-a")
+        alias = {**first, "id": "cache-alias"}
+        second = approved_source(self.root, "second", content_id="recording-b")
+        controller = self.make([first, alias, second])
+        selected = []
+        for action, request in (("start", "one"), ("next", "two"), ("start", "three")):
+            self.assertTrue(controller.preflight(request)["available"])
+            getattr(controller, action)(request)
+            selected.append(controller._active["content_id"])
+        self.assertEqual(selected, ["recording-a", "recording-b", "recording-a"])
+        self.assertEqual(sum(call[0] == "Player.Open" for call in self.kodi.calls), 3)
+        self.assertEqual(controller._candidates(automatic=True), [])
+
     def test_legacy_repeat_lease_migrates_only_on_explicit_next(self) -> None:
         sources = [
             approved_source(self.root, "first"),

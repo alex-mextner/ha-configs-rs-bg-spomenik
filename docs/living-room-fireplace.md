@@ -109,3 +109,17 @@ Production has unrelated local commits and active HA changes. Deploy only these 
 ### Deployment closure
 
 A deployment needs the entry-point bridge's fireplace bindings plus `ha_host_fireplace.py`, `ha_kodi_fireplace.py`, `ha_kodi_fireplace_rotation.py`, `ha_kodi_fireplace_policy.py`, the catalog and their existing resolver/manifest dependencies. Install `scripts/host/kodi/service.ha.fireplace/` as the corresponding service addon alongside the existing playback adapter. The new service activates at the next permitted Kodi start; copying files alone is not evidence that callbacks are active. Preserve unrelated live bridge changes when applying its tiny shutdown hook and helper bindings. Apply the HA package through supported reloads and confirm its actual Yandex exposure. Native playback proof is a separate safe-time check, not a consequence of CI or matching hashes.
+
+## Manual rotation and automatic continuation
+
+An explicit Start or Next walks through the eligible recordings, preferring ones
+that have not played or were played longest ago. With two approved recordings,
+three consecutive manual commands may choose A, B, A. The same `content_id` is
+never an immediate substitute under another upload or cache filename. Favorites
+break ties among equally recent recordings; excluded recordings remain excluded.
+
+Automatic EOF continuation and recovery retain a 3600-second per-recording
+cooldown across restarts. This playback history is separate from the stricter
+content-admission rule: short internal audio or video loops remain ineligible even
+for an explicit command. A failed native dispatch also prevents retrying an alias
+of that same recording within the current request.
