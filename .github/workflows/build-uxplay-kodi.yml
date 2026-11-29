@@ -64,7 +64,9 @@ jobs:
             ca-certificates python3 build-essential cmake ninja-build pkg-config \
             libssl-dev libplist-dev libglib2.0-dev libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev libavahi-compat-libdnssd-dev \
-            libdbus-1-dev binutils util-linux dbus avahi-daemon patch
+            libdbus-1-dev binutils util-linux dbus avahi-daemon patch ffmpeg \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-libav
           install -d -m 755 /run/dbus
           dbus-daemon --system --fork
           avahi-daemon --daemonize --no-drop-root
@@ -114,6 +116,12 @@ jobs:
           patch_path = patch_dir / "uxplay-kodi.patch"
           subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch_path.resolve())], cwd=tree, check=True)
           shutil.copy2(patch_path, output / patch_path.name)
+          fixture = Path("tests/airplay/native_fixture.cpp").resolve()
+          with (tree / "CMakeLists.txt").open("a") as fixture_build:
+              fixture_build.write('\nadd_executable(uxplay-kodi-fixture "' + str(fixture) + '" kodi_renderer.cpp)\n')
+              fixture_build.write('target_include_directories(uxplay-kodi-fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")\n')
+              fixture_build.write('target_link_libraries(uxplay-kodi-fixture renderers airplay)\n')
+              fixture_build.write('if(DBUS_FOUND)\n  target_link_libraries(uxplay-kodi-fixture ${DBUS_LIBRARY})\nendif()\n')
           (output / "source-manifest.json").write_bytes(manifest_path.read_bytes())
           receipt = {
               "status": "source-verified", "deployable": False,
@@ -172,7 +180,8 @@ jobs:
       - name: Exercise the actual isolated receiver entrypoint
         env:
           UXPLAY_BIN: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay
-        run: python3 -m unittest discover -s tests/airplay -p 'test_uxplay_native.py' -v
+          UXPLAY_FIXTURE_BIN: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-kodi-fixture
+        run: python3 -m unittest discover -s tests/airplay -p 'test_*.py' -v
       - name: Preserve native reference and private build diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
