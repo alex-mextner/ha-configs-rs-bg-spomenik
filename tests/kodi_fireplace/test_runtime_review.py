@@ -138,13 +138,11 @@ class RuntimeReviewTests(fixtures.FixtureBase):
                 raise OSError(message)
             original()
 
-        with (
-            patch.object(controller, "_store", side_effect=fail_once),
-            controller._lock,
-        ):
-            controller.native_event(event(controller._active, "started"))
-            controller.native_event(event(controller._active, "stopped"))
-        self.wait_for(lambda: controller._active.get("manual_intervened"))
+        with patch.object(controller, "_store", side_effect=fail_once):
+            with controller._lock:
+                controller.native_event(event(controller._active, "started"))
+                controller.native_event(event(controller._active, "stopped"))
+            self.wait_for(lambda: controller._active.get("manual_intervened"))
         self.assertTrue(failed)
         self.assertFalse(controller._active["autoplay_armed"])
         self.assertTrue(controller._events.empty())

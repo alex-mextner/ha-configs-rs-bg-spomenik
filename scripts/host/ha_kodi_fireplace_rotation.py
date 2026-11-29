@@ -278,6 +278,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         self._progress_interval, self._auto_monitor = progress_interval, auto_monitor
         self._lock, self._snapshot_lock = threading.RLock(), threading.Lock()
         self._cancel_lock = threading.Lock()
+        self._monitor_lock = threading.Lock()
         self._closing, self._cancelled = threading.Event(), threading.Event()
         self._thread = None
         self._events = queue.Queue(maxsize=32)
@@ -303,6 +304,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         self._launch_admitted = False
         self._fallback_repeat = None
         self._stop_requested = False
+        self._power_fenced = False
         self._preparation_cancelled = False
         self._preparation_retired = False
         self._preparation_epoch = uuid4().hex
@@ -647,16 +649,22 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             raise self.Error(error_message)
         self._pending["phase"] = "opening"
         self._store()
+        reservation = None
+        content = self._pending["content_id"]
         try:
             self._check_deadline(deadline)
-            self._policy.remember(self._pending["content_id"])
+            reservation = self._policy.remember(content)
             self._check_deadline(deadline)
             self._check_fallback_intent(deadline)
             self._check_required_file(deadline)
             self._check_recovery_speed(deadline)
             self._check_deadline(deadline)
         except Exception:
-            self._reset_prepared_open()
+            try:
+                if reservation is not None:
+                    self._policy.release(content, reservation)
+            finally:
+                self._reset_prepared_open()
             raise
         self._opening = True
         try:
@@ -666,7 +674,10 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 deadline,
             )
         except self.NotDispatched:
-            self._reset_prepared_open()
+            try:
+                self._policy.release(content, reservation)
+            finally:
+                self._reset_prepared_open()
             raise
 
     def _check_required_file(self, deadline: float) -> None:
@@ -870,14 +881,20 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             and self._policy.eligible(source, cooldown=automatic)
         ]
         self._shuffle(eligible)
-        eligible.sort(
-            key=lambda item: (
-                self._policy.history.get(item["content_id"], 0),
-                self._policy.preferences.get(item["content_id"]) != "favorite",
-                item["kind"] != "local",
-            )
-        )
+        eligible.sort(key=self._candidate_priority)
         return eligible
+
+    def _candidate_priority(self, item: dict[str, Any]) -> tuple[bool, float, bool]:
+        content = item["content_id"]
+        stamp = self._policy.history.get(content)
+        favorite = self._policy.preferences.get(content) == "favorite"
+        # Unseen footage stays first. Favorites get one hour of recency priority;
+        # footage unseen for longer still wins, without starving the whole catalog.
+        return (
+            stamp is not None,
+            (stamp or 0) - (_policy.REPLAY_INTERVAL if favorite else 0),
+            item["kind"] != "local",
+        )
 
     def preflight(self, request_id: str | None = None) -> dict[str, Any]:
         """Check admission before any device power intent or Kodi RPC."""
@@ -1137,6 +1154,9 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             error_message = "stop_unconfirmed"
             raise self.Error(error_message)
         self._fallback_repeat = stopped["repeat"]
+        # This exact dispatched replacement is now confirmed stopped. A fallback
+        # must guard that idle/repeat proof, not the file it already replaced.
+        self._required_file = None
         self._active = self._pending = None
         self._store()
         return None
@@ -1234,6 +1254,7 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 self._session_recoveries = 0
             self._intent_seq += 1
             self._stop_requested = False
+            self._power_fenced = False
             self._preparation_cancelled = False
             self._preparation_retired = False
             self._cancelled.clear()
@@ -1260,6 +1281,10 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 self._automatic_epoch = None
                 self._auto_idle_repeat = None
                 self._required_file = None
+            # A callback may arrive while launch owns the lock. Wake only after
+            # admission closes so the real worker can settle the queued evidence.
+            self._wake.set()
+            self.start_monitor()
 
     def next(self, request_id: str | None = None) -> dict[str, Any]:
         """Replace only the fireplace that still owns the current native video."""
@@ -1473,7 +1498,11 @@ class RotatingFireplaceController(_events.FireplaceEvents):
 
     def observe(self) -> dict[str, Any]:
         """Publish current ownership without blocking an admitted launch."""
-        if self._load_error or not self._lock.acquire(blocking=False):
+        if (
+            self._load_error
+            or self._power_fenced
+            or not self._lock.acquire(blocking=False)
+        ):
             return self.status()
         try:
             with self._cancel_lock:
@@ -1492,14 +1521,17 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             return self._finish_observation(proof, sequence)
         # Contain every callback failure as bounded, non-secret evidence.
         except Exception:  # noqa: BLE001
-            value = self.status()
-            value.update(
-                state="unknown",
-                progressing=False,
-                error="observation_failed",
-                observed_at=None,
-            )
-            return self._publish(value)
+            with self._cancel_lock:
+                value = self.status()
+                if not self._observation_current(sequence) or value.get("error"):
+                    return value
+                value.update(
+                    state="unknown",
+                    progressing=False,
+                    error="observation_failed",
+                    observed_at=None,
+                )
+                return self._publish(value)
         finally:
             self._lock.release()
 
@@ -1538,6 +1570,25 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             raise self.Error(error_message)
 
         return True
+
+    def fence_for_power(self) -> None:
+        """Fence this intent before power-off without waiting for Kodi or launch."""
+        self._cancelled.set()
+        self._cancel_watchdog()
+        with self._cancel_lock:
+            self._intent_seq += 1
+            self._stop_requested = self._power_fenced = True
+            value = self.status()
+            value.update(
+                state="unknown",
+                progressing=False,
+                observed_at=None,
+                error="stop_pending",
+            )
+            self._publish(value)
+            # A storage error must still leave the in-memory fence engaged. The
+            # HTTP adapter records the class and lets native power-off continue.
+            self._write_generation(str(uuid4()))
 
     def stop(self) -> dict[str, Any]:
         """Cancel preparation and clean up only the current owned attempt."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import queue
 import re
@@ -34,6 +35,9 @@ MAX_EVENT_IDS = 128
 ACTIVE_PROGRESS_CHECK_SECONDS = 30.0
 STALL_CONFIRMATION_SECONDS = 30.0
 MIN_PROGRESS_SECONDS = 0.25
+PENDING_OBSERVATION_INTERVAL = 1.0
+PENDING_OBSERVATION_WINDOW = 30.0
+_LOGGER = logging.getLogger(__name__)
 
 
 def seconds(value: dict[str, Any]) -> float:
@@ -526,6 +530,24 @@ class FireplaceEvents:
         elif kind == "watchdog":
             self._watchdog_event(identity, event)
 
+    def _event_failed(
+        self, identity: dict[str, Any], sequence: int, epoch: int, error: Exception
+    ) -> None:
+        _LOGGER.warning("Fireplace event unavailable (%s)", type(error).__name__)
+        with self._cancel_lock:
+            if (sequence, epoch) != (self._intent_seq, self._manual_epoch):
+                return
+            identity["autoplay_armed"] = False
+            self._cancel_watchdog()
+            value = self.status()
+            # A failed automatic start already published its specific receipt.
+            # Never replace that evidence or a newer explicit stop with a generic
+            # callback error; later queued events must still be processed.
+            if value.get("error") or value["state"] in {"idle", "error"}:
+                return
+            value.update(state="unknown", progressing=False, error="event_unconfirmed")
+            self._publish(value)
+
     def _drain_events(self) -> None:
         with self._lock:
             while not self._events.empty():
@@ -538,19 +560,29 @@ class FireplaceEvents:
                 identity = self._event_identity(event)
                 if identity is None:
                     continue
-                self._apply_event(identity, event)
+                sequence, epoch = self._intent_seq, self._manual_epoch
+                try:
+                    self._apply_event(identity, event)
+                except Exception as error:  # noqa: BLE001 - isolate each native callback.
+                    self._event_failed(identity, sequence, epoch, error)
 
     def _recovery_pending(self) -> bool:
-        return (
-            self._owner.status()["owned"]
+        return not self._power_fenced and (
+            self.status()["owned"]
             or self._pending is not None
             or self._active is not None
             or not self._events.empty()
         )
 
+    def request_observation(self) -> None:
+        """Nudge the active worker without native RPC or the launch lock."""
+        if self._auto_monitor and not self._closing.is_set() and not self._power_fenced:
+            self._wake.set()
+            self.start_monitor()
+
     def start_monitor(self) -> None:
         """Start one observer while any durable recovery work remains."""
-        with self._lock:
+        with self._monitor_lock:
             if (
                 not self._auto_monitor
                 or self._closing.is_set()
@@ -564,33 +596,47 @@ class FireplaceEvents:
             )
             self._thread.start()
 
+    def _pending_observation_key(self, proof: dict[str, Any]) -> tuple[int, Any] | None:
+        if self._launch_admitted or self._power_fenced or proof["state"] == "paused":
+            return None
+        pending = self._pending or {}
+        if pending.get("phase") == "opening" or (
+            proof["owned"] and proof["state"] in {"recovering", "cleanup_pending"}
+        ):
+            identity = self._pending or self._active or {}
+            return self._intent_seq, identity.get("attempt_id")
+        return None
+
+    def _reconciliation_wait(
+        self, proof: dict[str, Any], window: Any
+    ) -> tuple[Any, float | None]:
+        key = self._pending_observation_key(proof)
+        if key is None:
+            return None, None
+        if window is None or window[0] != key:
+            window = key, time.monotonic() + PENDING_OBSERVATION_WINDOW
+        remaining = window[1] - time.monotonic()
+        delay = min(PENDING_OBSERVATION_INTERVAL, remaining) if remaining > 0 else None
+        return window, delay
+
     def _monitor(self) -> None:
+        window = None
         try:
-            while not self._closing.is_set():
+            while not self._closing.is_set() and not self._power_fenced:
                 self._wake.clear()
-                try:
-                    self._drain_events()
-                    proof = self.observe()
-                    # A single bounded grace settlement may follow an event;
-                    # playback waits for native events or its sparse active check.
-                    if proof["state"] == "cleanup_pending" and not self._closing.wait(
-                        2
-                    ):
-                        self.observe()
-                except Exception:  # noqa: BLE001 - callbacks never crash the host bridge.
-                    value = self.status()
-                    value.update(
-                        state="unknown", progressing=False, error="event_unconfirmed"
-                    )
-                    self._publish(value)
+                self._drain_events()
+                proof = self.observe()
                 if not self._recovery_pending():
                     return
-                self._wake.wait()
+                window, delay = self._reconciliation_wait(proof, window)
+                # Only an unsettled delivery receives a finite reconciliation
+                # window. Steady playback, pause, and idle have no observer poll.
+                self._wake.wait(delay)
         finally:
-            with self._lock:
+            with self._monitor_lock:
                 self._thread = None
-                if not self._events.empty():
-                    self.start_monitor()
+            if not self._events.empty() and not self._closing.is_set():
+                self.start_monitor()
 
     def close(self) -> None:
         """Cancel local work while retaining durable recovery state."""

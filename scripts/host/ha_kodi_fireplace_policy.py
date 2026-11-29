@@ -8,6 +8,7 @@ import re
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -33,7 +34,8 @@ def admitted(source: dict[str, Any]) -> bool:
         return False
     duration = source.get("duration_seconds")
     if (
-        not CONTENT_ID.fullmatch(str(source.get("content_id", "")))
+        not isinstance(source.get("content_id"), str)
+        or not CONTENT_ID.fullmatch(source["content_id"])
         or type(duration) not in {int, float}
         or not math.isfinite(duration)
         or duration <= 0
@@ -72,6 +74,7 @@ class SourcePolicy:
         """Load private durable policy state without resetting unreadable history."""
         self.path, self.writer, self.clock = path, writer, clock
         self.history: dict[str, float] = {}
+        self._reservations: dict[str, str] = {}
         self.preferences: dict[str, str] = {}
         if not path.exists():
             return
@@ -115,10 +118,39 @@ class SourcePolicy:
             not cooldown or stamp is None or self.clock() - stamp >= REPLAY_INTERVAL
         )
 
-    def remember(self, content: str) -> None:
-        """Reserve the recording before native Open can be dispatched."""
+    def remember(self, content: str) -> tuple[float | None, str]:
+        """Reserve footage durably; retain a token for proven no-dispatch rollback."""
+        previous = self.history.get(content)
+        token = uuid4().hex
         self.history[content] = self.clock()
-        self.save()
+        self._reservations[content] = token
+        try:
+            self.save()
+        except Exception:
+            self._restore_history(content, previous)
+            self._reservations.pop(content, None)
+            raise
+        return previous, token
+
+    def _restore_history(self, content: str, previous: float | None) -> None:
+        if previous is None:
+            self.history.pop(content, None)
+        else:
+            self.history[content] = previous
+
+    def release(self, content: str, reservation: tuple[float | None, str]) -> None:
+        """Undo only this reservation when native Open definitely never ran."""
+        previous, token = reservation
+        if self._reservations.get(content) != token:
+            return
+        reserved = self.history.get(content)
+        self._restore_history(content, previous)
+        try:
+            self.save()
+        except Exception:
+            self._restore_history(content, reserved)
+            raise
+        self._reservations.pop(content, None)
 
     def preference(self, content: str, value: str) -> None:
         """Persist the requested explicit preference."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import re
 import threading
 import time
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+_LOGGER = logging.getLogger(__name__)
 _MUTATION_METHODS = frozenset({"Player.Open", "Player.Stop", "Player.SetRepeat"})
 _MUTATION_TIMEOUT_SECONDS = 8.0
 _READ_TIMEOUT_SECONDS = 1.0
@@ -202,18 +204,30 @@ class FireplaceEndpoints:
         raise self.invalid_input(error_message)
 
     def cancel_for_power(self) -> None:
-        """Fence delayed source preparation before the host stops Kodi."""
+        """Cancel delayed launches locally without delaying native power-off."""
         if self._controller is not None:
             try:
-                self._controller.stop()
-            except FireplaceError:
+                self._controller.fence_for_power()
+            except Exception as exc:  # noqa: BLE001 - native power-off must continue.
+                error_class = type(exc).__name__
+                _LOGGER.warning("Fireplace power fence unavailable (%s)", error_class)
                 if self._audit is not None:
-                    self._audit("fireplace_power_stop", outcome="cleanup_pending")
+                    try:
+                        self._audit(
+                            "fireplace_power_stop",
+                            outcome="fence_unavailable",
+                            error_class=error_class,
+                        )
+                    except Exception as audit_error:  # noqa: BLE001 - diagnostics cannot block power-off.
+                        _LOGGER.warning(
+                            "Fireplace power fence audit unavailable (%s)",
+                            type(audit_error).__name__,
+                        )
 
     def status(self) -> dict[str, Any]:
-        """Read the receipt without starting playback."""
+        """Return the published snapshot and wake reconciliation asynchronously."""
         controller = self.controller()
-        controller.observe()
+        controller.request_observation()
         return controller.status()
 
     def manifest(self, query: dict[str, list[str]]) -> bytes:
