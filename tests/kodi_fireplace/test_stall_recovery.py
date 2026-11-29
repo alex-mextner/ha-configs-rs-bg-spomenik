@@ -232,6 +232,42 @@ class SilentStallTests(fixtures.FixtureBase):
         self.assertEqual(self.opens(), 1)
         self.assertFalse(any(not timer.cancelled for timer in self.timers.created))
 
+    def assert_pause_during_recovery(self, *, callback: bool) -> None:
+        controller = self.begin()
+        self.kodi.freeze()
+        old_file = self.kodi.file
+        self.advance(controller)
+
+        def resolve(source, _deadline) -> dict[str, Any]:
+            self.kodi.speed = 0
+            if callback:
+                controller.native_event(self.event(controller, "paused"))
+            return {"file": source["path"]}
+
+        controller._resolver = resolve
+        with self.assertRaises(fixtures.fireplace.FireplaceError):
+            self.advance(controller)
+        controller._drain_events()
+        self.assertEqual(self.kodi.file, old_file)
+        self.assertEqual(self.kodi.speed, 0)
+        self.assertEqual(self.opens(), 1)
+        self.assertFalse(any(not timer.cancelled for timer in self.timers.created))
+        controller._resolver = None
+        self.kodi.speed = 1
+        self.deliver(controller, "resumed")
+        self.advance(controller)
+        self.assertEqual(self.opens(), 1)
+        self.advance(controller)
+        self.assertEqual(self.opens(), 2, "Resume must preserve the same owned queue")
+
+    def test_native_pause_during_recovery_preparation_suspends_until_resume(
+        self,
+    ) -> None:
+        self.assert_pause_during_recovery(callback=True)
+
+    def test_final_native_pause_wins_even_when_its_callback_is_delayed(self) -> None:
+        self.assert_pause_during_recovery(callback=False)
+
     def test_new_explicit_next_rejects_a_queued_watchdog_from_the_old_attempt(
         self,
     ) -> None:
