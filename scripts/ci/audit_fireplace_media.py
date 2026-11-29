@@ -37,6 +37,7 @@ CORRELATION_EPSILON = 1e-12
 WINDOW_EPSILON = 1e-10
 HEARTBEAT_SECONDS = 20
 DURATION_TOLERANCE = 5
+RANGE_ENDPOINTS = 2
 
 
 class AuditContext:
@@ -529,6 +530,49 @@ def validate_input_files(items: list[dict[str, Any]], directory: Path) -> list[P
     return paths
 
 
+def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -> Path:
+    """Copy an explicitly declared continuous prefix without changing its source."""
+    span = candidate.get("source_range_seconds")
+    if span is None:
+        return source
+    if (
+        len(span) != RANGE_ENDPOINTS
+        or span[0] != 0
+        or not 0 < float(span[1]) < float("inf")
+    ):
+        message = "Only an explicit positive prefix from time zero is supported"
+        raise ValueError(message)
+    selected = source.with_name("selected-prefix.mkv")
+    run(
+        "copy-declared-prefix",
+        [
+            *ffmpeg(),
+            "-i",
+            str(source),
+            "-t",
+            str(span[1]),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-c",
+            "copy",
+            str(selected),
+        ],
+        output,
+        120,
+    )
+    report(
+        {
+            "source_range_seconds": span,
+            "parent_source_sha256": sha256(source),
+            "selected_sha256": sha256(selected),
+            "reencoded": False,
+        }
+    )
+    return selected
+
+
 def private_source(
     candidate: dict[str, Any], work: Path, output: Path
 ) -> tuple[Path, dict[str, Any]]:
@@ -557,7 +601,7 @@ def private_source(
         output,
         120,
     )
-    return source, candidate["input_metadata"]
+    return select_source_range(candidate, source, output), candidate["input_metadata"]
 
 
 def obtain_source(
