@@ -1,9 +1,11 @@
+# Copyright (C) 2026 alex-mextner
 """Exercise pinned upstream recommendation parsing and real fallback consumers."""
 
 from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.util
 import os
 import tempfile
 import unittest
@@ -12,6 +14,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from urllib.request import urlopen
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+_REPAIR_SPEC = importlib.util.spec_from_file_location(
+    "youtube_official_repair",
+    REPOSITORY / "scripts/host/build_youtube_official_repair.py",
+)
+if _REPAIR_SPEC is None or _REPAIR_SPEC.loader is None:
+    message = "Pinned repair builder loader is unavailable"
+    raise ImportError(message)
+repair = importlib.util.module_from_spec(_REPAIR_SPEC)
+_REPAIR_SPEC.loader.exec_module(repair)
 
 PREFIX = "plugin.video.youtube/resources/lib/youtube_plugin/"
 UPSTREAM_URL = (
@@ -22,7 +35,7 @@ UPSTREAM_SHA = "2baa7f389816e961f2a509f639c5788ea1a8f9ce95bcd551916bb34df82e2da3
 HASHES = {
     "youtube/client/request_client.py": {
         "816df34a46408456e4f3e95a24c6f4d8c3d267dfd737dfba9a2a3194c42aec0e",
-        "5f402c889b49c788f287b7a436c85fd2a33de7195ef79dedbba48f54065df029",
+        "37cde90c2e01c629d1c20809f17110fba5ef8c19d0d1aa6b7236a645f52b30da",
     },
     "youtube/client/data_client.py": {
         "afc4fb046bfb65a3a78241ed0449756ef273ec6d0f7b56d26df32b8e08b5a127"
@@ -293,12 +306,18 @@ class RecommendationContract(unittest.TestCase):
             path = Path(configured)
         else:
             path = Path(cls.temporary.name) / "upstream.zip"
-            with urlopen(UPSTREAM_URL, timeout=30) as response:  # noqa: S310 - fixed public HTTPS release, then SHA256.
-                raw = response.read(2_000_000)
+            with urlopen(UPSTREAM_URL, timeout=30) as response:
+                raw = response.read(2_097_153)
+            if len(raw) > 2_097_152:
+                message = "Upstream release exceeds the bounded download size"
+                raise ValueError(message)
             if hashlib.sha256(raw).hexdigest() != UPSTREAM_SHA:
                 message = "Upstream release checksum mismatch"
                 raise ValueError(message)
             path.write_bytes(raw)
+            directory = Path(cls.temporary.name) / "candidate"
+            receipt = repair.build(path, directory)
+            path = directory / receipt["artifact_name"]
         cls.upstream = load_upstream(path)
 
     @classmethod
@@ -319,12 +338,16 @@ class RecommendationContract(unittest.TestCase):
                                                 "content": {
                                                     "horizontalListRenderer": {
                                                         "continuations": [
-                                                            {"nextContinuationData": {"continuation": "fixture-next-page"}}
+                                                            {
+                                                                "nextContinuationData": {
+                                                                    "continuation": "fixture-next-page"
+                                                                }
+                                                            }
                                                         ],
                                                         "items": [
                                                             tile(video_id, channels)
                                                             for video_id, channels in rows
-                                                        ]
+                                                        ],
                                                     }
                                                 }
                                             }

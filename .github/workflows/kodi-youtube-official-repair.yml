@@ -4,13 +4,13 @@ on:
   push:
     paths:
       - ".github/workflows/kodi-youtube-official-repair.yml"
-      - "scripts/host/build_youtube_vr_repair.py"
+      - "scripts/host/build_youtube_official_repair.py"
       - "tests/kodi_youtube_official/**"
       - "docs/kodi-youtube-stock-repair.md"
   pull_request:
     paths:
       - ".github/workflows/kodi-youtube-official-repair.yml"
-      - "scripts/host/build_youtube_vr_repair.py"
+      - "scripts/host/build_youtube_official_repair.py"
       - "tests/kodi_youtube_official/**"
       - "docs/kodi-youtube-stock-repair.md"
   workflow_dispatch:
@@ -26,45 +26,128 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: "3.13.5"
-      - name: Prove the missing-channel failures against the unmodified release
+      - name: Verify the bounded upstream release and build the repair
         shell: bash
         run: |
           set -Eeuo pipefail
           umask 077
-          task_log="/tmp/kodi-youtube-repair-baseline-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          task_log="/tmp/kodi-youtube-repair-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
           exec > >(tee -a "$task_log") 2>&1
           task_started=$SECONDS
           printf '%s start log=%s\n' "$(date -Is)" "$task_log"
-          trap 'rc=$?; printf "%s complete rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          trap 'rc=$?; printf "%s completed rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
           curl --fail --location --max-time 60 --max-filesize 2097152 --retry 2 \
             https://github.com/anxdpanic/plugin.video.youtube/releases/download/v7.4.4/plugin.video.youtube-7.4.4.zip \
             --output "$RUNNER_TEMP/youtube-upstream-7.4.4.zip"
-          export KODI_YOUTUBE_RECOMMENDATIONS_ZIP="$RUNNER_TEMP/youtube-upstream-7.4.4.zip"
-          python3 - <<'CHECK'
-          import hashlib
+          python3 scripts/host/build_youtube_official_repair.py \
+            --source-zip "$RUNNER_TEMP/youtube-upstream-7.4.4.zip" \
+            --output-directory dist/youtube-repair
+      - name: Require expected baseline failures, repaired success and full archive equality
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="/tmp/kodi-youtube-repair-contract-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          printf '%s start log=%s\n' "$(date -Is)" "$task_log"
+          trap 'rc=$?; printf "%s completed rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          python3 - <<'PY'
           import json
           import os
+          import subprocess
           import unittest
+          import zipfile
           from pathlib import Path
-          archive = Path(os.environ["KODI_YOUTUBE_RECOMMENDATIONS_ZIP"])
-          assert hashlib.sha256(archive.read_bytes()).hexdigest() == "2baa7f389816e961f2a509f639c5788ea1a8f9ce95bcd551916bb34df82e2da3"
-          suite = unittest.defaultTestLoader.discover("tests/kodi_youtube_official", pattern="test_official_youtube_recommendations_contract.py")
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          proof = {"tests": result.testsRun, "failures": [test.id().rsplit(".", 1)[-1] for test, _ in result.failures], "errors": [test.id() for test, _ in result.errors], "skips": len(result.skipped)}
-          print("BASELINE_RESULT " + json.dumps(proof))
-          expected = {
-              "test_missing_channel_keeps_video_with_absent_identity",
-              "test_missing_api_key_fallback_keeps_unenriched_videos_renderable",
-              "test_failed_quota_enrichment_keeps_unenriched_videos_renderable",
-              "test_missing_channel_never_reaches_kodi_as_list_property",
-              "test_exhausted_first_match_returns_default_without_changing_collect_mode",
+
+          directory = Path("dist/youtube-repair")
+          receipt = json.loads((directory / "repair-provenance.json").read_text())
+          original = Path(os.environ["RUNNER_TEMP"]) / "youtube-upstream-7.4.4.zip"
+          repaired = directory / receipt["artifact_name"]
+
+          def run_contract(archive, pattern, variable):
+              os.environ[variable] = str(archive)
+              suite = unittest.defaultTestLoader.discover("tests/kodi_youtube_official", pattern=pattern)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              return {
+                  "tests": result.testsRun,
+                  "failures": [test.id().rsplit(".", 1)[-1] for test, _ in result.failures],
+                  "errors": [test.id() for test, _ in result.errors],
+                  "skips": len(result.skipped),
+              }
+
+          contracts = {
+              "adaptive": (
+                  "test_official_youtube_adaptive_contract.py",
+                  "KODI_YOUTUBE_CONTRACT_ZIP",
+                  {"test_android_vr_adaptive_streams_are_excluded", "test_later_android_vr_cannot_replace_good_audio_and_video"},
+              ),
+              "recommendations": (
+                  "test_official_youtube_recommendations_contract.py",
+                  "KODI_YOUTUBE_RECOMMENDATIONS_ZIP",
+                  {
+                      "test_missing_channel_keeps_video_with_absent_identity",
+                      "test_missing_api_key_fallback_keeps_unenriched_videos_renderable",
+                      "test_failed_quota_enrichment_keeps_unenriched_videos_renderable",
+                      "test_missing_channel_never_reaches_kodi_as_list_property",
+                      "test_exhausted_first_match_returns_default_without_changing_collect_mode",
+                  },
+              ),
           }
-          if (proof["tests"] != 7 or set(proof["failures"]) != expected or proof["errors"] or proof["skips"]):
-              raise SystemExit("Unexpected baseline outcome: " + json.dumps(proof))
-          CHECK
+          baselines = {}
+          candidates = {}
+          for name, (pattern, variable, expected) in contracts.items():
+              baseline = run_contract(original, pattern, variable)
+              baselines[name] = baseline
+              if (baseline["tests"] != 7 or set(baseline["failures"]) != expected
+                      or baseline["errors"] or baseline["skips"]):
+                  raise SystemExit("Unexpected " + name + " baseline: " + json.dumps(baseline))
+              candidate = run_contract(repaired, pattern, variable)
+              candidates[name] = candidate
+              if (candidate["tests"] != 7 or candidate["failures"]
+                      or candidate["errors"] or candidate["skips"]):
+                  raise SystemExit("Candidate " + name + " contract failed: " + json.dumps(candidate))
+
+          with zipfile.ZipFile(original) as before, zipfile.ZipFile(repaired) as after:
+              if before.namelist() != after.namelist():
+                  raise SystemExit("Archive membership changed")
+              changed = [name for name in before.namelist() if before.read(name) != after.read(name)]
+              if changed != [receipt["changed_member"]]:
+                  raise SystemExit("Unexpected changed members: " + repr(changed))
+              license_name = "plugin.video.youtube/LICENSES/GPL-2.0-only"
+              if before.read(license_name) != after.read(license_name):
+                  raise SystemExit("GPL license changed")
+              compiled = 0
+              for name in after.namelist():
+                  if name.endswith(".py"):
+                      compile(after.read(name), name, "exec")
+                      compiled += 1
+
+          proof = {
+              "head_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "baseline": baselines,
+              "candidate": candidates,
+              "changed_members": changed,
+              "license_unchanged": True,
+              "compiled_python_members": compiled,
+              "artifact_sha256": receipt["artifact_sha256"],
+              "member_sha256": receipt["after_sha256"],
+          }
+          (directory / "native-contract-receipt.json").write_text(json.dumps(proof, indent=2) + "\n")
+          print(json.dumps(proof))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kodi-youtube-official-repair-${{ github.sha }}
+          path: dist/youtube-repair/
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: always()
         with:
