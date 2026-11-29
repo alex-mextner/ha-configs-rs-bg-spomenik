@@ -4,7 +4,7 @@ The receiver advertises the projector through the pinned UxPlay implementation. 
 
 The Python service owns one receiver child and accepts its media only over a private Unix sequenced socket. Linux peer credentials must match that exact child PID and service UID. The socket directory is mode 0700 and the socket is mode 0600. Receiver JSON events use protocol 1 and a random 16-hex session identifier. TS packets carry the same identifier, consist of complete 188-byte packets, and are capped at 60160 bytes per message.
 
-Only the first validated TS packet permits an authenticated start at the existing local host-action endpoint. The endpoint must return promptly with accepted or pending; projector readiness and Kodi delivery happen in its normal media-intent worker. The only playable URL is `http://127.0.0.1:8798/airplay/<session>.ts`.
+Only the first validated TS packet permits an authenticated start at the matching local host-action adapter. The endpoint must return promptly with accepted or pending; projector readiness and Kodi delivery happen in its normal media-intent worker. The only playable URL is `http://127.0.0.1:8798/airplay/<session>.ts`.
 
 ## Playback ownership
 
@@ -12,15 +12,19 @@ AirPlay uses its own media owner. A phone session may not inherit a fireplace le
 
 Pause and resume carry the same session identifier. End closes the media buffer immediately. If a start request is already in flight, its session is stopped afterwards; the host bridge keeps a cancellation tombstone so a late start cannot recover ownership. A late end for an old session does not stop a newer one.
 
-The relay polls ownership every 3 seconds only after an actual start has been dispatched. Revocation ends that stream and terminates only the receiver child that sent it. The supervisor restarts discovery without replaying any video. Idle operation has no decode or transcode pipeline and no host-action polling.
+The relay polls ownership every 3 seconds only after an actual start has been dispatched. Revocation closes that stream and signals the native child only while the same session still owns it. A late failed response for an old session cannot kill a newer session sharing the child. Repeated cancellation signals create at most one reaper for a child. The supervisor restarts discovery without replaying any video. Idle operation has no decode or transcode pipeline and no host-action polling.
 
-The default media buffer is 8 MiB, with at most two loopback streaming clients. A client that falls behind the retained continuous stream is disconnected. There is no unbounded queue or media file accumulation.
+A failed stop never revokes or terminates the receiver again. The relay sends at most four attempts for that exact session, with 1, 2 and 4 second delays. Other session actions run between cancellation attempts. Only a valid authenticated response for the same session, with a terminal cancellation status, acknowledges revocation. Accepted or pending responses, transport failures and malformed status values remain uncertain. An acknowledgement proves the adapter fenced admission; it does not prove Kodi physically stopped. Exhausted attempts remain explicitly unconfirmed in memory and diagnostics, without a time-based success assumption. At 128 unresolved cancellations, new starts are refused before dispatch, bounding memory without discarding unknown outcomes. Shutdown is bounded and logs any remaining uncertainty.
+
+The default media buffer is 8 MiB, with at most two loopback streaming clients and eight HTTP handlers in total. Request-line and header reads time out after eight seconds, before dispatch. Requests must use the exact loopback Host header. Health diagnostics contain state, buffer size and cancellation counts; they never publish a session nonce or stream URL. A client that falls behind the retained continuous stream is disconnected. There is no unbounded queue or media file accumulation.
 
 ## Installation closure
 
 Install the reviewed and tested native receiver at `/opt/ha-airplay/uxplay` and the standalone Python entrypoint at `/opt/ha-airplay/ha_airplay_receiver.py`. Keep the entire directory owned by root and unwritable by other users. The entrypoint works with `python3 -I -S` and has no Python package dependencies.
 
-The matching host bridge must provide authenticated `POST /kodi/airplay` with the shared media-intent and power gate. Its top-level JSON responses include `ok`, `status` and `session_id`; successful lifecycle statuses are accepted, pending or playing, and cancelled/failed/stopped terminate a session.
+The matching host bridge must provide authenticated POST /kodi/airplay with the shared media-intent and power gate. Its top-level JSON responses include boolean ok, a string status and the exact session_id. Active lifecycle statuses are accepted, pending or playing. Cancelled, failed, stopped or superseded are terminal admission states; a successful stop response with one of these statuses acknowledges a durable cancellation fence, while actual playback cleanup may still be asynchronous. Install this adapter before enabling the receiver: the relay distribution does not add that endpoint to an older host bridge.
+
+The packaged paths and dependency closure target Debian 13 / Armbian. They are not a NixOS service module.
 
 Private configuration belongs at `/home/ultra/.config/ha-airplay/config.json`, owned by ultra with mode 0600. It contains:
 
@@ -73,7 +77,7 @@ installed with the matching media-owner adapter before enabling this service.
 
 ## Evidence and limits
 
-`test-airplay-relay.yml` runs the actual isolated Python process against private IPC, loopback HTTP and an authenticated host-action test server. It covers zero wake on discovery or metadata alone; first-TS start; malformed/stale packets; cancellation during an in-flight start; pause/resume and old-session end; receiver-only cancellation; bounded memory buffers and release on end.
+`test-airplay-relay.yml` runs the actual isolated Python process against private IPC, loopback HTTP and an authenticated host-action test server. It covers zero wake on discovery or metadata alone; first-TS start; malformed/stale packets; cancellation during an in-flight start; pause/resume and old-session end; receiver-only cancellation; bounded memory buffers and release on end. Failure controls exercise unavailable host actions, bounded stop retries, uncertain cancellation, stale negative responses, invalid HTTP status lines, malformed JSON outcomes, nonce-free health, header timeouts, bounded handler allocation and loopback Host validation.
 
 The ARM64 workflow executes the actual C++ callbacks through the isolated Python relay, authenticated private IPC and its real HTTP stream. Independent FFmpeg probing verifies both H.264/AAC-LC and the AAC-ELD input path, decoded video/audio frames and A/V start alignment. Its audio-only case makes no host-action requests. The same artifact job also runs the isolated relay process-boundary suite; both layers must pass before its receipt is marked verified. Real-phone acceptance on the installed target remains a separate requirement.
 

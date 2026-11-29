@@ -50,6 +50,15 @@ _MAX_EVENT_BYTES = 4096
 _MAX_HELLO_BYTES = 128
 _MAX_RETIRED_SESSIONS = 128
 _MAX_HOST_FAILURES = 2
+_MAX_STOP_ATTEMPTS = 4
+_STOP_DELAYS = (1.0, 2.0, 4.0)
+_MAX_PENDING_STOPS = 128
+_HOST_TIMEOUT = 4.0
+_SHUTDOWN_SECONDS = 4.0
+_HTTP_TIMEOUT = 8.0
+_HTTP_HANDLERS = 8
+_HOST_TERMINAL = frozenset({"cancelled", "failed", "stopped", "superseded"})
+_HOST_STATUSES = _HOST_TERMINAL | {"accepted", "pending", "playing"}
 _STABLE_CHILD_SECONDS = 30
 
 
@@ -194,11 +203,12 @@ class StreamSession:
     def close(self) -> bool:
         """Release all media immediately and report whether a host stop is necessary."""
         with self.condition:
+            needs_stop = self.dispatched and not self.closed
             self.closed = True
             self.chunks.clear()
             self.size = 0
             self.condition.notify_all()
-            return self.dispatched
+            return needs_stop
 
     def cursor(self) -> int | None:
         """Find the beginning of the currently retained continuous stream."""
@@ -234,17 +244,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return
 
 
+@dataclass
+class StopRequest:
+    """Keep a cancellation attempt pending until its exact nonce is acknowledged."""
+
+    session: StreamSession
+    attempts: int = 0
+    due: float = 0.0
+    exhausted: bool = False
+
+
 class HostActions:
-    """Serialize media ownership operations, with cancellation ahead of new starts."""
+    """Serialize host operations without allowing failed cancellation to spin."""
 
     def __init__(self, relay: AirPlayRelay, config: ReceiverConfig) -> None:
-        """Initialize the owned lifecycle state and its bounded resources."""
+        """Initialize bounded cancellation records and the one action worker."""
         self.relay, self.config = relay, config
         self.condition = threading.Condition()
         self.pending_start: StreamSession | None = None
         self.pending_control: tuple[str, StreamSession] | None = None
-        self.pending_stops: OrderedDict[str, StreamSession] = OrderedDict()
+        self.pending_stops: OrderedDict[str, StopRequest] = OrderedDict()
         self.closing = False
+        self.close_deadline = 0.0
+        self.after_stop = False
         self.next_poll = time.monotonic() + _POLL_SECONDS
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), NoRedirect()
@@ -255,14 +277,14 @@ class HostActions:
         self.thread.start()
 
     def submit(self, operation: str, session: StreamSession) -> None:
-        """Coalesce controls while preserving every already-dispatched stop."""
+        """Coalesce controls, preserving a stop's attempts and uncertainty."""
         with self.condition:
             if operation == "start":
                 self.pending_start = session
             elif operation == "stop":
                 self._cancel_pending(session)
                 if session.dispatched:
-                    self.pending_stops[session.nonce] = session
+                    self.pending_stops.setdefault(session.nonce, StopRequest(session))
             else:
                 self.pending_control = operation, session
             self.condition.notify_all()
@@ -273,22 +295,7 @@ class HostActions:
         if self.pending_control and self.pending_control[1] is session:
             self.pending_control = None
 
-    def _next(self) -> tuple[str, StreamSession] | None:
-        with self.condition:
-            while True:
-                ready = self._pending_action()
-                if ready is not None or self.closing:
-                    return ready
-                active = self.relay.active_dispatched()
-                delay = max(0, self.next_poll - time.monotonic())
-                if active is not None and delay == 0:
-                    self.next_poll = time.monotonic() + _POLL_SECONDS
-                    return "status", active
-                self.condition.wait(timeout=delay if active is not None else None)
-
-    def _pending_action(self) -> tuple[str, StreamSession] | None:
-        if self.pending_stops:
-            return "stop", self.pending_stops.popitem(last=False)[1]
+    def _pending_control(self) -> tuple[str, StreamSession] | None:
         if self.pending_start is not None:
             session, self.pending_start = self.pending_start, None
             return "start", session
@@ -296,6 +303,54 @@ class HostActions:
             control, self.pending_control = self.pending_control, None
             return control
         return None
+
+    def _pending_action(self) -> tuple[str, StreamSession] | None:
+        if self.after_stop:
+            self.after_stop = False
+            control = self._pending_control()
+            if control is not None:
+                return control
+        now = time.monotonic()
+        for pending in self.pending_stops.values():
+            if not pending.exhausted and pending.due <= now:
+                pending.attempts += 1
+                pending.due = float("inf")
+                self.after_stop = True
+                return "stop", pending.session
+        return self._pending_control()
+
+    def _wait_delay(self, active: StreamSession | None, now: float) -> float | None:
+        due = [
+            pending.due
+            for pending in self.pending_stops.values()
+            if not pending.exhausted
+        ]
+        if self.closing:
+            due.append(self.close_deadline)
+        elif active is not None:
+            due.append(self.next_poll)
+        return max(0.01, min(due) - now) if due else None
+
+    def _shutdown_complete(self, now: float) -> bool:
+        return self.closing and (
+            now >= self.close_deadline
+            or all(pending.exhausted for pending in self.pending_stops.values())
+        )
+
+    def _next(self) -> tuple[str, StreamSession] | None:
+        with self.condition:
+            while True:
+                now = time.monotonic()
+                if self._shutdown_complete(now):
+                    return None
+                ready = self._pending_action()
+                if ready is not None:
+                    return ready
+                active = None if self.closing else self.relay.active_dispatched()
+                if active is not None and self.next_poll <= now:
+                    self.next_poll = now + _POLL_SECONDS
+                    return "status", active
+                self.condition.wait(timeout=self._wait_delay(active, now))
 
     def _request(self, operation: str, session: StreamSession) -> dict[str, object]:
         body = {"operation": operation, "session_id": session.nonce}
@@ -310,51 +365,129 @@ class HostActions:
                 "X-HA-Host-Token": self.config.token,
             },
         )
-        with self.opener.open(request, timeout=4) as response:
+        timeout = _HOST_TIMEOUT
+        with self.condition:
+            if self.closing:
+                timeout = min(timeout, max(0.1, self.close_deadline - time.monotonic()))
+        with self.opener.open(request, timeout=timeout) as response:
             value = json.loads(response.read(65537))
-        if not isinstance(value, dict) or value.get("session_id") != session.nonce:
-            message = "Host response did not identify the requested AirPlay session"
+        if (
+            not isinstance(value, dict)
+            or value.get("session_id") != session.nonce
+            or not isinstance(value.get("ok"), bool)
+            or not isinstance(value.get("status"), str)
+            or value["status"] not in _HOST_STATUSES
+        ):
+            message = "Host response did not provide a valid matching session outcome"
             raise _error(message)
         return value
 
-    def _execute(self, operation: str, session: StreamSession) -> None:
-        if operation == "start" and not session.begin_dispatch():
+    def _stop_outcome(self, session: StreamSession, *, acknowledged: bool) -> None:
+        with self.condition:
+            pending = self.pending_stops.get(session.nonce)
+            if pending is None:
+                return
+            if acknowledged:
+                del self.pending_stops[session.nonce]
+                _LOG.info(
+                    "stage=host_revocation_acknowledged attempts=%d", pending.attempts
+                )
+            elif pending.attempts >= _MAX_STOP_ATTEMPTS:
+                pending.exhausted = True
+                _LOG.warning(
+                    "stage=host_stop_unconfirmed attempts=%d", pending.attempts
+                )
+            else:
+                pending.due = time.monotonic() + _STOP_DELAYS[pending.attempts - 1]
+                _LOG.warning("stage=host_stop_retry attempts=%d", pending.attempts)
+            self.condition.notify_all()
+
+    def _may_dispatch(self, operation: str, session: StreamSession) -> bool:
+        if operation == "start":
+            with self.condition:
+                full = len(self.pending_stops) >= _MAX_PENDING_STOPS
+                allowed = (
+                    not full
+                    and not self.closing
+                    and self.relay.owns(session)
+                    and session.begin_dispatch()
+                )
+            if full:
+                _LOG.warning("stage=host_stop_capacity_exhausted")
+                self.relay.revoke(session)
+            return allowed
+        return operation == "stop" or self.relay.owns(session)
+
+    def _failed(self, operation: str, session: StreamSession, error: Exception) -> None:
+        _LOG.warning(
+            "AirPlay host action %s failed: %s", operation, type(error).__name__
+        )
+        if operation == "stop":
+            self._stop_outcome(session, acknowledged=False)
             return
-        if operation not in {"start", "stop"} and not self.relay.owns(session):
+        session.failures += 1
+        if operation == "start" or session.failures >= _MAX_HOST_FAILURES:
+            self.relay.revoke(session)
+
+    def _execute(self, operation: str, session: StreamSession) -> None:
+        if not self._may_dispatch(operation, session):
             return
         try:
             result = self._request(operation, session)
-        except (OSError, ValueError) as error:
-            _LOG.warning(
-                "AirPlay host action %s failed: %s", operation, type(error).__name__
-            )
-            session.failures += 1
-            if operation == "start" or session.failures >= _MAX_HOST_FAILURES:
+            if operation == "stop":
+                self._stop_outcome(
+                    session,
+                    acknowledged=result["ok"] is True
+                    and result["status"] in _HOST_TERMINAL,
+                )
+                return
+            session.failures = 0
+            if result["ok"] is not True or result["status"] in _HOST_TERMINAL:
                 self.relay.revoke(session)
-            return
-        session.failures = 0
-        if operation == "stop":
-            return
-        if result.get("ok") is not True or result.get("status") in {
-            "cancelled",
-            "failed",
-            "stopped",
-        }:
-            self.relay.revoke(session)
+        except Exception as error:  # noqa: BLE001 - one malformed local response must not kill the worker.
+            self._failed(operation, session, error)
 
     def _run(self) -> None:
         while True:
             action = self._next()
             if action is None:
                 return
-            self._execute(*action)
+            try:
+                self._execute(*action)
+            except Exception as error:  # noqa: BLE001 - preserve the action worker after a local runtime failure.
+                _LOG.warning(
+                    "stage=host_action_runtime_failure error_class=%s",
+                    type(error).__name__,
+                )
+                self._failed(*action, error)
+
+    def diagnostics(self) -> dict[str, int]:
+        """Report cancellation uncertainty without publishing stream capabilities."""
+        with self.condition:
+            unconfirmed = sum(
+                pending.exhausted for pending in self.pending_stops.values()
+            )
+            return {
+                "host_stop_pending": len(self.pending_stops) - unconfirmed,
+                "host_stop_unconfirmed": unconfirmed,
+            }
 
     def close(self) -> None:
-        """Drain ownership cancellation and stop the otherwise idle action thread."""
+        """Bound shutdown; elapsed time never proves that a host stop succeeded."""
         with self.condition:
             self.closing = True
+            self.close_deadline = time.monotonic() + _SHUTDOWN_SECONDS
+            self.pending_start = None
+            self.pending_control = None
             self.condition.notify_all()
-        self.thread.join(timeout=9)
+        self.thread.join(timeout=_SHUTDOWN_SECONDS + 1)
+        outcome = self.diagnostics()
+        if outcome["host_stop_pending"] or outcome["host_stop_unconfirmed"]:
+            _LOG.warning(
+                "stage=shutdown_with_unconfirmed_stops pending=%d exhausted=%d",
+                outcome["host_stop_pending"],
+                outcome["host_stop_unconfirmed"],
+            )
 
 
 class AirPlayRelay:
@@ -451,21 +584,36 @@ class AirPlayRelay:
                 else None
             )
 
+    def _retire(self, session: StreamSession) -> bool:
+        if self.active is session:
+            self.active = None
+        needs_stop = session.close()
+        self.retired[session.nonce] = time.monotonic()
+        while len(self.retired) > _MAX_RETIRED_SESSIONS:
+            self.retired.popitem(last=False)
+        return needs_stop
+
     def end(self, session: StreamSession) -> None:
-        """Retire the nonce and clear media before sending its authenticated stop."""
+        """Retire exactly once before sending its authenticated cancellation."""
         with self.lock:
-            if self.active is session:
-                self.active = None
-            session.close()
-            self.retired[session.nonce] = time.monotonic()
-            while len(self.retired) > _MAX_RETIRED_SESSIONS:
-                self.retired.popitem(last=False)
-        self.actions.submit("stop", session)
+            needs_stop = self._retire(session)
+        if needs_stop:
+            self.actions.submit("stop", session)
 
     def revoke(self, session: StreamSession) -> None:
-        """Terminate only the original receiver child after ownership is revoked."""
-        self.end(session)
-        self.terminate_child(session.pid)
+        """Fence ownership and signal only its still-current receiver atomically."""
+        with self.lock:
+            if self.active is not session or session.closed:
+                return
+            needs_stop = self._retire(session)
+            try:
+                self.terminate_child(session.pid)
+            except Exception as error:  # noqa: BLE001 - preserve revocation and worker liveness.
+                _LOG.warning(
+                    "stage=receiver_cancel_failed error_class=%s", type(error).__name__
+                )
+        if needs_stop:
+            self.actions.submit("stop", session)
 
     def disconnected(self, pid: int) -> None:
         """Release playback when the owning native IPC connection disappears."""
@@ -475,17 +623,17 @@ class AirPlayRelay:
             self.end(active)
 
     def health(self) -> dict[str, object]:
-        """Expose local diagnostics without credentials or media content."""
+        """Expose state and bounded counts without credentials or stream nonces."""
         with self.lock:
             active = self.active
-            if active is None:
-                return {"state": "idle", "buffer_bytes": 0, "session_id": None}
-            with active.condition:
-                return {
-                    "state": "streaming" if active.requested else "pending",
-                    "buffer_bytes": active.size,
-                    "session_id": active.nonce,
-                }
+            result: dict[str, object] = {"state": "idle", "buffer_bytes": 0}
+            if active is not None:
+                with active.condition:
+                    result = {
+                        "state": "streaming" if active.requested else "pending",
+                        "buffer_bytes": active.size,
+                    }
+        return result | self.actions.diagnostics()
 
     def close(self) -> None:
         """Close the active stream before draining host cancellation."""
@@ -500,25 +648,59 @@ class StreamHTTP(http.server.ThreadingHTTPServer):
     """Serve at most two streaming clients exclusively on IPv4 loopback."""
 
     daemon_threads = True
+    request_queue_size = 16
 
     def __init__(self, relay: AirPlayRelay) -> None:
         """Initialize the owned lifecycle state and its bounded resources."""
         self.relay = relay
         self.stream_slots = threading.BoundedSemaphore(2)
+        self.request_slots = threading.BoundedSemaphore(_HTTP_HANDLERS)
         super().__init__(("127.0.0.1", relay.config.http_port), StreamHandler)
+
+    def process_request(self, request: socket.socket, client_address: object) -> None:
+        """Reserve a bounded handler before allocating any new thread."""
+        if not self.request_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception as error:  # noqa: BLE001 - thread exhaustion must not kill the accept loop.
+            self.request_slots.release()
+            self.shutdown_request(request)
+            _LOG.warning(
+                "stage=http_handler_unavailable error_class=%s", type(error).__name__
+            )
+
+    def process_request_thread(
+        self, request: socket.socket, client_address: object
+    ) -> None:
+        """Release a handler slot even if request parsing or writing fails."""
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.request_slots.release()
+
+    def handle_error(self, _request: socket.socket, _client_address: object) -> None:
+        """Keep raw HTTP data, nonce URLs and exception messages out of logs."""
+        _LOG.warning(
+            "stage=http_request_failed error_class=%s", type(sys.exception()).__name__
+        )
 
 
 class StreamHandler(http.server.BaseHTTPRequestHandler):
     """Deliver one continuous nonce-scoped transport stream with no redirects."""
 
     server: StreamHTTP
+    timeout = _HTTP_TIMEOUT
 
     def log_message(self, *_args: object) -> None:
         """Keep session URLs and private details out of access logs."""
 
     def do_GET(self) -> None:
         """Serve readiness diagnostics or an active transport stream."""
-        self.connection.settimeout(8)
+        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            self.send_error(400)
+            return
         if self.path == "/health":
             self._health()
             return
@@ -592,7 +774,12 @@ class NativeSocket:
             except OSError:
                 return
             with connection:
-                self._peer(connection)
+                try:
+                    self._peer(connection)
+                except Exception as error:  # noqa: BLE001 - one failed peer must not kill IPC admission.
+                    _LOG.warning(
+                        "stage=native_peer_failed error_class=%s", type(error).__name__
+                    )
 
     def _peer(self, connection: socket.socket) -> None:
         credentials = connection.getsockopt(
@@ -651,6 +838,7 @@ class ReceiverSupervisor:
         self.stop_event = threading.Event()
         self.condition = threading.Condition()
         self.child: subprocess.Popen[bytes] | None = None
+        self.terminating_child: subprocess.Popen[bytes] | None = None
         self.relay = AirPlayRelay(config, self.terminate_child)
         self.native = NativeSocket(
             config.runtime_directory / "receiver.sock", self.relay, self.child_pid
@@ -669,22 +857,39 @@ class ReceiverSupervisor:
             return self.child.pid if self.child is not None else None
 
     def terminate_child(self, pid: int) -> None:
-        """Cancel only the matching native sender process."""
+        """Signal each matching child once, even while the main thread reaps it."""
         with self.condition:
             child = self.child
-            if child is None or child.pid != pid or child.poll() is not None:
+            if (
+                child is None
+                or child.pid != pid
+                or child is self.terminating_child
+                or child.poll() is not None
+            ):
                 return
-            child.terminate()
-        threading.Thread(
-            target=self._reap_cancelled, args=(child,), daemon=True
-        ).start()
+            self.terminating_child = child
+            with contextlib.suppress(ProcessLookupError):
+                child.terminate()
+        try:
+            threading.Thread(
+                target=self._reap_cancelled, args=(child,), daemon=True
+            ).start()
+        except RuntimeError:
+            _LOG.warning("stage=receiver_reaper_unavailable")
+            with contextlib.suppress(ProcessLookupError):
+                child.kill()
 
     @staticmethod
     def _reap_cancelled(child: subprocess.Popen[bytes]) -> None:
         try:
             child.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            child.kill()
+            with contextlib.suppress(ProcessLookupError):
+                child.kill()
+        except OSError as error:
+            _LOG.warning(
+                "stage=receiver_reap_failed error_class=%s", type(error).__name__
+            )
 
     def signal_stop(self, _signum: int, _frame: FrameType | None) -> None:
         """Request an orderly stop and let the normal shutdown release ownership."""
@@ -742,6 +947,8 @@ class ReceiverSupervisor:
         self.relay.disconnected(child.pid)
         with self.condition:
             self.child = None
+            if self.terminating_child is child:
+                self.terminating_child = None
 
 
 def main() -> int:

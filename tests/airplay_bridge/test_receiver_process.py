@@ -378,6 +378,12 @@ class ReceiverProcessTests(unittest.TestCase):
         self.assertIsNone(self.process.poll())
         self.assertEqual(self._health()["state"], "streaming")
 
+    def test_failed_start_and_stop_do_not_spin_or_block_receiver_recovery(self) -> None:
+        self.host.failures[(NONCE, "stop")] = "http_error"
+        self._failed_start_then_recover("http_error")
+        self.assertLessEqual(len(self.operations("stop")), 3)
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+
     def test_invalid_http_status_line_cannot_kill_the_host_action_worker(self) -> None:
         self._failed_start_then_recover("bad_status_line")
 
@@ -388,12 +394,15 @@ class ReceiverProcessTests(unittest.TestCase):
         baseline = len(list(Path(f"/proc/{self.process.pid}/task").iterdir()))
         clients = []
         try:
-            clients.extend(
-                socket.create_connection(
-                    ("127.0.0.1", int(self.url.rsplit(":", 1)[1])), timeout=1
+            for _ in range(
+                24
+            ):  # Stagger admission rather than testing the OS listen backlog.
+                clients.append(
+                    socket.create_connection(
+                        ("127.0.0.1", int(self.url.rsplit(":", 1)[1])), timeout=2
+                    )
                 )
-                for _ in range(24)
-            )
+                time.sleep(0.02)
             time.sleep(0.2)
             observed = len(list(Path(f"/proc/{self.process.pid}/task").iterdir()))
             self.assertLessEqual(observed, baseline + 8)
