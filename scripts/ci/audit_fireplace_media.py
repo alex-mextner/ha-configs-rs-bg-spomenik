@@ -24,6 +24,7 @@ WINDOW_SECONDS = 8
 MIN_REPEAT_SECONDS = 3600
 DEADLINE = float("inf")
 LOG_DIR = None
+INPUT_DIR = None
 SEQUENCE = 0
 
 def sha256(path):
@@ -57,21 +58,27 @@ def autocorrelation(features, rate, maximum_lag):
     ranked = sorted(peaks, key=lambda x: float(correlation[x]), reverse=True)[:24]
     return [(int(lag), float(correlation[lag])) for lag in ranked]
 
-def sequence_repeats(features, rate, threshold):
-    n = len(features)
-    width = int(WINDOW_SECONDS * rate)
-    maximum = min(n-width-1, int((MIN_REPEAT_SECONDS-0.001)*rate))
-    if maximum < rate:
-        return {"status": "insufficient_coverage", "matches": []}
-    candidates = {lag: score for lag, score in autocorrelation(features, rate, maximum)}
-    # Local segments make a short repeated section visible even when most of a film is unique.
+def candidate_lags(features, rate, maximum, width):
+    candidates = {}
+    short_limit = min(maximum, int((MIN_REPEAT_SECONDS-0.001)*rate))
+    for limit in sorted({short_limit, maximum}):
+        candidates.update(autocorrelation(features, rate, limit))
     block = int(300*rate)
-    for start in range(0, n, block):
+    for start in range(0, len(features), block):
         segment = features[start:start+block]
         limit = min(len(segment)-width-1, maximum)
         if limit > rate:
             for lag, score in autocorrelation(segment, rate, limit)[:4]:
                 candidates[lag] = max(score, candidates.get(lag, -1))
+    return candidates
+
+def sequence_repeats(features, rate, threshold):
+    n = len(features)
+    width = int(WINDOW_SECONDS * rate)
+    maximum = n-width-1
+    if maximum < rate:
+        return {"status": "insufficient_coverage", "matches": []}
+    candidates = candidate_lags(features, rate, maximum, width)
     if features.ndim == 1:
         features = features[:, None]
     matches = []
@@ -138,6 +145,12 @@ def stop_child(child):
             os.killpg(child.pid, signal.SIGKILL)
             child.wait(timeout=5)
 
+def owned_media_bytes(output_dir):
+    roots = [output_dir/"work"]
+    if INPUT_DIR is not None:
+        roots.append(INPUT_DIR)
+    return sum(p.stat().st_size for root in roots for p in root.rglob("*") if p.is_file())
+
 def monitor(child, label, path, output_dir, started, timeout):
     deadline = min(DEADLINE, started+timeout)
     heartbeat = started
@@ -146,7 +159,7 @@ def monitor(child, label, path, output_dir, started, timeout):
             raise TimeoutError(label+" timeout")
         if path.stat().st_size > 4*1024**2:
             raise RuntimeError(label+" log exceeded 4 MiB")
-        size = sum(p.stat().st_size for p in (output_dir/"work").rglob("*") if p.is_file())
+        size = owned_media_bytes(output_dir)
         if size > MAX_BYTES:
             raise RuntimeError("Owned media and work files exceeded 2 GiB")
         if time.monotonic()-heartbeat > 20:
@@ -235,6 +248,46 @@ def review_matches(result, source, output, ident):
                 "-threads","2","-c:a","aac","-b:a","96k","-ac","2",
                 str(output/"review"/(ident+"-"+track+"-"+label+".mp4"))],output,60)
 
+def validate_input_files(items, directory):
+    paths = []
+    directory = Path(directory).resolve()
+    for item in items:
+        path = directory/item["filename"]
+        if path.resolve().parent != directory or path.is_symlink():
+            raise ValueError("Input must be an owned regular file in the input directory")
+        if path.stat().st_size != item["bytes"]:
+            raise ValueError("Input byte length does not match the manifest")
+        if sha256(path) != item["sha256"]:
+            raise ValueError("Input SHA256 does not match the manifest")
+        paths.append(path)
+    return paths
+
+def private_source(candidate, work, output):
+    if INPUT_DIR is None:
+        raise ValueError("Private input manifest requires --input-directory")
+    video, audio = validate_input_files(candidate["input_files"], INPUT_DIR)
+    source = work/"source.mkv"
+    run("mux-input-copy-only",ffmpeg()+["-i",str(video),"-i",str(audio),
+        "-map","0:v:0","-map","1:a:0","-c","copy",str(source)],output,120)
+    return source, candidate["input_metadata"]
+
+def obtain_source(candidate, work, output):
+    if candidate.get("input_files"):
+        return private_source(candidate, work, output)
+    run("download-"+candidate["id"],[sys.executable,"-m","yt_dlp","--ignore-config","--no-playlist",
+        "--socket-timeout","20","--retries","1","--fragment-retries","1","--concurrent-fragments","1",
+        "--max-filesize","900M","--write-info-json","--no-progress","--js-runtimes","node",
+        "-f","bv[height<=360][vcodec^=avc1]+ba[abr<=80]/bv[height<=360]+ba/b[height<=360]",
+        "--merge-output-format","mkv","-o",str(work/"source.%(ext)s"),candidate["url"]],output,420)
+    sources = [p for p in work.glob("source.*") if p.suffix in {".mkv",".mp4",".webm"}]
+    if len(sources)!=1:
+        raise RuntimeError("Expected exactly one complete downloaded source")
+    return sources[0], json.loads((work/"source.info.json").read_text())
+
+def has_short_repeat(result):
+    return any(match["lag_seconds"] < MIN_REPEAT_SECONDS
+               for match in result.get("matches",[]))
+
 def analyze(candidate, output):
     ident = candidate["id"]
     work = output/"work"/ident
@@ -242,16 +295,7 @@ def analyze(candidate, output):
     result = {"id":ident,"url":candidate["url"],"status":"candidate",
               "approved_for_catalog":False,"provenance":candidate}
     try:
-        run("download-"+ident,[sys.executable,"-m","yt_dlp","--ignore-config","--no-playlist",
-            "--socket-timeout","20","--retries","1","--fragment-retries","1","--concurrent-fragments","1",
-            "--max-filesize","900M","--write-info-json","--no-progress","--js-runtimes","node",
-            "-f","bv[height<=360][vcodec^=avc1]+ba[abr<=80]/bv[height<=360]+ba/b[height<=360]",
-            "--merge-output-format","mkv","-o",str(work/"source.%(ext)s"),candidate["url"]],output,420)
-        sources = [p for p in work.glob("source.*") if p.suffix in {".mkv",".mp4",".webm"}]
-        if len(sources)!=1:
-            raise RuntimeError("Expected exactly one complete downloaded source")
-        source = sources[0]
-        metadata = json.loads((work/"source.info.json").read_text())
+        source, metadata = obtain_source(candidate,work,output)
         probe = json.loads(run("probe-"+ident,["ffprobe","-v","error","-show_format","-show_streams",
                                                "-of","json",str(source)],output,30))
         duration = float(probe["format"]["duration"])
@@ -271,7 +315,7 @@ def analyze(candidate, output):
         video = result["video_analysis"]
         audio = result["audio_analysis"]
         result["status"] = "rejected_short_repeat" if any(
-            r["status"]=="repeat_detected" for r in [video,audio]) else "awaiting_manual_capture_and_room_review"
+            has_short_repeat(r) for r in [video,audio]) else "awaiting_manual_capture_and_room_review"
         if not all(abs(r.get("full_timeline_seconds",0)-duration)<5 for r in [video,audio]):
             result["status"] = "incomplete_analysis"
         review_matches(result, source, output, ident)
@@ -283,11 +327,13 @@ def analyze(candidate, output):
     return result
 
 def main():
-    global DEADLINE, LOG_DIR
+    global DEADLINE, LOG_DIR, INPUT_DIR
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest",type=Path,required=True)
     parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--input-directory",type=Path)
     args=parser.parse_args()
+    INPUT_DIR=args.input_directory
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise SystemExit("Full-media analysis is restricted to genuine hosted GitHub CI")
     os.sched_setaffinity(0,sorted(os.sched_getaffinity(0))[:THREADS])
@@ -301,7 +347,8 @@ def main():
     if len(candidates)>2:
         raise SystemExit("At most two sources per bounded run")
     receipt={"created_at":datetime.now(timezone.utc).isoformat(),
-             "sha":os.environ.get("GITHUB_SHA"),"run_id":os.environ.get("GITHUB_RUN_ID"),
+             "sha":os.environ.get("GITHUB_SHA"),
+             "analysis_source_sha":os.environ.get("ANALYSIS_SOURCE_SHA",os.environ.get("GITHUB_SHA")),"run_id":os.environ.get("GITHUB_RUN_ID"),
              "runner_environment":os.environ.get("RUNNER_ENVIRONMENT"),
              "script_sha256":sha256(__file__),"manifest_sha256":sha256(args.manifest),
              "limits":{"threads":2,"work_bytes":MAX_BYTES,"script_wall_seconds":1500},
