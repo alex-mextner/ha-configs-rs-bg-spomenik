@@ -1,0 +1,122 @@
+name: Discover fireplace candidates
+
+on:
+  schedule:
+    - cron: "31 9 1 * *"
+  workflow_dispatch:
+  push:
+    branches: [research/fireplace-media-20261129]
+    paths:
+      - .github/workflows/discover-fireplace-media.yml
+      - scripts/ci/discover_fireplace_media.py
+      - tests/fireplace_media/test_discover_fireplace_media.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fireplace-candidate-discovery
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Check candidate-only policy and history preservation
+        run: python3 -m unittest discover -s tests/fireplace_media -p test_discover_fireplace_media.py -v
+      - name: Read the existing review queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, pathlib, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assert repo == "alex-mextner/ha-configs-rs-bg-spomenik"
+          branch = "automation/fireplace-candidates"
+          def api(endpoint):
+              return json.loads(subprocess.check_output(["gh","api",endpoint],text=True))
+          refs = api("repos/"+repo+"/git/matching-refs/heads/"+branch)
+          match = next((r for r in refs if r["ref"] == "refs/heads/"+branch), None)
+          workspace = pathlib.Path(os.environ["RUNNER_TEMP"])/"fireplace-discovery"
+          workspace.mkdir()
+          base = {"branch":branch,"head":match["object"]["sha"] if match else None}
+          (workspace/"queue-base.json").write_text(json.dumps(base))
+          previous = b"{}"
+          if match:
+              data = api("repos/"+repo+"/contents/fireplace-candidates.json?ref="+base["head"])
+              previous = base64.b64decode(data["content"])
+          assert len(previous) <= 2*1024**2
+          (workspace/"previous.json").write_bytes(previous)
+          PY
+      - name: Discover at most six unseen public candidates
+        run: |
+          python3 scripts/ci/discover_fireplace_media.py \
+            --previous "$RUNNER_TEMP/fireplace-discovery/previous.json" \
+            --catalog scripts/host/kodi_fireplaces.json \
+            --output "$RUNNER_TEMP/fireplace-discovery/fireplace-candidates.json"
+      - name: Keep the candidate queue and run receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fireplace-candidates-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/fireplace-discovery/fireplace-candidates.json
+            ${{ runner.temp }}/fireplace-discovery/queue-base.json
+          retention-days: 30
+          if-no-files-found: error
+
+  preserve:
+    needs: discover
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: fireplace-candidates-${{ github.run_id }}
+          path: queue
+      - name: Append reviewed-history-preserving queue on its own branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assert repo == "alex-mextner/ha-configs-rs-bg-spomenik"
+          branch = "automation/fireplace-candidates"
+          base = json.loads(pathlib.Path("queue/queue-base.json").read_text())
+          raw = pathlib.Path("queue/fireplace-candidates.json").read_text()
+          queue = json.loads(raw)
+          assert base["branch"] == branch and len(raw.encode()) <= 2*1024**2
+          assert queue["last_run"]["status"] == "completed"
+          assert queue["last_run"]["full_media_downloaded"] is False
+          for item in queue["candidates"]:
+              assert item["selectable"] is False
+              assert item["verification"]["status"] in ("candidate","rejected")
+          def api(endpoint, body=None):
+              args = ["gh","api","repos/"+repo+"/"+endpoint]
+              if body is None:
+                  return json.loads(subprocess.check_output(args,text=True))
+              return json.loads(subprocess.check_output(args+["--method","POST","--input","-"],input=json.dumps(body),text=True))
+          refs = api("git/matching-refs/heads/"+branch)
+          match = next((r for r in refs if r["ref"] == "refs/heads/"+branch),None)
+          current = match["object"]["sha"] if match else None
+          assert current == base["head"], "Queue changed after discovery; preserve newer review"
+          if current is None:
+              current = api("git/ref/heads/main")["object"]["sha"]
+          old = api("git/commits/"+current)
+          blob = api("git/blobs",{"content":raw,"encoding":"utf-8"})
+          tree = api("git/trees",{"base_tree":old["tree"]["sha"],"tree":[{"path":"fireplace-candidates.json","mode":"100644","type":"blob","sha":blob["sha"]}]})
+          commit = api("git/commits",{"message":"Refresh fireplace candidate review queue (run "+os.environ["GITHUB_RUN_ID"]+")","tree":tree["sha"],"parents":[current]})
+          if match:
+              args = ["gh","api","repos/"+repo+"/git/refs/heads/"+branch,"--method","PATCH","--input","-"]
+              subprocess.run(args,input=json.dumps({"sha":commit["sha"],"force":False}),text=True,check=True)
+          else:
+              api("git/refs",{"ref":"refs/heads/"+branch,"sha":commit["sha"]})
+          print(json.dumps({"queue_branch":branch,"queue_commit":commit["sha"],"candidates":len(queue["candidates"]),"source_run":os.environ["GITHUB_RUN_ID"],"catalog_modified":False}))
+          PY
