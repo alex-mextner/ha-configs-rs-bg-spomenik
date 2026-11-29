@@ -993,9 +993,12 @@ def kodi_jsonrpc_quit() -> dict[str, Any]:
 
 
 def stop_kodi() -> dict[str, Any]:
-    """Retain graceful shutdown and cancellation of an unfinished unit start."""
-    _PHONE.cancel_media_intent()
-    return _fireplace_endpoints.stop(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
+    """Cancel delayed media and settle only a confirmed native Kodi shutdown."""
+    fence = _PHONE.cancel_media_intent()
+    result = _fireplace_endpoints.stop(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
+    if result.get("kodi") in {"stopped", "not_running"}:
+        _PHONE.confirm_power_stopped(fence)
+    return result
 
 
 def projector_on() -> dict[str, Any]:

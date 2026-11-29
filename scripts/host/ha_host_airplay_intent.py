@@ -87,6 +87,7 @@ class AirplayIntent:
                 "deliveries": deliveries,
             }
             self._airplay_admissions = {lease: (preparation, previous)}
+            self._airplay_controls = {}
             self._save()
             return lease
 
@@ -167,6 +168,7 @@ class AirplayIntent:
                 self.record.update(owner="none", phase="cancelled", ended_hash=None)
                 self._save()
             getattr(self, "_airplay_admissions", {}).pop(lease, None)
+            self._airplay_controls.pop(lease, None)
 
     def _airplay_delivery(self, session_id: str, lease: str) -> dict[str, Any] | None:
         return next(
@@ -222,31 +224,52 @@ class AirplayIntent:
             )
             if not _has_native_video(properties):
                 return "pending"
-            return "playing"
+            return self._apply_airplay_control(session_id, lease, deadline)
 
     def control_airplay(
         self, session_id: str, lease: str, operation: str, deadline: float
     ) -> str:
-        """Pause or resume only the exact still-owned loopback URL."""
+        """Retain the latest pause/resume until this exact native URL is available."""
         if operation not in {"pause", "resume"}:
             reject("airplay_operation_invalid")
         with self.lock:
             self._require_airplay(session_id, lease, deadline)
+            self._airplay_controls[lease] = operation
             if self.record["phase"] != "opening":
                 return "pending"
             power = self._power(deadline)
-            expected = digest(self.record["request"]["url"])
-            if not power.ready or self._native_hash(deadline) != expected:
-                reject("native_owner_changed")
-            self._power(deadline)
-            if self._native_hash(deadline) != expected:
-                reject("native_owner_changed")
-            self.raw_rpc(
-                "Player.PlayPause",
-                {"playerid": 1, "play": operation == "resume"},
-                deadline,
+            if not power.ready:
+                return "pending"
+            state = self._observe_airplay_file(
+                session_id, lease, self._native_hash(deadline)
             )
+            if state != "playing":
+                return state
+            return self._apply_airplay_control(session_id, lease, deadline)
+
+    def _apply_airplay_control(
+        self, session_id: str, lease: str, deadline: float
+    ) -> str:
+        """Dispatch one retained control only under the caller's shared actor lock."""
+        operation = self._airplay_controls.get(lease)
+        if operation is None:
             return "playing"
+        self._require_airplay(session_id, lease, deadline)
+        if not self._power(deadline).ready:
+            return "pending"
+        expected = digest(self.record["request"]["url"])
+        if self._native_hash(deadline) != expected:
+            reject("native_owner_changed")
+        self._power(deadline)
+        if self._native_hash(deadline) != expected:
+            reject("native_owner_changed")
+        self.raw_rpc(
+            "Player.PlayPause",
+            {"playerid": 1, "play": operation == "resume"},
+            deadline,
+        )
+        self._airplay_controls.pop(lease, None)
+        return "playing"
 
     def settle_airplay(self, session_id: str, lease: str, deadline: float) -> str:
         """Stop only a dispatched URL from this session, even after newer admission."""

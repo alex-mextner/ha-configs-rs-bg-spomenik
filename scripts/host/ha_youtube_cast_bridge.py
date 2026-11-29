@@ -221,21 +221,45 @@ class PhoneBridge:
                 reject("backend_not_ready")
             return self.coordinator
 
-    def cancel_media_intent(self) -> None:
+    def cancel_media_intent(self) -> tuple[str, tuple[str, ...]] | None:
         """Fence queued media locally without blocking the established power action."""
-        if self.coordinator is not None:
-            try:
-                self.coordinator.cancel_media_intent()
-            except (OSError, ValueError, TypeError) as error:
-                LOG.warning("media cancellation failed type=%s", type(error).__name__)
+        try:
+            with self.lock:
+                if self.coordinator is None and self.coordinated():
+                    self._bind()
+                coordinator = self.coordinator
+            if coordinator is not None:
+                return coordinator.cancel_media_intent()
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            LOG.warning("media cancellation failed type=%s", type(error).__name__)
+        return None
+
+    def confirm_power_stopped(self, fence: tuple[str, tuple[str, ...]] | None) -> bool:
+        """Accept only the existing stop endpoint's confirmed native shutdown."""
+        try:
+            coordinator = self.coordinator
+            return bool(
+                coordinator is not None and coordinator.confirm_power_stopped(fence)
+            )
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            LOG.warning(
+                "media shutdown settlement failed type=%s", type(error).__name__
+            )
+            return False
 
     def capabilities(self) -> dict[str, Any]:
-        """Report configuration readiness without polling power or playing media."""
+        """Report configuration and uncertainty without power or native polling."""
         try:
             ready = self.backend().ready()
         except (CastRejected, OSError, ValueError, TypeError, KeyError):
             ready = False
-        return {"protocol": PROTOCOL_VERSION, "ready": ready}
+        result = {"protocol": PROTOCOL_VERSION, "ready": ready}
+        if self.coordinator is not None:
+            delivery = self.coordinator.delivery_status()
+            result["delivery"] = delivery
+            if delivery["blocked"]:
+                result["ready"] = False
+        return result
 
     def action(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Use the existing strict request schema and durable backend journal."""
@@ -254,15 +278,14 @@ class PhoneBridge:
         return {"protocol": PROTOCOL_VERSION, "accepted": True}
 
     def _fence_fireplace_stop(self) -> None:
-        """Revoke pending admission without making an owned Stop depend on HA."""
+        """Bind under the local lock; settle exact older delivery outside that lock."""
         try:
             with self.lock:
                 if self.coordinator is None and self.coordinated():
                     self._bind()
-                if self.coordinator is not None:
-                    self.coordinator.admit_fireplace_stop(
-                        time.monotonic() + BINDING_TIMEOUT
-                    )
+                coordinator = self.coordinator
+            if coordinator is not None:
+                coordinator.admit_fireplace_stop(time.monotonic() + BINDING_TIMEOUT)
         except (OSError, ValueError, TypeError, KeyError) as error:
             LOG.warning("stop admission fence failed type=%s", type(error).__name__)
 

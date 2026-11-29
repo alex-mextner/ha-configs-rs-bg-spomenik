@@ -305,3 +305,23 @@ CI с заменёнными транспортами не доказывает 
 телефона, изображение на экране или акустический результат в комнате. Текущие
 настройки Evening, авторизация YouTube и ручные изменения пользователя
 сохраняются при установке и откате.
+
+## Uncertain native delivery and recovery
+
+An acknowledged Player.Open that never appeared as the exact native file stays
+in the private delivery journal. Neither elapsed time, an empty player list,
+bridge restart, nor seeing a newer recording proves that asynchronous Open can
+be forgotten. The journal remains bounded at eight uncertain deliveries.
+Capabilities report the pending count, limit, blocked state and required
+confirmed_kodi_shutdown recovery without exposing request IDs or media URLs.
+
+The normal host Kodi stop path first fences the current shared admission. Only
+its confirmed stopped/not_running result can retire the same journal fence;
+an older completion cannot clear a newer phone, AirPlay or fireplace admission.
+This makes capacity recover after an ordinary confirmed Kodi shutdown without
+weakening delayed-Open ownership. Corrupt journal bytes remain untouched.
+
+A temporary HA power observation error keeps an existing phone lease pending;
+an actual new power revision or explicit off intent still cancels it. AirPlay
+retains the most recent pause/resume while its Open is pending and applies it
+once the exact owned URL is observed. Cancellation removes that queued control.

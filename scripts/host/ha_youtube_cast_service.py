@@ -163,15 +163,25 @@ class LockedRotatingLog(RotatingFileHandler):
         return stream
 
 
-def owned_log(path: Path) -> bool:
-    """Recognize only our regular, private files within the owned directory."""
-    metadata = path.lstat()
-    return bool(
+def owned_log_stat(path: Path) -> os.stat_result | None:
+    """Read one private log's metadata, tolerating another pruner's unlink."""
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (
         LOG_NAME.fullmatch(path.name)
         and stat.S_ISREG(metadata.st_mode)
         and metadata.st_uid == os.getuid()
         and stat.S_IMODE(metadata.st_mode) == PRIVATE_FILE
-    )
+    ):
+        return metadata
+    return None
+
+
+def owned_log(path: Path) -> bool:
+    """Recognize only existing regular private logs in the owned directory."""
+    return owned_log_stat(path) is not None
 
 
 def remove_inactive_log(path: Path) -> None:
@@ -249,11 +259,11 @@ class RunLog:
 
     def prune(self, active: str | None) -> None:
         """Bound own named logs while retaining the running daemon and this run."""
-        candidates = [
-            (path.lstat().st_mtime, path)
-            for path in self.directory.iterdir()
-            if owned_log(path)
-        ]
+        candidates = []
+        for path in self.directory.iterdir():
+            metadata = owned_log_stat(path)
+            if metadata is not None:
+                candidates.append((metadata.st_mtime, path))
         for _, path in sorted(candidates, reverse=True)[RETAIN_LOG_FILES:]:
             if path == self.path or (active and str(path).startswith(active)):
                 continue

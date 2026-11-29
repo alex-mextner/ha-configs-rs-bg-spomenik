@@ -82,6 +82,7 @@ class MediaIntentCoordinator(AirplayIntent):
         self.lock = threading.RLock()
         self.record = None
         self._airplay_admissions = {}
+        self._airplay_controls = {}
         self._legacy_fireplace_stop = None
         self.valid = True
         try:
@@ -408,8 +409,10 @@ class MediaIntentCoordinator(AirplayIntent):
         value = self.power.snapshot(deadline)
         if self.record and value.revision != self.record["revision"]:
             reject("power_intent_changed")
-        if value.target is False or value.error is not None:
+        if value.target is False:
             reject("power_not_ready")
+        if value.error is not None:
+            reject("power_observation_unavailable")
         return value
 
     def _native_hash(self, deadline: float, *, running: bool = True) -> str | None:
@@ -903,13 +906,53 @@ class MediaIntentCoordinator(AirplayIntent):
             hashes,
         )
 
-    def cancel_media_intent(self) -> None:
-        """Revoke pending admission locally before an existing power action proceeds."""
+    def cancel_media_intent(self) -> tuple[str, tuple[str, ...]] | None:
+        """Fence admission and return the exact journal identity for native shutdown."""
         with self.lock:
+            fence = None
             if self.valid and self.record is not None:
                 self.record.update(owner="none", phase="cancelled", ended_hash=None)
                 self._save()
+                fence = (
+                    self.record["lease"],
+                    tuple(row["lease"] for row in self._deliveries()),
+                )
             self._airplay_admissions = {}
+            self._airplay_controls = {}
+            return fence
+
+    def confirm_power_stopped(self, fence: tuple[str, tuple[str, ...]] | None) -> bool:
+        """Retire uncertainty only after the same fenced native process was stopped."""
+        with self.lock:
+            if not self.valid or self.record is None or fence is None:
+                return False
+            current = (
+                self.record["lease"],
+                tuple(row["lease"] for row in self._deliveries()),
+            )
+            if (
+                fence != current
+                or self.record["owner"] != "none"
+                or self.record["phase"] != "cancelled"
+            ):
+                return False
+            self.record.update(deliveries=[], hashes=[], baseline=None)
+            self._save()
+            return True
+
+    def delivery_status(self) -> dict[str, Any]:
+        """Expose bounded uncertainty without IDs, URLs, native reads or power calls."""
+        with self.lock:
+            pending = sum(
+                row["phase"] not in {"stopped", "ended"} for row in self._deliveries()
+            )
+            blocked = pending >= MAX_DELIVERIES
+            return {
+                "pending": pending,
+                "limit": MAX_DELIVERIES,
+                "blocked": blocked,
+                "recovery": "confirmed_kodi_shutdown" if blocked else None,
+            }
 
     def native_event(self, event: dict[str, Any], deadline: float) -> None:
         """Accept a correlated Kodi natural-end callback, never absence alone."""

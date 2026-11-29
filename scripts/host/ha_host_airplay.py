@@ -308,8 +308,12 @@ class AirplayBridge:
                     session.session_id, session.lease, operation, deadline
                 )
             )
-        except CastRejected:
-            return "cancelled"
+        except CastRejected as error:
+            return (
+                "pending"
+                if str(error) == "power_observation_unavailable"
+                else "cancelled"
+            )
         except Exception:  # noqa: BLE001 - uncertain transport cannot retain admission.
             return "failed"
         if not isinstance(status, str) or status not in {

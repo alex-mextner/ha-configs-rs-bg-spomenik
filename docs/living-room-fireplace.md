@@ -191,3 +191,16 @@ keeps the idle receipt. An active power-off first fences locally, then settles
 ownership only from the matching confirmed Kodi shutdown result. A newer human
 intent invalidates an older shutdown completion; no media RPC is performed by
 this local settlement. Existing favorite/normal/exclude meanings are unchanged.
+
+## Phone-enabled host dependency closure
+
+The standalone fireplace file list above is not the installation list for the
+phone-enabled host entry. That entry eagerly loads its verified bundle even
+when phone discovery is disabled. Use the exact artifact's scoped runtime plan
+and the canonical HOST_MODULES in scripts/ci/phone_runtime_artifact.py,
+including ha_host_bundle.py, ha_host_http.py, the phone/AirPlay coordinator
+and backend modules, ha_kodi_fireplace_events.py, and the adjacent pinned
+websocket wheel. Preserve every separately reviewed core/catalog destination
+with its declared preimage; never install just the old standalone list beside
+the phone-enabled entry. The packaged isolated entry checks validate this
+complete closure before the artifact is published.
