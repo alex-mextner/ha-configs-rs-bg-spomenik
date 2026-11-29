@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - scripts/ci/uxplay-kodi-source.json
+      - scripts/ci/prepare_airplay_eld_fixture.py
+      - scripts/ci/record_airplay_runtime.py
       - scripts/host/airplay/**
       - tests/airplay/**
       - docs/uxplay-kodi-contract.md
@@ -66,7 +68,7 @@ jobs:
             libgstreamer-plugins-base1.0-dev libavahi-compat-libdnssd-dev \
             libdbus-1-dev binutils util-linux dbus avahi-daemon patch ffmpeg \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-libav
+            gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-tools
           install -d -m 755 /run/dbus
           dbus-daemon --system --fork
           avahi-daemon --daemonize --no-drop-root
@@ -143,8 +145,9 @@ jobs:
             wait "$child_pid"
             child_pid=""
           }
+          python3 scripts/ci/prepare_airplay_eld_fixture.py
           run_build_stage configure cmake -S "$source_dir" -B "$UXPLAY_OUTPUT/build" \
-            -G Ninja -DNO_X11_DEPS=ON -DNO_MARCH_NATIVE=ON -DCMAKE_BUILD_TYPE=Release
+            -G Ninja -DNO_X11_DEPS=ON -DNO_MARCH_NATIVE=ON -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
           run_build_stage compile cmake --build "$UXPLAY_OUTPUT/build" --parallel 2
           python3 - <<'PY'
           import hashlib
@@ -177,11 +180,28 @@ jobs:
           print("Native upstream reference built; not a deployable receiver.", flush=True)
           print("Binary SHA256:", receipt["binary"]["sha256"], flush=True)
           PY
+          python3 scripts/ci/record_airplay_runtime.py
       - name: Exercise the actual isolated receiver entrypoint
         env:
           UXPLAY_BIN: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay
           UXPLAY_FIXTURE_BIN: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-kodi-fixture
+          UXPLAY_ELD_ENCODER: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-eld-fixture
         run: python3 -m unittest discover -s tests/airplay -p 'test_*.py' -v
+      - name: Record successful actual native callback verification
+        env:
+          UXPLAY_OUTPUT: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          receipt = Path(os.environ["UXPLAY_OUTPUT"]) / "receipt.json"
+          value = json.loads(receipt.read_text())
+          value.update(status="native-callback-contract-verified", deployable=False,
+                       runtime_integration_implemented=True, native_callback_contract_verified=True,
+                       aac_eld_decode_verified=True, actual_phone_ui_verified=False)
+          receipt.write_text(json.dumps(value, indent=2) + "\n")
+          PY
       - name: Preserve native reference and private build diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -189,7 +209,11 @@ jobs:
           name: uxplay-native-reference-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay
+            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-kodi-fixture
+            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-eld-fixture
+            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/runtime-closure.json
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay-source.tar.gz
+            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/fdk-aac-fixture-source.tar.gz
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/source-manifest.json
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/kodi_renderer.*
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay-kodi.patch
