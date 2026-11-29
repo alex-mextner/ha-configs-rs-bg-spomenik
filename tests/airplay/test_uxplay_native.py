@@ -61,8 +61,16 @@ class NativeReceiverTests(unittest.TestCase):
                             self.assertEqual(packet[:1], b"J")
                             event = json.loads(packet[1:])
                             self.assertEqual(event, {"event": "idle", "protocol": 1})
-                            with self.assertRaises(TimeoutError):
-                                connection.recv(4096)
+                            try:
+                                unexpected = connection.recv(4096)
+                            except TimeoutError:
+                                pass
+                            else:
+                                log.seek(0)
+                                self.fail(
+                                    f"Unexpected idle output/EOF {unexpected!r}: "
+                                    + log.read(4096)
+                                )
                             self.assertIsNone(
                                 process.poll(), "Receiver exited while idle"
                             )

@@ -48,7 +48,8 @@
 +        }
 +    }
 +
-     if (!gstreamer_init()) {
+-    if (!gstreamer_init()) {
++    if (kodi_socket.empty() && !gstreamer_init()) {
          LOGE ("stopping");
          exit (1);
 @@ -3271,6 +3294,7 @@
