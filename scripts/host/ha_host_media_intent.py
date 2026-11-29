@@ -619,7 +619,10 @@ class MediaIntentCoordinator(AirplayIntent):
                 ]
                 self._power(deadline)
                 self._native_expected(None, power, deadline)
-                self.observe_native_file(self._native_hash(deadline))
+                actual = self._native_hash(deadline)
+                if actual != self.record["baseline"]:
+                    reject("native_owner_changed")
+                self.observe_native_file(actual)
                 self._remember_delivery(
                     "cast",
                     asdict(request),
@@ -926,16 +929,17 @@ class MediaIntentCoordinator(AirplayIntent):
         with self.lock:
             if not self.valid or self.record is None or fence is None:
                 return False
-            current = (
-                self.record["lease"],
-                tuple(row["lease"] for row in self._deliveries()),
-            )
+            current = {row["lease"] for row in self._deliveries()}
             if (
-                fence != current
+                fence[0] != self.record["lease"]
+                or not current.issubset(fence[1])
                 or self.record["owner"] != "none"
                 or self.record["phase"] != "cancelled"
             ):
                 return False
+            # Exact owned settlement may already have removed some fenced rows
+            # while the same native process was shutting down. A newer admission
+            # changes the record lease and can never be retired by this proof.
             self.record.update(deliveries=[], hashes=[], baseline=None)
             self._save()
             return True

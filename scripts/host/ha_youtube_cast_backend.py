@@ -542,23 +542,38 @@ class HostBackend:
         """Retire receiver bookkeeping, never the shared uncertain delivery proof."""
         if self._row(request) != (kind, row):
             reject("request_cancelled")
-        event = self.cancelled.pop(request.request_id, None)
+        event = self.cancelled.get(request.request_id)
         if event is not None:
             event.set()
         self._fence_if(request.request_id)
+        previous = self.record
+        self.record = {
+            **previous,
+            kind: None,
+            "last_result": {"request": asdict(request), "phase": phase},
+        }
+        try:
+            self._save()
+        except (OSError, ValueError, TypeError, KeyError):
+            # Keep the same retryable receiver identity as the durable journal.
+            # The adapter fence remains in force even when persistence is down.
+            self.record = previous
+            raise
+        self.cancelled.pop(request.request_id, None)
         self.deadlines.pop(request.request_id, None)
         self.last_position.pop(request.request_id, None)
         self.absent_since.pop(request.request_id, None)
-        self.record[kind] = None
-        self.record["last_result"] = {"request": asdict(request), "phase": phase}
-        self._save()
         return BackendStatus(phase)
 
     def _superseded(
         self, request: CastRequest, row: dict[str, Any], kind: str
     ) -> BackendStatus:
         """Fence only the lost request; a newer admission remains untouched."""
-        result = self._retire_local(request, row, kind, "superseded")
+        try:
+            result = self._retire_local(request, row, kind, "superseded")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            LOG.warning("superseded retirement deferred type=%s", type(error).__name__)
+            return BackendStatus("pending")
         try:
             self.host.cancel(request, row["lease"])
         except (OSError, ValueError, TypeError, KeyError) as error:
