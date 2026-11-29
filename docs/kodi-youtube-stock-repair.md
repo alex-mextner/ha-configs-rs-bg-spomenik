@@ -155,7 +155,8 @@ the tests and builder, including on pull requests. It requires:
 - Recommendation baseline: exactly five named failures out of seven tests, no errors or skips.
 - Subscription baseline: exactly eight named failures out of thirteen tests, no errors or skips.
 - Personal-resource baseline: exactly nine named failures out of fifteen tests, no errors or skips.
-- Candidate: all forty-five tests pass.
+- Search baseline: exactly eight named failures out of fourteen tests, no errors or skips.
+- Candidate: all fifty-nine tests pass; the original forty-five execute before search.
 - Identical archive membership; only the four declared source members differ; GPL bytes match.
 - Failed publication leaves no archive; a racing publisher cannot overwrite an existing archive.
 - An altered upstream ZIP and each of the four altered source preimages are rejected.
@@ -266,3 +267,35 @@ The selected media used DASH. That bounded observation is evidence beyond the
 original freeze point, but it did not complete the required 180 seconds or the
 comparison of separated actual frames. The full acceptance remains outstanding
 until those observations are recorded after the final source installation.
+
+
+## TV search: tests-first follow-up
+
+The fourteen-test search contract exercises the existing public search methods,
+the real v3 response pagination and native next-page item. Its fixtures use the
+observed TV lockupViewModel layout for the first page and continuation. They
+contain invented values only. Playback identity comes from the selected onTap
+watch/reel command; menu identities and unrelated renderer data are excluded.
+The contract covers normalized title/thumbnail/partial metadata, one server page,
+opaque cursors, empty pages with continuation, exhaustion and the hidden-next-page
+setting. Configured Data API behavior remains covered. The final Kodi media
+construction and enrichment call (`_process_list_response`) is a test boundary;
+the real response pagination, video filter and `NextPageItem` execute. Live search
+acceptance also requires composition with the partial metadata/cache repairs from
+the Shorts/Live follow-up; these source contracts alone do not establish playback.
+
+The planned missing-key fallback is limited to the default video query.
+Explicit unsupported filters and explicit safeSearch stay on the original
+Data API route; a configured strict search setting also stays there. The TV
+request reuses the existing account/client context and adds no false safety
+override. Equivalence between the Data API's default moderate filtering and the
+TV account's results has not been established, so this repair does not claim
+identical filter semantics. No keys, scopes or new login are introduced.
+
+The exact upstream reference is official tree
+9a7b68f9c412d89ec5a4aaed462779d3b814e14b; its search request and parser describe
+the observed public schema. This is a targeted compatibility repair of 7.4.4,
+not an installation of the unreleased rewrite. The tests-first source change
+does not claim the search repair is implemented or accepted on the live device.
+Actual hosted RED must precede production implementation; hosted GREEN and
+coordinated Kodi acceptance follow it.

@@ -73,6 +73,21 @@ CONTRACTS = {
         },
         13,
     ),
+    "search": (
+        "test_official_youtube_search_contract.py",
+        "KODI_YOUTUBE_SEARCH_ZIP",
+        {
+            "test_default_query_uses_existing_authenticated_tv_client",
+            "test_lockup_fields_use_only_selected_playback_endpoints",
+            "test_continuation_uses_server_token_without_query",
+            "test_provider_preserves_empty_page_continuation",
+            "test_provider_next_page_keeps_query_and_scope",
+            "test_provider_exhausted_page_has_no_synthetic_next",
+            "test_provider_repeated_cursor_has_no_next",
+            "test_provider_honors_hidden_next_page",
+        },
+        14,
+    ),
 }
 
 
