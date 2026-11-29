@@ -16,6 +16,68 @@ audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
 
 
+confirm_spec = importlib.util.spec_from_file_location(
+    "fireplace_confirm",
+    Path(__file__).parents[2] / "scripts/ci/confirm_fireplace_pairs.py",
+)
+confirm = importlib.util.module_from_spec(confirm_spec)
+confirm_spec.loader.exec_module(confirm)
+
+
+def encoded_off_grid_fixture(work: Path, *, repeated: bool) -> Path:
+    """Encode real frame/sample counts that do not align with the coarse grid."""
+    rng = np.random.default_rng(419 if repeated else 528)
+    frame_count, sample_count = 28 * 24, 28 * 48000
+    cycle = np.full((315 if repeated else frame_count, 36, 64), 75, dtype=np.uint8)
+    cycle[:, 14:32, 22:43] = rng.integers(0, 255, (len(cycle), 18, 21), dtype=np.uint8)
+    frames = np.tile(cycle, (3, 1, 1))[:frame_count] if repeated else cycle
+    frames.tofile(work / "off-grid.gray")
+    audio = rng.normal(0, 0.1, 830419 if repeated else sample_count).astype("<f4")
+    samples = np.tile(audio, 2)[:sample_count] if repeated else audio
+    samples.tofile(work / "off-grid.f32")
+    source = work / "off-grid.mkv"
+    subprocess.run(  # noqa: S603 - encode only deterministic generated controls.
+        [
+            *audit.ffmpeg(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-s",
+            "64x36",
+            "-r",
+            "24",
+            "-i",
+            str(work / "off-grid.gray"),
+            "-f",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "1",
+            "-i",
+            str(work / "off-grid.f32"),
+            "-t",
+            "28",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "flac",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    return source
+
+
 class RepeatedMediaControls(unittest.TestCase):
     """Check actual short cycles and guard against static-scene false positives."""
 
@@ -84,6 +146,68 @@ class RepeatedMediaControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "prefix"):
             audit.select_source_range(
                 {"source_range_seconds": [1.5, 20]}, Path("unused.mkv"), Path("unused")
+            )
+
+    def test_encoded_off_grid_cycles_reach_native_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            work = output / "work"
+            work.mkdir()
+            (output / "review").mkdir()
+            source = encoded_off_grid_fixture(work, repeated=True)
+            frames, _ = audit.decode_video(source, work, [0, 0, 1, 1], output)
+            results = {
+                "video_analysis": (audit.video_repeats(frames, audit.FPS), 315 / 24),
+                "audio_analysis": (
+                    audit.audio_repeats(
+                        audit.decode_audio(source, work, output), audit.RATE
+                    ),
+                    830419 / 48000,
+                ),
+            }
+            context = confirm.PairContext(audit, source, [0, 0, 1, 1], output)
+            for track, (result, period) in results.items():
+                with self.subTest(track=track):
+                    matches = [
+                        m
+                        for m in result["matches"]
+                        if abs(m["lag_seconds"] - period) < 0.26
+                    ]
+                    self.assertTrue(matches, (track, period, result))
+                    proof = confirm.verify_match(context, matches[0], track, 24)
+                    self.assertTrue(proof["confirmed"], proof)
+                    self.assertAlmostEqual(
+                        proof["refined_lag_seconds"], period, delta=1 / 24
+                    )
+
+    def test_encoded_unique_motion_and_sound_do_not_confirm_a_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            work = output / "work"
+            work.mkdir()
+            (output / "review").mkdir()
+            source = encoded_off_grid_fixture(work, repeated=False)
+            frames, _ = audit.decode_video(source, work, [0, 0, 1, 1], output)
+            video = audit.video_repeats(frames, audit.FPS)
+            self.assertEqual(video["status"], "no_repeat_detected", video)
+            audio = audit.audio_repeats(
+                audit.decode_audio(source, work, output), audit.RATE
+            )
+            self.assertEqual(audio["status"], "no_repeat_detected", audio)
+            context = confirm.PairContext(audit, source, [0, 0, 1, 1], output)
+            match = {
+                "first_start_seconds": 1,
+                "second_start_seconds": 14.125,
+                "lag_seconds": 13.125,
+            }
+            proof = confirm.verify_match(context, match, "video_analysis", 24)
+            self.assertFalse(proof["confirmed"], proof)
+            a = context.decode(1, "video_analysis", "negative-a")
+            b = context.decode(14.125, "video_analysis", "negative-b")
+            x, y = confirm.motion_pair(a, b[::-1])
+            count = min(len(x), len(y))
+            self.assertFalse(
+                confirm.sustained_score(x[:count], y[:count], 0.96)["confirmed"]
             )
 
     def test_encoded_short_video_and_audio_cycles(self) -> None:
