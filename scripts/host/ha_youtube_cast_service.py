@@ -153,6 +153,42 @@ class UpstreamSafeLog(logging.Handler):
         )
 
 
+class LockedRotatingLog(RotatingFileHandler):
+    """Protect a live log from another receiver or pairing process's pruning."""
+
+    def _open(self) -> Any:
+        stream = super()._open()
+        os.fchmod(stream.fileno(), PRIVATE_FILE)
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return stream
+
+
+def owned_log(path: Path) -> bool:
+    """Recognize only our regular, private files within the owned directory."""
+    metadata = path.lstat()
+    return bool(
+        LOG_NAME.fullmatch(path.name)
+        and stat.S_ISREG(metadata.st_mode)
+        and metadata.st_uid == os.getuid()
+        and stat.S_IMODE(metadata.st_mode) == PRIVATE_FILE
+    )
+
+
+def remove_inactive_log(path: Path) -> None:
+    """Leave a live process's locked log in place, including before config loads."""
+    try:
+        descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "r+") as stream:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if (
+                owned_log(path)
+                and path.stat().st_ino == os.fstat(stream.fileno()).st_ino
+            ):
+                path.unlink()
+    except (FileNotFoundError, BlockingIOError):
+        pass
+
+
 class RunLog:
     """Create private, bounded per-run logs automatically."""
 
@@ -174,6 +210,12 @@ class RunLog:
             message = "log_directory_not_private"
             raise CastRejected(message)
         marker = directory / "owner.json"
+        if not created and not marker.exists() and not marker.is_symlink():
+            # A crash between mkdir and the marker write must remain recoverable.
+            # Never claim a directory containing another program's files.
+            if any(not owned_log(path) for path in directory.iterdir()):
+                reject("log_directory_owner_unknown")
+            created = True
         if created:
             write_private_json(marker, {"owner": "ha-youtube-cast", "version": 1})
         elif private_json(marker) != {"owner": "ha-youtube-cast", "version": 1}:
@@ -192,7 +234,7 @@ class RunLog:
         self.logger.handlers.clear()
         formatter = logging.Formatter("%(asctime)sZ %(levelname)s %(message)s")
         formatter.converter = time.gmtime
-        self.file = RotatingFileHandler(
+        self.file = LockedRotatingLog(
             self.path,
             maxBytes=LOG_LIMIT,
             backupCount=2,
@@ -203,23 +245,19 @@ class RunLog:
             handler.setFormatter(formatter)
             self.logger.addHandler(handler)
         self.logger.info("starting log=%s", self.path)
+        self.prune(None)
 
     def prune(self, active: str | None) -> None:
         """Bound own named logs while retaining the running daemon and this run."""
-        candidates = []
-        for path in self.directory.iterdir():
-            metadata = path.lstat()
-            if (
-                LOG_NAME.fullmatch(path.name)
-                and stat.S_ISREG(metadata.st_mode)
-                and metadata.st_uid == os.getuid()
-                and stat.S_IMODE(metadata.st_mode) == PRIVATE_FILE
-            ):
-                candidates.append((metadata.st_mtime, path))
+        candidates = [
+            (path.lstat().st_mtime, path)
+            for path in self.directory.iterdir()
+            if owned_log(path)
+        ]
         for _, path in sorted(candidates, reverse=True)[RETAIN_LOG_FILES:]:
             if path == self.path or (active and str(path).startswith(active)):
                 continue
-            path.unlink()
+            remove_inactive_log(path)
 
     def close(self, code: int) -> None:
         """Record the real final status and leave the log available for inspection."""
@@ -287,9 +325,10 @@ def serve(config: dict[str, Any], upstream: Any, backend: Any, log: RunLog) -> N
 def main() -> int:
     """Preserve JSON stdout for pairing and sanitize every operational failure."""
     os.umask(0o077)
-    log = RunLog()
+    log = None
     code = 1
     try:
+        log = RunLog()
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--config", type=Path, required=True)
         parser.add_argument("--pair-code", action="store_true")
@@ -319,9 +358,21 @@ def main() -> int:
         reason = str(error) if isinstance(error, CastRejected) else "operational_error"
         if not re.fullmatch(r"[a-z_]{1,80}", reason):
             reason = "operational_error"
-        log.logger.error("failed code=%s exception=%s", reason, type(error).__name__)  # noqa: TRY400 - never expose provider exception text
+        if log is None:
+            print(  # noqa: T201 - private log initialization failed; sanitize stderr
+                "receiver startup failed code="
+                + reason
+                + " exception="
+                + type(error).__name__,
+                file=sys.stderr,
+            )
+        else:
+            log.logger.error(  # noqa: TRY400 - never expose provider exception text
+                "failed code=%s exception=%s", reason, type(error).__name__
+            )
     finally:
-        log.close(code)
+        if log is not None:
+            log.close(code)
     return code
 
 

@@ -70,6 +70,33 @@ class LegacyCleanupBoundaryTests(unittest.TestCase):
         self.assertIsNone(fixture.kodi.file)
         self.assertTrue(any(name == "Player.Stop" for name, _ in fixture.kodi.calls))
 
+    def test_missing_credential_never_allows_cleanup_of_a_foreign_file(self) -> None:
+        fixture = self.fixture
+        fixture.start_fireplace("owned")
+        fixture.binding.coordinator = fixture.binding.instance = None
+        (fixture.root / "ha-token").unlink()
+        fixture.kodi.file = "foreign-video.mp4"
+        fixture.kodi.calls.clear()
+        with self.assertRaises(fixture.host["RpcNotDispatchedError"]):
+            fixture.binding.fireplace_rpc(
+                "Player.Stop", {"playerid": 1}, time.monotonic() + 5
+            )
+        self.assertEqual(fixture.kodi.file, "foreign-video.mp4")
+        self.assertFalse(any(name == "Player.Stop" for name, _ in fixture.kodi.calls))
+
+    def test_corrupt_optional_journal_keeps_exact_stop_and_preserves_bad_bytes(
+        self,
+    ) -> None:
+        fixture = self.fixture
+        fixture.start_fireplace("owned")
+        journal = fixture.root / "media-intent.json"
+        journal.write_bytes(b"broken-optional-journal")
+        fixture.binding.coordinator = fixture.binding.instance = None
+        fixture.fireplace().stop()
+        self.assertIsNone(fixture.kodi.file)
+        self.assertEqual(journal.read_bytes(), b"broken-optional-journal")
+        self.assertFalse(fixture.binding.capabilities()["ready"])
+
     def test_missing_auth_is_a_predispatch_error_for_new_opens(self) -> None:
         fixture = self.fixture
         fixture.binding.coordinator = fixture.binding.instance = None
@@ -154,6 +181,21 @@ class LogRecoveryBoundaryTests(unittest.TestCase):
             service.RunLog()
         self.assertFalse((self.directory / "owner.json").exists())
         self.assertEqual(unknown.read_text(), "preserve")
+
+    def test_pruning_preserves_an_older_log_locked_by_a_live_process(self) -> None:
+        active = service.RunLog()
+        self.addCleanup(active.close, 0)
+        os.utime(active.path, (1, 1))
+        for index in range(service.RETAIN_LOG_FILES + 5):
+            path = self.directory / f"run-20260101T000000Z-inactive-{index}.log"
+            path.write_text("old")
+            path.chmod(0o600)
+        following = service.RunLog()
+        self.addCleanup(following.close, 0)
+        self.assertTrue(active.path.is_file())
+        self.assertLessEqual(
+            len(list(self.directory.glob("run-*.log"))), service.RETAIN_LOG_FILES + 1
+        )
 
     def test_invalid_config_start_still_prunes_old_owned_logs(self) -> None:
         service.write_private_json(
