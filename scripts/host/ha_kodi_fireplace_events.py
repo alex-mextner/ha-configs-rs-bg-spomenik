@@ -549,24 +549,33 @@ class FireplaceEvents:
                     "attempt_id": event["attempt_id"],
                     "event_id": event["event_id"],
                     "duration_seconds": event["duration_seconds"],
-                    "expected_duration_seconds": identity["duration_seconds"],
+                    "expected_duration_seconds": identity.get("duration_seconds"),
                 },
                 sort_keys=True,
             ),
         )
 
-    def _start_event_current(
+    def _start_intent_current(
         self, identity: dict[str, Any], event: dict[str, Any]
     ) -> bool:
-        return (
+        return bool(
             identity.get("native_start_pending")
             and not identity.get("manual_intervened")
             and not self._power_fenced
-            and self._event_generation_current(identity)
+            and not self._cancelled.is_set()
+            and not self._stop_requested
+            and not self._closing.is_set()
             and -EVENT_FUTURE_TOLERANCE
             <= time.time() - event["occurred_at"]
             <= EVENT_MAX_AGE
         )
+
+    def _start_event_current(
+        self, identity: dict[str, Any], event: dict[str, Any]
+    ) -> bool:
+        return self._start_intent_current(
+            identity, event
+        ) and self._event_generation_current(identity)
 
     def _arm_started(
         self, identity: dict[str, Any], event: dict[str, Any], proof: dict[str, Any]
@@ -610,7 +619,13 @@ class FireplaceEvents:
             self._arm_started(identity, event, proof)
 
     def _started_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
-        if not self._start_event_current(identity, event):
+        # An uncertain dispatched Open fences its delivery generation until late
+        # promotion. Keep this exact pending callback, but never arm on that
+        # exception: _arm_started still requires the committed current generation.
+        if not self._start_intent_current(identity, event) or not (
+            self._event_generation_current(identity)
+            or (identity is self._pending and identity.get("phase") == "opening")
+        ):
             self._started_diagnostic(
                 identity, event, "ignored", "start_no_longer_current"
             )
