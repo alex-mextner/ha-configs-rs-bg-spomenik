@@ -232,6 +232,22 @@ class SilentStallTests(fixtures.FixtureBase):
         self.assertEqual(self.opens(), 1)
         self.assertFalse(any(not timer.cancelled for timer in self.timers.created))
 
+    def test_new_explicit_next_rejects_a_queued_watchdog_from_the_old_attempt(
+        self,
+    ) -> None:
+        controller = self.begin()
+        self.kodi.freeze()
+        self.advance(controller)
+        old = self.timers.created[-1]
+        controller.next("newer-human-intent")
+        self.deliver(controller, "started")
+        before = len(self.kodi.calls)
+        old.callback()
+        controller._drain_events()
+        self.assertEqual(len(self.kodi.calls), before)
+        self.assertEqual(self.opens(), 2)
+        self.assertEqual(controller.status()["request_id"], "newer-human-intent")
+
     def test_closed_controller_ignores_a_timer_already_queued_for_delivery(
         self,
     ) -> None:

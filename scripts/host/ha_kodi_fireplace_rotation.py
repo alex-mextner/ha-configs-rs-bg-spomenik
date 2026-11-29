@@ -52,6 +52,9 @@ EVENT_MAX_AGE = 120.0
 EVENT_FUTURE_TOLERANCE = 5.0
 MAX_AUTOMATIC_RECOVERIES = 2
 MAX_EVENT_IDS = 128
+ACTIVE_PROGRESS_CHECK_SECONDS = 30.0
+STALL_CONFIRMATION_SECONDS = 30.0
+MIN_PROGRESS_SECONDS = 0.25
 
 _policy_spec = importlib.util.spec_from_file_location(
     "ha_kodi_fireplace_policy", Path(__file__).with_name("ha_kodi_fireplace_policy.py")
@@ -308,6 +311,9 @@ class RotatingFireplaceController:
         self._events = queue.Queue(maxsize=32)
         self._wake = threading.Event()
         self._watchdog = None
+        self._watchdog_token = None
+        self._watchdog_sample = None
+        self._watchdog_clock = time.monotonic
         self._ended_identity = None
         self._advancing_from = None
         self._event_ids = set()
@@ -1687,25 +1693,50 @@ class RotatingFireplaceController:
             self.start_monitor()
         return {"accepted": True}
 
-    def _schedule_watchdog(self, identity: dict[str, Any], delay: float) -> None:
+    def _cancel_watchdog(self, *, reset_sample: bool = True) -> None:
         if self._watchdog is not None:
             self._watchdog.cancel()
-        if not self._auto_monitor or not identity.get("autoplay_armed"):
+        self._watchdog = self._watchdog_token = None
+        if reset_sample:
+            self._watchdog_sample = None
+
+    def _watchdog_allowed(self, identity: dict[str, Any]) -> bool:
+        return (
+            identity is self._active
+            and identity.get("autoplay_armed")
+            and not identity.get("autoplay_paused")
+            and not identity.get("manual_intervened")
+            and self._event_generation_current(identity)
+        )
+
+    def _schedule_watchdog(
+        self,
+        identity: dict[str, Any],
+        delay: float = ACTIVE_PROGRESS_CHECK_SECONDS,
+    ) -> None:
+        self._cancel_watchdog(reset_sample=False)
+        if not self._auto_monitor or not self._watchdog_allowed(identity):
             return
+        self._watchdog_token = uuid4().hex
         event = {
             "event": "watchdog",
             "attempt_id": identity["attempt_id"],
             "file_hash": identity["file_hash"],
             "event_id": uuid4().hex,
+            "watchdog_token": self._watchdog_token,
+            "intent_seq": self._intent_seq,
+            "manual_epoch": self._manual_epoch,
         }
 
         def wake() -> None:
+            if self._closing.is_set():
+                return
             with suppress(queue.Full):
                 self._events.put_nowait(event)
                 self._wake.set()
                 self.start_monitor()
 
-        # One deadline derived from this recording, not an idle polling loop.
+        # One sparse timer exists only for an armed, unpaused, exact owned video.
         self._watchdog = threading.Timer(max(1.0, delay), wake)
         self._watchdog.daemon = True
         self._watchdog.start()
@@ -1724,9 +1755,13 @@ class RotatingFireplaceController:
         )
 
     def _settle_event_end(
-        self, identity: dict[str, Any], *, failed: bool
+        self,
+        identity: dict[str, Any],
+        *,
+        failed: bool,
+        expected_intent: tuple[int, int] | None = None,
     ) -> tuple[int, int, str | None] | None:
-        sequence, epoch = self._intent_seq, self._manual_epoch
+        sequence, epoch = expected_intent or (self._intent_seq, self._manual_epoch)
         self._transition_intent = (sequence, epoch)
         try:
             deadline = time.monotonic() + 8
@@ -1766,7 +1801,13 @@ class RotatingFireplaceController:
         finally:
             self._transition_intent = None
 
-    def _advance_from_event(self, identity: dict[str, Any], *, failed: bool) -> None:
+    def _advance_from_event(
+        self,
+        identity: dict[str, Any],
+        *,
+        failed: bool,
+        expected_intent: tuple[int, int] | None = None,
+    ) -> None:
         if (
             not identity.get("autoplay_armed")
             or identity.get("autoplay_paused")
@@ -1776,7 +1817,9 @@ class RotatingFireplaceController:
             return
         self._advancing_from = identity
         try:
-            automatic = self._settle_event_end(identity, failed=failed)
+            automatic = self._settle_event_end(
+                identity, failed=failed, expected_intent=expected_intent
+            )
             if automatic is None:
                 return
             owned_recovery = automatic[2] is None
@@ -1815,6 +1858,7 @@ class RotatingFireplaceController:
 
     def _control_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
         kind = event["event"]
+        self._cancel_watchdog()
         identity["latest_control_at"] = event["occurred_at"]
         if kind in MANUAL_EVENTS:
             identity.update(manual_intervened=True, autoplay_armed=False)
@@ -1832,45 +1876,84 @@ class RotatingFireplaceController:
                 if kind == "seek":
                     self._policy.remember(identity["content_id"])
                 if not identity["autoplay_paused"]:
-                    self._schedule_watchdog(
-                        identity,
-                        max(0, identity["duration_seconds"] - (self._last_time or 0))
-                        + 60,
-                    )
+                    self._schedule_watchdog(identity)
         self._store()
 
-    def _watchdog_event(self, identity: dict[str, Any]) -> None:
-        if not identity.get("autoplay_armed") or not self._event_generation_current(
-            identity
-        ):
-            return
-        proof = self._owner.observe()
-        if (
-            not proof["owned"]
-            or not proof["file_matches"]
-            or proof["state"] != "playing"
-        ):
-            return
-        before, epoch = self._last_time, self._manual_epoch
-        if self._closing.wait(1.0):
-            return
-        proof = self._owner.observe()
-        if (
-            epoch != self._manual_epoch
-            or not proof["owned"]
-            or not proof["file_matches"]
-        ):
-            return
-        if (
-            before is not None
-            and self._last_time is not None
-            and self._last_time > before + 0.25
-        ):
-            self._schedule_watchdog(
-                identity, max(0, identity["duration_seconds"] - self._last_time) + 60
+    def _watchdog_current(
+        self, identity: dict[str, Any], event: dict[str, Any]
+    ) -> bool:
+        return (
+            self._watchdog_allowed(identity)
+            and not self._launch_admitted
+            and event["watchdog_token"] == self._watchdog_token
+            and (event["intent_seq"], event["manual_epoch"])
+            == (self._intent_seq, self._manual_epoch)
+        )
+
+    def _watchdog_position(
+        self, identity: dict[str, Any], expected_intent: tuple[int, int]
+    ) -> float | None:
+        if not self._owner.status()["owned"]:
+            return None
+        self._transition_intent = expected_intent
+        try:
+            deadline = time.monotonic() + 3
+            players = self._rpc_adapter("Player.GetActivePlayers", {}, deadline)
+            if (
+                not isinstance(players, list)
+                or len(players) != 1
+                or not isinstance(players[0], dict)
+                or players[0].get("playerid") != 1
+                or players[0].get("type") != "video"
+            ):
+                return None
+            self._rpc_adapter(
+                "Player.GetItem", {"playerid": 1, "properties": ["file"]}, deadline
             )
-        elif proof["state"] == "playing":
-            self._advance_from_event(identity, failed=True)
+            if self._matched is not identity:
+                return None
+            values = self._rpc_adapter(
+                "Player.GetProperties",
+                {"playerid": 1, "properties": ["repeat", "speed", "time"]},
+                deadline,
+            )
+            if (
+                not isinstance(values, dict)
+                or values.get("repeat") != "off"
+                or type(values.get("speed")) not in {int, float}
+                or values["speed"] != 1
+                or not isinstance(values.get("time"), dict)
+            ):
+                return None
+            position = seconds(values["time"])
+            return position if math.isfinite(position) else None
+        finally:
+            self._transition_intent = None
+
+    def _watchdog_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
+        if not self._watchdog_current(identity, event):
+            return
+        expected_intent = event["intent_seq"], event["manual_epoch"]
+        position = self._watchdog_position(identity, expected_intent)
+        if not self._watchdog_current(identity, event):
+            return
+        if position is None:
+            self._cancel_watchdog()
+            return
+        now, previous = self._watchdog_clock(), self._watchdog_sample
+        if previous is not None and abs(position - previous[0]) < MIN_PROGRESS_SECONDS:
+            elapsed = now - previous[1]
+            if elapsed >= STALL_CONFIRMATION_SECONDS:
+                self._cancel_watchdog()
+                self._advance_from_event(
+                    identity, failed=True, expected_intent=expected_intent
+                )
+                return
+            delay = STALL_CONFIRMATION_SECONDS - elapsed
+        else:
+            self._watchdog_sample = position, now
+            delay = ACTIVE_PROGRESS_CHECK_SECONDS
+        self._schedule_watchdog(identity, delay)
 
     def _started_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
         if not identity.get("native_start_pending") or identity.get(
@@ -1892,7 +1975,8 @@ class RotatingFireplaceController:
             identity["latest_control_at"] = event["occurred_at"]
             identity["native_start_pending"] = False
             self._store()
-            self._schedule_watchdog(identity, duration + 60)
+            self._cancel_watchdog()
+            self._schedule_watchdog(identity)
 
     def _apply_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
         kind = event["event"]
@@ -1904,7 +1988,7 @@ class RotatingFireplaceController:
             if event["occurred_at"] >= identity.get("latest_control_at", 0):
                 self._advance_from_event(identity, failed=kind == "failed")
         elif kind == "watchdog":
-            self._watchdog_event(identity)
+            self._watchdog_event(identity, event)
 
     def _drain_events(self) -> None:
         with self._lock:
@@ -1952,7 +2036,7 @@ class RotatingFireplaceController:
                     self._drain_events()
                     proof = self.observe()
                     # A single bounded grace settlement may follow an event;
-                    # ongoing playback waits for native events or its end deadline.
+                    # playback waits for native events or its sparse active check.
                     if proof["state"] == "cleanup_pending" and not self._closing.wait(
                         2
                     ):
@@ -1977,8 +2061,7 @@ class RotatingFireplaceController:
         self._closing.set()
         self._cancelled.set()
         self._wake.set()
-        if self._watchdog is not None:
-            self._watchdog.cancel()
+        self._cancel_watchdog()
         self._owner.close()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
