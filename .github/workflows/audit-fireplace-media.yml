@@ -2,12 +2,13 @@ name: Audit actual fireplace recordings
 
 on:
   push:
-    branches: [main, research/fireplace-media-20261129]
+    branches: [main, research/fireplace-media-20261129, fix/fireplace-media-pagination-20261129]
     paths:
       - .github/workflows/audit-fireplace-media.yml
       - scripts/ci/audit_fireplace_media.py
       - scripts/ci/discover_fireplace_media.py
       - scripts/ci/confirm_fireplace_pairs.py
+      - scripts/ci/merge_fireplace_pages.py
       - scripts/ci/fireplace-media-candidates.json
       - tests/fireplace_media/**
   pull_request:
@@ -16,6 +17,7 @@ on:
       - scripts/ci/audit_fireplace_media.py
       - scripts/ci/discover_fireplace_media.py
       - scripts/ci/confirm_fireplace_pairs.py
+      - scripts/ci/merge_fireplace_pages.py
       - tests/fireplace_media/**
   workflow_dispatch:
 
