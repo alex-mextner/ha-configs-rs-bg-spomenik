@@ -75,6 +75,7 @@ def require_dependencies(base: Path) -> None:
     gui = Path.home() / ".local/share/chatgpt-native-ha/gui-runtime/root"
     dependencies = [
         base / "runtime/usr/bin/xfreerdp",
+        base / "runtime/usr/bin/xclip",
         Path("/usr/bin/bwrap"),
         Path("/usr/bin/xauth"),
         Path("/usr/bin/xsetroot"),
@@ -116,7 +117,10 @@ def back_up_state(base: Path, config: Path, units: Path) -> Path:
     credentials_backup.write_text(previous_credentials.stdout)
     credentials_backup.chmod(0o600)
     saved_files = {}
-    snapshot = [(base / name, name) for name in ("session.py", "run.sh", "bridge.py")]
+    snapshot = [
+        (base / name, name)
+        for name in ("session.py", "run.sh", "bridge.py", "text_clipboard.py")
+    ]
     snapshot.extend(
         [
             (config / "bridge.env", "bridge.env"),
@@ -248,13 +252,17 @@ def install(listen: str, peer: str, port: int) -> None:
     # Stop the old daemon before changing RDP settings; daemon-reload alone
     # does not move a running process into the private network namespace.
     command("systemctl", "--user", "stop", "gnome-remote-desktop.service")
-    for name in ("session.py", "run.sh"):
+    for name in ("session.py", "run.sh", "text_clipboard.py"):
         shutil.copy2(source / name, base / name)
     shutil.copy2(source.parent / "chatgpt-native/bridge.py", base / "bridge.py")
     (base / "run.sh").chmod(0o700)
     credentials, token, cert, key = provision_secrets(config)
     write_units(source, units)
     write_bridge_env(config, listen, peer, port, token)
+    with (config / "bridge.env").open("a") as handle:
+        handle.write(
+            f"CHATGPT_NATIVE_CLIPBOARD_EXECUTABLE={base}/runtime/usr/bin/xclip\n"
+        )
     command("systemctl", "--user", "daemon-reload")
     configure_rdp(credentials, cert, key)
     command(

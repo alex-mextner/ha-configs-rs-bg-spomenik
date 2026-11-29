@@ -95,6 +95,7 @@ def simulated_host(
     gui = tmp_path / ".local/share/chatgpt-native-ha/gui-runtime/root"
     for file in (
         base / "runtime/usr/bin/xfreerdp",
+        base / "runtime/usr/bin/xclip",
         gui / "usr/bin/Xvfb",
         gui / "usr/bin/x11vnc",
         gui / "usr/share/novnc/vnc.html",
@@ -173,6 +174,16 @@ def test_missing_capture_utility_is_rejected_before_service_changes(
     with pytest.raises(RuntimeError, match="dependency is absent"):
         mod.install("192.0.2.10", "192.0.2.20", 6081)
     assert calls == []
+
+
+def test_clipboard_support_is_installed_and_configured(simulated_host) -> None:
+    mod, base, config, _, _ = simulated_host
+    mod.install("192.0.2.10", "192.0.2.20", 6082)
+    assert (base / "text_clipboard.py").is_file()
+    env = (config / "bridge.env").read_text()
+    assert f"CHATGPT_NATIVE_CLIPBOARD_EXECUTABLE={base}/runtime/usr/bin/xclip\n" in env
+    assert env.count("CHATGPT_NATIVE_TOKEN_FILE=") == 1
+    assert (config / "bridge.env").stat().st_mode & 0o777 == 0o600
 
 
 def test_previous_keyring_credentials_are_preserved_privately(simulated_host) -> None:
