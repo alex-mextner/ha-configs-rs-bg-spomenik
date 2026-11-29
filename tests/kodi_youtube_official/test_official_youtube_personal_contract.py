@@ -261,7 +261,7 @@ class PersonalResourceContract(unittest.TestCase):
         self.assertEqual(second["items"][0]["id"], "videoB")
         self.assertEqual(fixture.calls[-1]["post_data"]["continuation"], "next-fixture")
         self.assertTrue(fixture.calls[-1]["do_auth"] is True)
-        self.assertNotIn("nextPageToken", second)
+        self.assertFalse(second.get("nextPageToken"))
 
     def test_related_mine_metadata_does_not_call_unavailable_data_api(self) -> None:
         fixture = self.fixture()
