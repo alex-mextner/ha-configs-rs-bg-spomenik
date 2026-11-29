@@ -8,6 +8,7 @@ on:
       - scripts/ci/record_airplay_runtime.py
       - scripts/ci/package_airplay_artifact.py
       - scripts/ci/airplay_ci_logging.py
+      - scripts/ci/__init__.py
       - scripts/host/ha_airplay_*.py
       - tests/airplay_bridge/**
       - docs/airplay-receiver-operations.md
