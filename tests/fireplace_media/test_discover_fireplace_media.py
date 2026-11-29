@@ -2,6 +2,7 @@
 """Protect candidate-only discovery and the user's 52-minute recordings."""
 
 import base64
+import copy
 import http.client
 import importlib.util
 import json
@@ -575,6 +576,147 @@ class ActualWorkflowQueueBoundary(unittest.TestCase):
         self.assertEqual(
             published["candidates"][0]["first_seen_at"], item["first_seen_at"]
         )
+
+    def discover_with_history(self, previous: dict, retry_response: object) -> tuple:
+        """Discover a new row while an existing incomplete row may be retried."""
+        index = "https://www.youtube.com/results?search_query=fireplace"
+        client = FixtureMetadata(
+            {
+                index: search_page("fresh000001"),
+                "https://www.youtube.com/watch?v=fresh000001&hl=en": watch_page(
+                    "fresh000001", initial=complete_initial()
+                ),
+                "https://www.youtube.com/watch?v=nHLrPFCkhN4&hl=en": retry_response,
+            }
+        )
+        with (
+            patch.object(discovery, "PublicMetadata", return_value=client),
+            patch.object(discovery, "index_sources", return_value=[index]),
+            patch.dict(os.environ, {"GITHUB_SHA": "9" * 40, "GITHUB_RUN_ID": "123"}),
+        ):
+            result = discovery.discover(previous, set())
+        return result, client
+
+    def publish_result(self, previous: dict, result: dict) -> dict:
+        """Pass actual discovery output through the independent write boundary."""
+        fixture = GitHubQueueFixture(previous)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            self.prepare(folder, result["candidates"])
+            (folder / "queue/fireplace-candidates.json").write_text(json.dumps(result))
+            self.execute(
+                "Append reviewed-history-preserving queue on its own branch",
+                fixture,
+                folder,
+            )
+        self.assertEqual(len(fixture.writes), 4)
+        return json.loads(fixture.writes[0][1]["content"])
+
+    def test_failed_retry_retains_last_metadata_and_still_publishes(self) -> None:
+        player = {
+            "videoDetails": {
+                "title": "Recorded fireplace room",
+                "lengthSeconds": "3154",
+                "author": "Original camera operator",
+                "channelId": "UCoperator",
+                "shortDescription": "Original location and camera information",
+            },
+            "microformat": {"playerMicroformatRenderer": {"publishDate": "2015-12-01"}},
+        }
+        item = discovery.candidate_from_metadata("nHLrPFCkhN4", player, {}, "operator")
+        item["metadata_checked_at"] = "2026-10-01T00:00:00+00:00"
+        item["notes"] = "Preserve the camera provenance question"
+        previous = {"candidates": [item]}
+        original = copy.deepcopy(previous)
+        failures = (
+            OSError("ordinary public failure"),
+            "Public page without videoDetails",
+        )
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                result, client = self.discover_with_history(previous, failure)
+                updated = result["candidates"][0]
+                for field in (
+                    "title",
+                    "uploader",
+                    "channel_id",
+                    "duration_seconds",
+                    "published_at",
+                    "source_description_sha256",
+                    "first_seen_at",
+                    "notes",
+                ):
+                    self.assertEqual(updated[field], item[field], field)
+                self.assertGreater(
+                    updated["metadata_checked_at"], item["metadata_checked_at"]
+                )
+                self.assertIn("watch_metadata_unavailable", updated["reasons"])
+                self.assertEqual(updated["verification"], item["verification"])
+                self.assertIn(
+                    "https://www.youtube.com/watch?v=nHLrPFCkhN4&hl=en",
+                    client.requested,
+                )
+                published = self.publish_result(previous, result)
+                self.assertEqual(published["candidates"], result["candidates"])
+                self.assertEqual(len(published["candidates"]), 2)
+                self.assertEqual(previous, original)
+
+    def test_incomplete_manual_rows_are_kept_without_retry_or_publish_stall(
+        self,
+    ) -> None:
+        base = self.fresh()
+        base["reasons"].append("ai_disclosure_unchecked")
+        base["metadata_checked_at"] = "2026-10-01T00:00:00+00:00"
+        base["notes"] = "Manual history must survive unchanged"
+        cases = []
+        for field in (
+            "title",
+            "uploader",
+            "channel_id",
+            "duration_seconds",
+            "published_at",
+            "source_description_sha256",
+            "discovery_origin",
+        ):
+            item = copy.deepcopy(base)
+            del item[field]
+            cases.append(("missing_" + field, item))
+        for label, field, value in (
+            ("duration_string", "duration_seconds", "52:34"),
+            ("duration_float", "duration_seconds", 3154.2),
+            ("duration_boolean", "duration_seconds", True),
+            ("reasons_null", "reasons", None),
+            ("reasons_object", "reasons", [{"note": "manual"}]),
+            ("reasons_mixed", "reasons", ["ai_disclosure_unchecked", None]),
+            (
+                "inconsistent_ai",
+                "reasons",
+                ["ai_disclosure_unchecked", "creator_ai_disclosure"],
+            ),
+            ("description_hash_missing", "source_description_sha256", None),
+            ("description_hash_invalid", "source_description_sha256", "not-a-hash"),
+        ):
+            item = copy.deepcopy(base)
+            item[field] = value
+            cases.append((label, item))
+        for label, item in cases:
+            with self.subTest(case=label):
+                previous = {"candidates": [item]}
+                original = copy.deepcopy(previous)
+                result, client = self.discover_with_history(
+                    previous, watch_page("nHLrPFCkhN4", initial=complete_initial())
+                )
+                self.assertEqual(result["candidates"][0], item)
+                self.assertNotIn(
+                    "https://www.youtube.com/watch?v=nHLrPFCkhN4&hl=en",
+                    client.requested,
+                )
+                self.assertEqual(result["last_run"]["metadata_retries"], 0)
+                published = self.publish_result(previous, result)
+                self.assertEqual(
+                    published["candidates"], [item, result["candidates"][1]]
+                )
+                self.assertEqual(previous, original)
 
     def test_discovery_cannot_publish_new_claimed_verification(self) -> None:
         item = self.fresh()
