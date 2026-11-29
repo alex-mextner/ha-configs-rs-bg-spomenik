@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy.signal import butter, resample_poly, sosfilt
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -24,6 +25,8 @@ SECONDS = 8
 PADDING = 0.5
 AUDIO_RATE = 16000
 BLOCKS = 4
+AUDIO_SUBSAMPLES = 8
+AUDIO_BANDS = ((120, 1500), (1500, 7000))
 COARSE_LIMIT = 16
 ENERGY_FLOOR = 1e-12
 
@@ -72,7 +75,7 @@ def sustained_score(a: np.ndarray, b: np.ndarray, threshold: float) -> dict[str,
     }
 
 
-def best_alignment(
+def integer_alignment(
     a: np.ndarray, b: np.ndarray, rate: float, track: str
 ) -> dict[str, Any]:
     """Refine the coarse offset while demanding sustained block agreement."""
@@ -89,6 +92,142 @@ def best_alignment(
         if score["minimum_block_correlation"] > best["minimum_block_correlation"]:
             best = {**score, "offset_samples": offset, "offset_seconds": offset / rate}
     return best
+
+
+def aligned_audio(samples: np.ndarray, rate: float, offset: float) -> np.ndarray:
+    """Return the declared eight-second segment at one refined sample offset."""
+    dense = resample_poly(samples, AUDIO_SUBSAMPLES, 1)
+    begin = round((PADDING * rate + offset) * AUDIO_SUBSAMPLES)
+    width = round(SECONDS * rate * AUDIO_SUBSAMPLES)
+    return dense[begin : begin + width]
+
+
+def fractional_audio(
+    a: np.ndarray, b: np.ndarray, score: dict[str, Any], rate: float
+) -> dict[str, Any]:
+    """Resolve codec/resampling phase to one eighth of a decoded audio sample."""
+    if "offset_samples" not in score:
+        return score
+    x = aligned_audio(a, rate, 0)
+    dense = resample_poly(b, AUDIO_SUBSAMPLES, 1)
+    center = round((PADDING * rate + score["offset_samples"]) * AUDIO_SUBSAMPLES)
+    best = {"minimum_block_correlation": -2.0, "confirmed": False}
+    for fraction in range(-AUDIO_SUBSAMPLES, AUDIO_SUBSAMPLES + 1):
+        start = center + fraction
+        y = dense[start : start + len(x)]
+        if len(x) != len(y):
+            continue
+        refined = sustained_score(x, y, 0.985)
+        if refined["minimum_block_correlation"] > best["minimum_block_correlation"]:
+            offset = score["offset_samples"] + fraction / AUDIO_SUBSAMPLES
+            best = {
+                **refined,
+                "offset_samples": offset,
+                "offset_seconds": offset / rate,
+            }
+    return {
+        **best,
+        "fractional_sample_resolution": 1 / AUDIO_SUBSAMPLES,
+        "decoded_sample_rate": rate,
+        "interpolated_sample_rate": rate * AUDIO_SUBSAMPLES,
+    }
+
+
+def filtered_band(
+    samples: np.ndarray, rate: float, band: tuple[int, int]
+) -> np.ndarray:
+    """Isolate an acoustic frequency band to exclude a shared low room tone."""
+    sections = butter(4, band, btype="bandpass", fs=rate, output="sos")
+    return sosfilt(sections, samples)
+
+
+def audio_band_checks(
+    a: np.ndarray, b: np.ndarray, score: dict[str, Any], rate: float
+) -> dict[str, Any]:
+    """Require sustained agreement in two separate crackle frequency bands."""
+    checks = {}
+    for band in AUDIO_BANDS:
+        x = aligned_audio(filtered_band(a, rate, band), rate, 0)
+        y = aligned_audio(
+            filtered_band(b, rate, band), rate, score.get("offset_samples", 0)
+        )
+        count = min(len(x), len(y))
+        checks[f"{band[0]}-{band[1]}Hz"] = sustained_score(x[:count], y[:count], 0.985)
+    return checks
+
+
+def best_alignment(
+    a: np.ndarray, b: np.ndarray, rate: float, track: str
+) -> dict[str, Any]:
+    """Refine audio timing and require broadband evidence beyond a common hum."""
+    score = integer_alignment(a, b, rate, track)
+    if track != "audio_analysis":
+        return score
+    refined = fractional_audio(a, b, score, rate)
+    bands = audio_band_checks(a, b, refined, rate)
+    return {
+        **refined,
+        "integer_minimum_block_correlation": score["minimum_block_correlation"],
+        "broadband_confirmed": refined["confirmed"],
+        "frequency_bands": bands,
+        "confirmed": refined["confirmed"]
+        and all(v["confirmed"] for v in bands.values()),
+    }
+
+
+def signal_envelopes(signals: list[np.ndarray]) -> list[np.ndarray]:
+    """Reduce each waveform to the same 1200 peak-amplitude bins."""
+    return [
+        np.array([np.max(np.abs(part)) for part in np.array_split(s, 1200)])
+        for s in signals
+    ]
+
+
+def draw_signals(
+    draw: ImageDraw.ImageDraw, signals: list[np.ndarray], baseline: int, amplitude: int
+) -> None:
+    """Draw paired signals with a common scale and fixed blue/orange colors."""
+    peak = max(float(np.max(np.abs(s))) for s in signals)
+    colors = [(68, 190, 255), (255, 160, 64)]
+    for signal, color in zip(signals, colors, strict=True):
+        positions = np.linspace(0, len(signal) - 1, 1200).astype(int)
+        points = [
+            (40 + i, baseline - amplitude * float(signal[j]) / max(peak, 1e-12))
+            for i, j in enumerate(positions)
+        ]
+        draw.line(points, fill=color, width=1)
+
+
+def audio_pair_sheet(
+    a: np.ndarray, b: np.ndarray, score: dict[str, Any], rate: float, path: Path
+) -> None:
+    """Plot aligned crackle envelopes and a short waveform from actual audio."""
+    picture = Image.new("RGB", (1280, 620), (15, 18, 22))
+    draw = ImageDraw.Draw(picture)
+    for row, band in enumerate(AUDIO_BANDS):
+        signals = [
+            aligned_audio(filtered_band(a, rate, band), rate, 0),
+            aligned_audio(
+                filtered_band(b, rate, band), rate, score.get("offset_samples", 0)
+            ),
+        ]
+        top = row * 200 + 30
+        draw.text(
+            (20, top - 20),
+            f"{band[0]}-{band[1]} Hz | 8s peak envelope | A blue / B orange",
+            fill="white",
+        )
+        draw_signals(draw, signal_envelopes(signals), top + 140, 130)
+        for second in range(0, SECONDS + 1, 2):
+            draw.text((40 + second * 150, top + 145), str(second) + "s", fill="white")
+    size = round(0.08 * rate * AUDIO_SUBSAMPLES)
+    draw.text(
+        (20, 415),
+        "Aligned high-band first 80ms waveform | common scaling",
+        fill="white",
+    )
+    draw_signals(draw, [s[:size] for s in signals], 510, 70)
+    picture.save(path, quality=90)
 
 
 def load_auditor() -> ModuleType:
@@ -249,8 +388,21 @@ def verify_match(
     )
     if track == "audio_analysis":
         result["audio_filter"] = (
-            "two cascaded 120Hz high-pass filters; decoded mono at16kHz"
+            "two cascaded 120Hz high-pass filters; decoded mono at16kHz; "
+            "1/8-sample phase alignment; separate 120-1500Hz and 1500-7000Hz checks"
         )
+        path = (
+            context.output
+            / "review"
+            / (
+                context.source.parent.name
+                + "-"
+                + str(match["lag_seconds"])
+                + "-audio-pairs.jpg"
+            )
+        )
+        audio_pair_sheet(a, b, result, rate, path)
+        result["audio_pair_sheet"] = path.name
     else:
         path = (
             context.output

@@ -531,7 +531,7 @@ def validate_input_files(items: list[dict[str, Any]], directory: Path) -> list[P
 
 
 def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -> Path:
-    """Copy an explicitly declared continuous prefix without changing its source."""
+    """Select a precise prefix with lossless analysis codecs; preserve the source."""
     span = candidate.get("source_range_seconds")
     if span is None:
         return source
@@ -544,7 +544,7 @@ def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -
         raise ValueError(message)
     selected = source.with_name("selected-prefix.mkv")
     run(
-        "copy-declared-prefix",
+        "render-lossless-declared-prefix",
         [
             *ffmpeg(),
             "-i",
@@ -555,19 +555,25 @@ def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -
             "0:v:0",
             "-map",
             "0:a:0",
-            "-c",
-            "copy",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "0",
+            "-c:a",
+            "flac",
             str(selected),
         ],
         output,
-        120,
+        600,
     )
     report(
         {
             "source_range_seconds": span,
             "parent_source_sha256": sha256(source),
             "selected_sha256": sha256(selected),
-            "reencoded": False,
+            "lossless_analysis_reencode": True,
         }
     )
     return selected
