@@ -323,6 +323,7 @@ class RotatingFireplaceController:
         self._auto_idle_repeat = None
         self._required_file = None
         self._session_recoveries = 0
+        self._recovery_control = None
         self._active = self._pending = self._matched = self._target = None
         self._last_source = self._load_error = None
         self._last_time = self._last_title = self._progress = None
@@ -680,6 +681,7 @@ class RotatingFireplaceController:
             self._check_deadline(deadline)
             self._check_fallback_intent(deadline)
             self._check_required_file(deadline)
+            self._check_recovery_speed(deadline)
             self._check_deadline(deadline)
         except Exception:
             self._reset_prepared_open()
@@ -719,6 +721,23 @@ class RotatingFireplaceController:
         if not isinstance(raw, str) or file_hash(raw) not in self._required_file:
             error_message = "playback_changed"
             raise self.Error(error_message)
+
+    def _check_recovery_speed(self, deadline: float) -> None:
+        if self._automatic_epoch is None or self._required_file is None:
+            return
+        values = self._rpc(
+            "Player.GetProperties",
+            {"playerid": 1, "properties": ["repeat", "speed"]},
+            deadline,
+        )
+        if (
+            not isinstance(values, dict)
+            or values.get("repeat") != "off"
+            or type(values.get("speed")) not in {int, float}
+            or values["speed"] != 1
+        ):
+            error_message = "automatic_playback_suspended"
+            raise self.NotDispatched(error_message)
 
     def _check_fallback_intent(self, deadline: float) -> None:
         if self._fallback_repeat is None:
@@ -1678,9 +1697,7 @@ class RotatingFireplaceController:
                     return {"accepted": False}
                 self._manual_epoch += 1
                 # Manual control during preparation wins before the next Open.
-                if self._launching and not self._opening:
-                    self._cancelled.set()
-                    self._write_generation(str(uuid4()))
+                self._fence_preparation_control(identity, event["event"])
         try:
             self._events.put_nowait(dict(event))
         except queue.Full as error:
@@ -1692,6 +1709,14 @@ class RotatingFireplaceController:
         if not self._launch_admitted:
             self.start_monitor()
         return {"accepted": True}
+
+    def _fence_preparation_control(self, identity: dict[str, Any], kind: str) -> None:
+        if not self._launching or self._opening:
+            return
+        if identity is self._advancing_from and kind not in MANUAL_EVENTS:
+            self._recovery_control = self._intent_seq, self._manual_epoch
+        self._cancelled.set()
+        self._write_generation(str(uuid4()))
 
     def _cancel_watchdog(self, *, reset_sample: bool = True) -> None:
         if self._watchdog is not None:
@@ -1729,7 +1754,7 @@ class RotatingFireplaceController:
         }
 
         def wake() -> None:
-            if self._closing.is_set():
+            if not self._watchdog_current(identity, event):
                 return
             with suppress(queue.Full):
                 self._events.put_nowait(event)
@@ -1775,6 +1800,7 @@ class RotatingFireplaceController:
                     if proof.get("owned")
                     and proof.get("file_matches")
                     and proof.get("repeat") == "off"
+                    and proof.get("state") == "playing"
                     else None
                 )
             identity["autoplay_armed"] = False
@@ -1801,6 +1827,66 @@ class RotatingFireplaceController:
         finally:
             self._transition_intent = None
 
+    def _recovery_restore_allowed(
+        self, identity: dict[str, Any], sequence: int, epoch: int
+    ) -> bool:
+        return (
+            identity is self._active
+            and self._pending is None
+            and self._intent_seq == sequence
+            and not self._stop_requested
+            and not self._closing.is_set()
+            and not self._launch_admitted
+            and not self._opening
+            and not identity.get("manual_intervened")
+            and (
+                self._manual_epoch == epoch
+                or self._recovery_control == (sequence, self._manual_epoch)
+            )
+        )
+
+    def _restore_recovery_owner(
+        self, identity: dict[str, Any], sequence: int, epoch: int
+    ) -> None:
+        """Keep a pre-Open pause/seek on its exact old lease available for resume."""
+        if not self._recovery_restore_allowed(identity, sequence, epoch):
+            return
+        try:
+            generation = json.loads(self._generation.read_text())
+            if (
+                generation.get("intent_seq") != sequence
+                or generation.get("cancelled") is not False
+            ):
+                return
+            proof = self._owner.observe()
+            if (
+                not proof["owned"]
+                or not proof["file_matches"]
+                or proof.get("repeat") != "off"
+                or (
+                    proof["state"] != "paused"
+                    and self._recovery_control != (sequence, self._manual_epoch)
+                )
+            ):
+                return
+            with self._cancel_lock:
+                if (
+                    not self._recovery_restore_allowed(identity, sequence, epoch)
+                    or json.loads(self._generation.read_text()) != generation
+                ):
+                    return
+                self._write_generation(identity["attempt_id"])
+                identity.update(
+                    autoplay_armed=True, autoplay_paused=proof["state"] == "paused"
+                )
+                self._failed_request = False
+                self._store()
+                self._cancelled.clear()
+            if proof["state"] == "playing":
+                self._schedule_watchdog(identity)
+        except Exception:  # noqa: BLE001 - uncertain ownership never grants continuation.
+            return
+
     def _advance_from_event(
         self,
         identity: dict[str, Any],
@@ -1816,6 +1902,7 @@ class RotatingFireplaceController:
         ):
             return
         self._advancing_from = identity
+        self._recovery_control = None
         try:
             automatic = self._settle_event_end(
                 identity, failed=failed, expected_intent=expected_intent
@@ -1846,13 +1933,20 @@ class RotatingFireplaceController:
                 )
                 self._publish(value)
                 return
-            self.start(
-                "auto-" + uuid4().hex,
-                automatic=automatic,
-                require_owned=owned_recovery,
-                intent_id=identity.get("intent_id") or identity["request_id"],
-            )
+            try:
+                self.start(
+                    "auto-" + uuid4().hex,
+                    automatic=automatic,
+                    require_owned=owned_recovery,
+                    intent_id=identity.get("intent_id") or identity["request_id"],
+                )
+            finally:
+                if owned_recovery:
+                    self._restore_recovery_owner(
+                        identity, automatic[0] + 1, automatic[1]
+                    )
         finally:
+            self._recovery_control = None
             self._advancing_from = self._delivery_ended = None
             self._publish_delivery()
 
