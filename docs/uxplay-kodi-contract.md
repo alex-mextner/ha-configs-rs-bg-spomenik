@@ -14,9 +14,9 @@ Debian trixie container digest and CI-only AAC-ELD fixture encoder are pinned in
 `scripts/ci/uxplay-kodi-source.json`.
 
 The target is an Odroid N2 running ARM64 Debian 13 / Armbian trixie. The
-2026-11-29 read-only inventory found no installed GStreamer runtime packages;
-the built artifact therefore includes an actual package and shared-library
-closure. Do not infer target readiness from a successful CI build.
+built artifact includes an actual package and shared-library closure. Check
+that closure against the installed target packages and loader before activation;
+a successful CI build does not establish target readiness.
 
 The native workflow uses a genuine `ubuntu-24.04-arm` runner, a digest-pinned
 Debian container, two CPUs, four GiB memory, two build jobs and a 20-minute job
@@ -66,6 +66,8 @@ claiming output AAC-LC support.
 [`mpegtsmux`](https://gstreamer.freedesktop.org/documentation/mpegtsmux/mpegtsmux.html)
 produces one MPEG-TS timeline. `h264parse config-interval=-1` repeats SPS/PPS at
 IDR frames, and PAT/PMT repeat every 9,000 ticks of the muxer's 90 kHz clock.
+The output pad marks only actual IDR access units as random-access points;
+non-IDR I-frames remain in the stream but cannot replace a decoder join point.
 This lets a bounded relay retain or join useful media without needing the
 receiver's first packet forever. There is no video decoder, display sink,
 ALSA/Pulse output or global volume control in this pipeline.
@@ -78,7 +80,7 @@ an IPC failure. An ordinary session end does not require a receiver restart.
 
 Repeated H.264 negotiation preserves the live video state. The bounded audio branch is prepared only after accepted video, with inactive mux pads ignored; an initial AAC-LC or AAC-ELD format arriving later therefore keeps the same video session and source clock. Replacing an already known audio format may still require a new session. Video-only and audio-only behavior are tested separately.
 
-A native pipeline ERROR ends its output once. The next upstream video callback tears down the failed pipeline outside the streaming thread, retains negotiated parameter sets and waits for the next real IDR before creating a new session. Recovery does not pretend that a previously failed output continued uninterrupted. The CI-only failure entry posts an actual GStreamer bus ERROR and is absent from the production receiver target.
+A native pipeline ERROR ends its output once. The next upstream video callback tears down the failed pipeline outside the streaming thread, retains negotiated parameter sets and waits for the next real IDR before creating a new session. Recovery permits at most two replacement pipelines per physical connection. A third failure closes the private transport and leaves restart/backoff to the supervisor; no later IDR creates a pipeline on that closed transport. The counter resets only at connection end or a new authenticated transport initialization. Recovery does not pretend that a previously failed output continued uninterrupted. The CI-only failure entry posts an actual GStreamer bus ERROR and is absent from the production receiver target.
 
 ## Private protocol
 
@@ -93,6 +95,8 @@ written as 16 lowercase hexadecimal characters in control messages.
 | `J` + JSON start | `event`, `protocol:1`, `session`, `video_codec:"h264"`, `audio_codec:"aac"` or `"none"`, and `audio_input_ct:4`, `8` or `0`. |
 | `T` + binary | Eight-byte big-endian session identifier followed by 188-byte MPEG-TS packets. |
 | `J` + JSON control | `event:"pause"`, `"resume"` or `"end"`, `protocol:1` and the exact `session`. |
+
+The START audio fields describe the format known when START was sent. A later supported audio negotiation may add AAC to that same session without changing its identifier.
 
 A `T` payload contains at most 60,160 bytes of media, for a maximum datagram
 size of 60,169 bytes. Every transport packet must have the MPEG-TS sync byte and
@@ -137,7 +141,7 @@ versions. `native-tests.log` preserves the actual fixture results. The source
 archives, receiver, fixture binaries, source manifest, renderer, patch and
 receipt are mandatory components of a successful native artifact.
 
-The follow-up controls also cover repeated H.264 negotiation with one IDR, late AAC-LC and AAC-ELD setup, video without audio, and recovery after an actual bus ERROR. Paired immediate and delayed HTTP subscriptions decode the same native mux independently, verifying a recent GOP and aligned audio/video after the late join. Process-boundary controls reject joins after keyframe eviction and invalid program-table CRCs.
+The follow-up controls also cover repeated H.264 negotiation with one IDR, late AAC-LC and AAC-ELD setup, video without audio, and recovery after an actual bus ERROR. Paired immediate and delayed HTTP subscriptions decode the same native mux independently, verifying a recent GOP and aligned audio/video after the late join. Process-boundary controls reject joins after keyframe eviction and invalid program-table CRCs. Further encoded open-GOP controls distinguish non-IDR I-frames from actual join points; five repeated real bus errors verify the finite recovery budget, and the isolated process proves that an exhausted cancellation is rechecked and removed only after a fresh acknowledgement.
 
 Final acceptance requires the combined native-to-relay-to-HTTP fixture, the
 media-owner cancellation tests, normal review gates, package closure on the

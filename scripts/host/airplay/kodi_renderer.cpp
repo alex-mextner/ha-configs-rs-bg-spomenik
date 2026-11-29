@@ -25,6 +25,7 @@ namespace {
 const size_t KODI_MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const size_t KODI_MAX_TS_PAYLOAD = 320 * 188;
 const size_t KODI_MAX_PARAMETER_SET = 65536;
+const unsigned int KODI_MAX_PIPELINE_RECOVERIES = 2;
 std::mutex state_lock;
 std::mutex transport_lock;
 int transport_fd = -1;
@@ -59,6 +60,7 @@ bool waiting_keyframe = true;
 bool paused = false;
 unsigned char audio_ct = 0;
 unsigned short audio_samples = 0;
+unsigned int pipeline_failures = 0;
 std::vector<unsigned char> sps, pps;
 
 bool private_socket(const char *path) {
@@ -72,6 +74,21 @@ void close_transport() {
     shutdown(transport_fd, SHUT_RDWR);
     close(transport_fd);
     transport_fd = -1;
+}
+
+bool transport_available() {
+    std::lock_guard<std::mutex> guard(transport_lock);
+    return transport_fd >= 0;
+}
+
+bool allow_pipeline_recovery() {
+    if (++pipeline_failures <= KODI_MAX_PIPELINE_RECOVERIES) return true;
+    // This physical sender has exhausted its recovery budget. Closing the
+    // private transport lets the supervised receiver restart with backoff.
+    std::lock_guard<std::mutex> guard(transport_lock);
+    close_transport();
+    g_printerr("Kodi media recovery budget exhausted\n");
+    return false;
 }
 
 bool send_packet(const void *data, size_t length) {
@@ -184,9 +201,19 @@ GstPadProbeReturn parsed_video(GstPad *pad, GstPadProbeInfo *info, gpointer opaq
     }
     if (caps) gst_caps_unref(caps);
     GstMapInfo map {};
+    bool idr = false;
     if (width > 0 && height > 0 && gst_buffer_map(buffer, &map, GST_MAP_READ)) {
-        if (has_idr(map.data, map.size)) out->keyframe = true;
+        idr = has_idr(map.data, map.size);
+        if (idr) out->keyframe = true;
         gst_buffer_unmap(buffer, &map);
+    }
+    if (!idr) {
+        // h264parse also marks non-IDR I-slices as non-delta. They cannot
+        // initialize a fresh decoder, so do not advertise them as TS RAPs.
+        buffer = gst_buffer_make_writable(buffer);
+        GST_PAD_PROBE_INFO_DATA(info) = buffer;
+        if (!buffer) return GST_PAD_PROBE_DROP;
+        GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT);
     }
     return GST_PAD_PROBE_OK;
 }
@@ -221,6 +248,12 @@ void stop_media() {
     gst_object_unref(media.pipeline);
     media = Media();
     waiting_keyframe = true;
+}
+
+bool recover_failed_pipeline() {
+    if (!media.output || !media.output->failed) return true;
+    stop_media();
+    return allow_pipeline_recovery();
 }
 
 void set_caps(GstElement *source, const char *description) {
@@ -386,6 +419,7 @@ int kodi_renderer_init(const char *socket_path) {
         return -1;
     }
     transport_fd = fd;
+    pipeline_failures = 0;
     const char hello[] = "J{\"event\":\"idle\",\"protocol\":1}";
     return send_packet(hello, sizeof(hello) - 1) ? 0 : -1;
 }
@@ -418,11 +452,14 @@ void kodi_renderer_video(const unsigned char *data, int length, uint64_t timesta
     if (!video_allowed || paused) return;
     // Teardown belongs on the upstream callback thread, never the streaming
     // bus callback. Retain negotiated parameters and recover at the next IDR.
-    if (media.output && media.output->failed) stop_media();
+    if (!recover_failed_pipeline() || !transport_available()) return;
     const bool idr = inspect_video(data, static_cast<size_t>(length));
     if (sps.empty() || pps.empty() || (waiting_keyframe && !idr)) return;
     if (!timestamp) return;
-    if (!media.pipeline && !create_pipeline(timestamp)) return;
+    if (!media.pipeline && !create_pipeline(timestamp)) {
+        allow_pipeline_recovery();
+        return;
+    }
     if (timestamp < media.last_video || media.output->failed) return;
     waiting_keyframe = false;
     media.last_video = timestamp;
@@ -472,6 +509,7 @@ void kodi_renderer_end() {
     std::lock_guard<std::mutex> guard(state_lock);
     stop_media();
     video_allowed = false;
+    pipeline_failures = 0;
     audio_ct = 0;
     paused = false;
     sps.clear();

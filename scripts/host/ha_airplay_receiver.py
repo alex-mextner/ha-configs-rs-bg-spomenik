@@ -55,6 +55,8 @@ _MAX_RETIRED_SESSIONS = 128
 _MAX_HOST_FAILURES = 2
 _MAX_STOP_ATTEMPTS = 4
 _STOP_DELAYS = (1.0, 2.0, 4.0)
+_STOP_RECHECK_SECONDS = 60.0
+_STOP_RECHECK_SPACING = 5.0
 _MAX_PENDING_STOPS = 128
 _HOST_TIMEOUT = 4.0
 _SHUTDOWN_SECONDS = 4.0
@@ -379,6 +381,7 @@ class HostActions:
         self.closing = False
         self.close_deadline = 0.0
         self.after_stop = False
+        self.next_stop_recheck = 0.0
         self.next_poll = time.monotonic() + _POLL_SECONDS
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), NoRedirect()
@@ -423,20 +426,33 @@ class HostActions:
             if control is not None:
                 return control
         now = time.monotonic()
-        for pending in self.pending_stops.values():
-            if not pending.exhausted and pending.due <= now:
-                pending.attempts += 1
-                pending.due = float("inf")
-                self.after_stop = True
-                return "stop", pending.session
-        return self._pending_control()
+        pending = next(
+            (
+                item
+                for item in self.pending_stops.values()
+                if self._stop_due(item) <= now
+            ),
+            None,
+        )
+        if pending is None:
+            return self._pending_control()
+        if pending.exhausted:
+            self.next_stop_recheck = now + _STOP_RECHECK_SPACING
+            self.pending_stops.move_to_end(pending.session.nonce)
+        pending.attempts += 1
+        pending.due = float("inf")
+        self.after_stop = True
+        return "stop", pending.session
+
+    def _stop_due(self, pending: StopRequest) -> float:
+        if not pending.exhausted:
+            return pending.due
+        if self.closing:
+            return float("inf")
+        return max(pending.due, self.next_stop_recheck)
 
     def _wait_delay(self, active: StreamSession | None, now: float) -> float | None:
-        due = [
-            pending.due
-            for pending in self.pending_stops.values()
-            if not pending.exhausted
-        ]
+        due = [self._stop_due(pending) for pending in self.pending_stops.values()]
         if self.closing:
             due.append(self.close_deadline)
         elif active is not None:
@@ -506,6 +522,7 @@ class HostActions:
                 )
             elif pending.attempts >= _MAX_STOP_ATTEMPTS:
                 pending.exhausted = True
+                pending.due = time.monotonic() + _STOP_RECHECK_SECONDS
                 _LOG.warning(
                     "stage=host_stop_unconfirmed attempts=%d", pending.attempts
                 )
