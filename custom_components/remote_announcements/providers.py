@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Alex Ultra
 """Yandex Dialogs preparation, with no synthesis or uploads on route changes."""
 
 from __future__ import annotations
@@ -52,6 +53,11 @@ def dialogs_tag(settings: dict[str, Any], key: str) -> str:
 
 def dialogs_command(settings: dict[str, Any], key: str) -> dict[str, Any]:
     """Use the native repeat-phrase command for one verified cached audio tag."""
+    return native_text_command(dialogs_tag(settings, key))
+
+
+def native_text_command(text: str) -> dict[str, Any]:
+    """Build the existing native repeat-phrase transport for a bounded phrase."""
     return {
         "command": "serverAction",
         "serverActionEventPayload": {
@@ -64,7 +70,7 @@ def dialogs_command(settings: dict[str, Any], key: str) -> dict[str, Any]:
                         {
                             "type": "string",
                             "name": "phrase_to_repeat",
-                            "value": dialogs_tag(settings, key),
+                            "value": text,
                         }
                     ],
                 },
