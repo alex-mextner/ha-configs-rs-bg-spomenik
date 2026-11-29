@@ -139,6 +139,8 @@ def parse_request_id(query: str) -> str:
 
 def parse_route(query: str) -> tuple[str, str | None]:
     """Select only the fixed fireplace, cast, or explicit connection route."""
+    if query in {"", "?"}:
+        return "connect", None
     try:
         if len(query) > MAX_QUERY_LENGTH:
             raise ValueError  # noqa: TRY301 - normalize malformed plugin input

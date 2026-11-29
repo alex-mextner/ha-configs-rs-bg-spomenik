@@ -8,7 +8,7 @@ import math
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from urllib.request import Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 
 from ha_youtube_cast import CastRejected, reject
 from ha_youtube_cast_backend import NoRedirect
@@ -228,7 +228,7 @@ class PowerGate:
         self._connect = connect or _connect
         self._refresh = refresh or self._refresh_entities
         self.available = connect is not None or available()
-        self.opener = build_opener(NoRedirect())
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def ready(self) -> bool:
         """Check installed transport capability without opening any connection."""

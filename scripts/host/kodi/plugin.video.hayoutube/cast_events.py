@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
 MANIFEST_BASE = "http://172.20.0.1:8787/kodi/cast/manifest?request_id="
@@ -150,7 +150,9 @@ def post_event(config: Path, event: dict[str, str]) -> bool:
         headers={"Content-Type": "application/json", "X-HA-Host-Token": token},
     )
     try:
-        with build_opener(NoRedirect()).open(request, timeout=2) as response:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(
+            request, timeout=2
+        ) as response:
             value: Any = json.loads(response.read(4097))
     except HTTPError as error:
         if error.code == CONFLICT_STATUS:

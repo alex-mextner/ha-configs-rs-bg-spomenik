@@ -19,7 +19,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
 
 from ha_youtube_cast import (
@@ -926,7 +926,7 @@ class BridgeBackend:
             or any(ch in self.token for ch in "\r\n")
         ):
             reject("bridge_token_invalid")
-        self.opener = build_opener(NoRedirect())
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def _call(
         self, route: str, payload: dict[str, Any] | None = None
