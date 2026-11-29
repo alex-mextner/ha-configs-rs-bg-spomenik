@@ -192,6 +192,33 @@ ownership only from the matching confirmed Kodi shutdown result. A newer human
 intent invalidates an older shutdown completion; no media RPC is performed by
 this local settlement. Existing favorite/normal/exclude meanings are unchanged.
 
+
+### Local file verification receipts
+
+Approved local files keep their expected SHA256 in the reviewed catalog. The
+controller hashes the complete file on a cache miss, with the existing preparation
+deadline and cancellation checks. It records successful verification privately in
+`fireplace-media-cache.json`, bounded to 64 entries and 64 KiB. Reuse requires the
+same expected digest, device, inode, byte count, nanosecond modification time and
+nanosecond change time. A missing, unreadable, oversized, symlinked or nonprivate
+receipt causes another full verification. This receipt cannot admit a catalog
+candidate or substitute for media provenance review.
+
+The resolver checks the open descriptor and final path after hashing; the launch
+checks the path identity again immediately before `Player.Open`. Replacement or
+mutation requires new verification and cannot use the previous attestation.
+Cancelled, expired or partial reads never create a successful receipt. The private
+atomic cache survives a bridge restart, while history, preferences and ownership
+remain separate. A coordinated install may warm this cache by calling the same
+reviewed verifier on the actual installed bytes before starting the bridge; a
+record copied from an earlier deployment digest is not a valid warm-up.
+
+During native startup, a transient properties-read exception after the repeat
+command's acknowledgement retries the complete read-only player/item/properties
+snapshot in the remaining native budget. It does not repeat `Player.Open` or
+`Player.SetRepeat`. Foreign playback, native stop, cancellation and definite
+malformed state retain their existing terminal guards.
+
 ## Phone-enabled host dependency closure
 
 The standalone fireplace file list above is not the installation list for the

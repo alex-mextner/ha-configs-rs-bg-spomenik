@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import stat
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -159,3 +161,100 @@ class SourcePolicy:
             raise ValueError(error_message)
         self.preferences[content] = value
         self.save()
+
+
+LOCAL_CACHE_BYTES = 65536
+LOCAL_CACHE_MODE = 0o600
+LOCAL_CACHE_ENTRIES = 64
+LOCAL_STAMP_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+
+
+def local_stamp(info: os.stat_result) -> dict[str, int]:
+    """Bind verified bytes to the filesystem's full change identity."""
+    return {name: getattr(info, name) for name in LOCAL_STAMP_FIELDS}
+
+
+def local_identity_matches(path: Path, expected: dict[str, int]) -> bool:
+    """Reject replacements, symlinks and any changes since the digest read."""
+    try:
+        info = path.lstat()
+        return stat.S_ISREG(info.st_mode) and local_stamp(info) == expected
+    except OSError:
+        return False
+
+
+class LocalAssetCache:
+    """Reuse exact byte verification only from a bounded private local receipt."""
+
+    def __init__(
+        self, path: Path, writer: Callable[[Path, dict[str, Any]], None]
+    ) -> None:
+        """Use the controller's established durable private JSON writer."""
+        self.path, self.writer = path, writer
+
+    def _private_parent(self) -> bool:
+        try:
+            info = self.path.parent.lstat()
+        except OSError:
+            return False
+        return (
+            stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.geteuid()
+            and info.st_mode & 0o022 == 0
+        )
+
+    @staticmethod
+    def _private_file(info: os.stat_result) -> bool:
+        return (
+            stat.S_ISREG(info.st_mode)
+            and stat.S_IMODE(info.st_mode) == LOCAL_CACHE_MODE
+            and info.st_uid == os.geteuid()
+            and info.st_nlink == 1
+            and info.st_size <= LOCAL_CACHE_BYTES
+        )
+
+    def _read(self) -> dict[str, Any]:
+        if not self._private_parent():
+            return {}
+        try:
+            descriptor = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, "rb") as stream:
+                if not self._private_file(os.fstat(stream.fileno())):
+                    return {}
+                raw = stream.read(LOCAL_CACHE_BYTES + 1)
+            if len(raw) > LOCAL_CACHE_BYTES:
+                return {}
+            value = json.loads(raw)
+        except (OSError, ValueError):
+            return {}
+        entries = (
+            value.get("entries")
+            if isinstance(value, dict) and value.get("version") == 1
+            else None
+        )
+        return (
+            entries
+            if isinstance(entries, dict) and len(entries) <= LOCAL_CACHE_ENTRIES
+            else {}
+        )
+
+    def verified(self, path: Path, digest: str, stamp: dict[str, int]) -> bool:
+        """Accept only a complete expected-digest and filesystem-identity match."""
+        return self._read().get(str(path)) == {"sha256": digest, "stamp": stamp}
+
+    def remember(self, path: Path, digest: str, stamp: dict[str, int]) -> None:
+        """Persist successful verification; cache failures never replace hashing."""
+        if not self._private_parent():
+            return
+        entries = self._read()
+        entries.pop(str(path), None)
+        entries[str(path)] = {"sha256": digest, "stamp": stamp}
+        entries = dict(list(entries.items())[-LOCAL_CACHE_ENTRIES:])
+        value = {"version": 1, "entries": entries}
+        while entries and len(json.dumps(value).encode()) > LOCAL_CACHE_BYTES:
+            entries.pop(next(iter(entries)))
+        try:
+            self.writer(self.path, value)
+        except (OSError, ValueError, TypeError):
+            # This is an optional performance receipt, never admission evidence.
+            return
