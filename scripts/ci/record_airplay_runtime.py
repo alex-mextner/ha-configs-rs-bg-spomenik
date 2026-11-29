@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
 from pathlib import Path
+
+_LOG = logging.getLogger(__name__)
 
 PLUGINS = (
     "appsrc",
@@ -66,9 +69,11 @@ def record() -> None:
     """Persist plugin checks and exact runtime package versions beside the artifact."""
     output = Path(os.environ["UXPLAY_OUTPUT"])
     binary = output / "uxplay"
+    _LOG.info("stage=elf_dependencies binary=uxplay")
     elf_listing, dependencies = linked_files(binary)
     plugins = {}
     for name in PLUGINS:
+        _LOG.info("stage=plugin_dependencies plugin=%s", name)
         listing = checked(["gst-inspect-1.0", name])
         match = re.search(r"^\s+Filename\s+(\S+)", listing, re.MULTILINE)
         if match is None:
@@ -84,6 +89,7 @@ def record() -> None:
         }
     owners = {package_owner(path) for path in dependencies}
     owners.add("avahi-daemon")
+    _LOG.info("stage=package_receipt owners=%d plugins=%d", len(owners), len(plugins))
     packages = checked(
         ["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\n", *sorted(owners)]
     )
@@ -100,4 +106,6 @@ def record() -> None:
 
 
 if __name__ == "__main__":
-    record()
+    from airplay_ci_logging import run
+
+    raise SystemExit(run("airplay-runtime-closure", record))

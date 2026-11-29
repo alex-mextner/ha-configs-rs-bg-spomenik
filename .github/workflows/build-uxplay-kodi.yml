@@ -7,6 +7,11 @@ on:
       - scripts/ci/prepare_airplay_eld_fixture.py
       - scripts/ci/record_airplay_runtime.py
       - scripts/ci/package_airplay_artifact.py
+      - scripts/ci/airplay_ci_logging.py
+      - scripts/host/ha_airplay_*.py
+      - tests/airplay_bridge/**
+      - docs/airplay-receiver-operations.md
+      - .github/workflows/test-airplay-relay.yml
       - scripts/host/airplay/**
       - tests/airplay/**
       - docs/uxplay-kodi-contract.md
@@ -192,6 +197,13 @@ jobs:
         run: |
           set -Eeuo pipefail
           python3 -m unittest discover -s tests/airplay -p 'test_*.py' -v 2>&1 | tee "$UXPLAY_OUTPUT/native-tests.log"
+      - name: Exercise isolated relay process boundaries
+        shell: bash
+        env:
+          UXPLAY_OUTPUT: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -Eeuo pipefail
+          python3 -m unittest discover -s tests/airplay_bridge -p 'test_*.py' -v 2>&1 | tee "$UXPLAY_OUTPUT/relay-process-tests.log"
       - name: Record successful actual native callback verification
         env:
           UXPLAY_OUTPUT: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}

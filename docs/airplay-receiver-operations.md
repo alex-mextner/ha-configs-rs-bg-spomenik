@@ -37,10 +37,44 @@ Do not put the token in git, command-line arguments or logs. The systemd unit cr
 
 Native runtime dependencies are those recorded by the ARM64 build's ELF and GStreamer plugin receipts. Install those runtime packages after checking the target package transaction. Building a binary alone does not make this closure complete.
 
+## Automatic diagnostics
+
+The relay initializes logging before reading its configuration. Each invocation
+prints its private `/tmp/ha-airplay-<timestamp>-<unique>/run.log` path at startup
+and completion, with timestamps, safe lifecycle stages, exit status and elapsed
+time. The runtime log rotates at 512 KiB with two backups. It does not record the
+private configuration, tokens, stream URLs or packet payloads. Error records
+include the exception class and source frames without raw exception text.
+
+The systemd unit uses `PrivateTmp`; while the service is running, its exact log
+can be read through `/proc/<MainPID>/root/tmp/...` by the operator. Journald also
+receives the same safe progress. Temporary logs are not permanent storage.
+
+CI source preparation, dependency recording and packaging also create private
+per-run logs automatically. The delivery retains the source, runtime-closure and
+packaging logs, native test log and relay process test log. No manual shell
+redirection is required from the person running these scripts.
+
+## Complete distribution
+
+`artifact-manifest.json` binds immutable contents to the repository commit and
+records the verified native-to-HTTP and relay-process boundaries. A verified
+build fails packaging if required files are missing. The distribution includes
+the receiver, Python relay, systemd unit, this operations guide, native contract,
+actual runtime package closure and verification receipts.
+
+It also retains both pinned upstream source archives with their included
+licenses, the receiver patch and renderer, the precise native and AAC-ELD fixture
+sources, source-preparation scripts and build workflows. These files accompany
+the GPL-linked fixture binaries so the exact build can be reproduced. The
+manifest lists the three installation destinations and modes. The authenticated
+host bridge remains an explicit external dependency; it must be reviewed and
+installed with the matching media-owner adapter before enabling this service.
+
 ## Evidence and limits
 
 `test-airplay-relay.yml` runs the actual isolated Python process against private IPC, loopback HTTP and an authenticated host-action test server. It covers zero wake on discovery or metadata alone; first-TS start; malformed/stale packets; cancellation during an in-flight start; pause/resume and old-session end; receiver-only cancellation; bounded memory buffers and release on end.
 
-Native codec callbacks and audio/video timestamps are tested separately in the ARM64 UxPlay workflow. The combined pipeline and real-phone acceptance must also pass before reporting the receiver as installed and working.
+The ARM64 workflow executes the actual C++ callbacks through the isolated Python relay, authenticated private IPC and its real HTTP stream. Independent FFmpeg probing verifies both H.264/AAC-LC and the AAC-ELD input path, decoded video/audio frames and A/V start alignment. Its audio-only case makes no host-action requests. The same artifact job also runs the isolated relay process-boundary suite; both layers must pass before its receipt is marked verified. Real-phone acceptance on the installed target remains a separate requirement.
 
 This path supports AirPlay screen mirroring with real H.264 video and AAC audio. It does not implement arbitrary application HLS URL playback or Apple TV DRM. YouTube phone casting uses the separate YouTube Lounge/DIAL integration.

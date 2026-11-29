@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import tarfile
 import urllib.request
 from pathlib import Path
+
+_LOG = logging.getLogger(__name__)
 
 
 def prepare() -> None:
@@ -26,6 +29,7 @@ def prepare() -> None:
     if pin["url"] != expected:
         message = "Unexpected encoder source origin"
         raise ValueError(message)
+    _LOG.info("stage=download source=fdk-aac expected_bytes=%d", pin["bytes"])
     with urllib.request.urlopen(pin["url"], timeout=30) as response:  # noqa: S310 - exact HTTPS origin above.
         raw = response.read(pin["bytes"] + 1)
     if len(raw) != pin["bytes"] or hashlib.sha256(raw).hexdigest() != pin["sha256"]:
@@ -33,6 +37,9 @@ def prepare() -> None:
         raise ValueError(message)
     archive = output / "fdk-aac-fixture-source.tar.gz"
     archive.write_bytes(raw)
+    _LOG.info(
+        "stage=verified source=fdk-aac bytes=%d sha256=%s", len(raw), pin["sha256"]
+    )
     source = output / "fixture-source"
     source.mkdir(mode=0o700)
     with tarfile.open(archive) as bundle:
@@ -54,6 +61,7 @@ def prepare() -> None:
                 message = "Unsafe AAC-ELD fixture archive entry"
                 raise ValueError(message)
         bundle.extractall(source, filter="data")
+    _LOG.info("stage=extracted source=fdk-aac entries=%d", len(entries))
     tree = output / "source" / manifest["archive"]["root"]
     encoder = (source / pin["root"]).resolve()
     driver = Path("tests/airplay/eld_encode.cpp").resolve()
@@ -67,4 +75,6 @@ def prepare() -> None:
 
 
 if __name__ == "__main__":
-    prepare()
+    from airplay_ci_logging import run
+
+    raise SystemExit(run("airplay-eld-source", prepare))

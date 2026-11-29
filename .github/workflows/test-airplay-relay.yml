@@ -6,6 +6,8 @@ on:
       - scripts/host/ha_airplay_*.py
       - scripts/host/airplay/*.service
       - tests/airplay_bridge/**
+      - scripts/ci/package_airplay_artifact.py
+      - scripts/ci/airplay_ci_logging.py
       - .github/workflows/test-airplay-relay.yml
   workflow_dispatch:
 

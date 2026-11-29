@@ -10,6 +10,7 @@ import http.server
 import ipaddress
 import json
 import logging
+import logging.handlers
 import os
 import re
 import signal
@@ -17,12 +18,16 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
+import tempfile
 import threading
 import time
+import traceback
 import urllib.parse
 import urllib.request
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -720,12 +725,20 @@ class ReceiverSupervisor:
             *self.config.receiver_arguments,
         ]
         child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True)  # noqa: S603 - validated private config; no shell
+        child_started = time.monotonic()
+        _LOG.info("stage=receiver_started pid=%d", child.pid)
         with self.condition:
             self.child = child
             self.condition.notify_all()
         if self.stop_event.is_set():
             self.terminate_child(child.pid)
         child.wait()
+        _LOG.info(
+            "stage=receiver_finished pid=%d rc=%d elapsed=%.3fs",
+            child.pid,
+            child.returncode,
+            time.monotonic() - child_started,
+        )
         self.relay.disconnected(child.pid)
         with self.condition:
             self.child = None
@@ -736,10 +749,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
-    logging.basicConfig(
-        level=logging.INFO, format="%(name)s: %(levelname)s %(message)s"
-    )
     config = ReceiverConfig.read(args.config)
+    _LOG.info("stage=config_validated")
     lock_path = config.runtime_directory / "receiver.lock"
     descriptor = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
@@ -753,5 +764,52 @@ def main() -> int:
     return 0
 
 
+def logged_main() -> int:
+    """Keep bounded private diagnostics without logging configuration or stream URLs."""
+    started = time.monotonic()
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    folder = Path(tempfile.mkdtemp(prefix=f"ha-airplay-{stamp}-", dir="/tmp"))
+    os.umask(0o077)
+    path = folder / "run.log"
+    file_log = logging.handlers.RotatingFileHandler(
+        path, maxBytes=512 * 1024, backupCount=2, encoding="utf-8"
+    )
+    console = logging.StreamHandler(sys.stderr)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[console, file_log],
+        force=True,
+    )
+    _LOG.info("stage=start log=%s", path)
+    status = 0
+    try:
+        status = main()
+    except SystemExit as error:
+        status = error.code if isinstance(error.code, int) else 1
+    except KeyboardInterrupt:
+        status = 130
+        _LOG.info("stage=interrupted")
+    except Exception as error:  # noqa: BLE001 - report safe frames without potentially secret exception text.
+        status = 1
+        _LOG.error("stage=failed error_class=%s", type(error).__name__)
+        for frame in traceback.extract_tb(error.__traceback__):
+            _LOG.error(
+                "frame file=%s line=%d function=%s",
+                Path(frame.filename).name,
+                frame.lineno,
+                frame.name,
+            )
+    finally:
+        _LOG.info(
+            "stage=complete rc=%d elapsed=%.3fs log=%s",
+            status,
+            time.monotonic() - started,
+            path,
+        )
+        file_log.close()
+    return status
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(logged_main())
