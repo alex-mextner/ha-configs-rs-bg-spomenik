@@ -147,7 +147,7 @@ jobs:
           }
           python3 scripts/ci/prepare_airplay_eld_fixture.py
           run_build_stage configure cmake -S "$source_dir" -B "$UXPLAY_OUTPUT/build" \
-            -G Ninja -DNO_X11_DEPS=ON -DNO_MARCH_NATIVE=ON -DCMAKE_BUILD_TYPE=Release
+            -G Ninja -DNO_X11_DEPS=ON -DNO_MARCH_NATIVE=ON -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
           run_build_stage compile cmake --build "$UXPLAY_OUTPUT/build" --parallel 2
           python3 - <<'PY'
           import hashlib

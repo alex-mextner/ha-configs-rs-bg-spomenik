@@ -3,6 +3,7 @@
 #define main upstream_main
 #include "uxplay.cpp"
 #undef main
+#include <gst/gst.h>
 #include <fstream>
 #include <vector>
 
