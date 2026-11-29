@@ -42,6 +42,7 @@ _MIN_TOKEN_LENGTH = 8
 _MIN_PORT = 1024
 _MAX_PORT = 65535
 _MAX_EVENT_BYTES = 4096
+_MAX_HELLO_BYTES = 128
 _MAX_RETIRED_SESSIONS = 128
 _MAX_HOST_FAILURES = 2
 _STABLE_CHILD_SECONDS = 30
@@ -601,6 +602,16 @@ class NativeSocket:
             pass
         finally:
             self.relay.disconnected(pid)
+            self.relay.terminate_child(pid)
+
+    @staticmethod
+    def _hello(packet: bytes) -> bool:
+        if packet[:1] != b"J" or len(packet) > _MAX_HELLO_BYTES:
+            return False
+        try:
+            return json.loads(packet[1:]) == {"event": "idle", "protocol": 1}
+        except (ValueError, UnicodeError):
+            return False
 
     def _packets(self, connection: socket.socket, pid: int) -> None:
         hello = False
@@ -609,7 +620,7 @@ class NativeSocket:
             if not packet or flags & socket.MSG_TRUNC:
                 return
             if not hello:
-                hello = packet == b'J{"event":"idle","protocol":1}'
+                hello = self._hello(packet)
                 if not hello:
                     return
             elif packet[:1] == b"J":
@@ -712,6 +723,8 @@ class ReceiverSupervisor:
         with self.condition:
             self.child = child
             self.condition.notify_all()
+        if self.stop_event.is_set():
+            self.terminate_child(child.pid)
         child.wait()
         self.relay.disconnected(child.pid)
         with self.condition:

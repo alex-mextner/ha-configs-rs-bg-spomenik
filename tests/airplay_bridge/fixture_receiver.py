@@ -20,7 +20,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
     server.listen(1)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
         peer.connect(args.kodi)
-        peer.send(b'J{"event":"idle","protocol":1}')
+        peer.send(b"J" + json.dumps({"protocol": 1, "event": "idle"}).encode())
         with server.accept()[0] as client:
             client.sendall((str(os.getpid()) + "\n").encode())
             for line in client.makefile("rb"):
