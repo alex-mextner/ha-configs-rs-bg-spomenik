@@ -67,10 +67,15 @@ def request_pairing(home: Path) -> dict[str, Any]:
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="strict",
         timeout=12,
         check=False,
     )
-    if result.returncode != 0 or len(result.stdout) > MAX_RESPONSE_BYTES:
+    if (
+        result.returncode != 0
+        or len(result.stdout.encode("utf-8")) > MAX_RESPONSE_BYTES
+    ):
         message = "receiver_not_ready"
         raise PairingError(message)
     return validate_pairing(json.loads(result.stdout))
