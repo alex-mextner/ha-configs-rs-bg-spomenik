@@ -60,6 +60,17 @@ REFRESH_FIELDS = (
     "metadata_checked_at",
     "source_description_sha256",
 )
+CANDIDATE_FIELDS = set(REFRESH_FIELDS) | {
+    "youtube_id",
+    "id",
+    "kind",
+    "url",
+    "first_seen_at",
+    "discovery_origin",
+    "selectable",
+    "reasons",
+    "verification",
+}
 QUERIES = (
     "real fireplace room no loop camera recording",
     "English pub fireplace real fire no music",
@@ -202,14 +213,38 @@ def history_rows(previous: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def complete_machine_metadata(item: dict[str, Any]) -> bool:
+    """Exclude incomplete or manually changed rows before retry/publication."""
+    if not CANDIDATE_FIELDS.issubset(item):
+        return False
+    reasons = item["reasons"]
+    digest = item["source_description_sha256"]
+    return bool(
+        isinstance(reasons, list)
+        and all(isinstance(reason, str) for reason in reasons)
+        and type(item["duration_seconds"]) is int
+        and item["duration_seconds"] >= 0
+        and isinstance(digest, str)
+        and re.fullmatch(r"[a-f0-9]{64}", digest)
+        and isinstance(item["first_seen_at"], str)
+        and isinstance(item["metadata_checked_at"], str)
+    )
+
+
 def retryable(item: dict[str, Any]) -> bool:
     """Refresh only unreviewed machine metadata, never an operator decision."""
+    if not complete_machine_metadata(item):
+        return False
     ident = youtube_identity(item)
     proof = mapping(item.get("verification"))
     expected = {"status", "reviewed_at", "evidence", *PROOF_FIELDS}
     if not ident or set(proof) != expected:
         return False
-    unreviewed = proof.get("status") == "candidate" and proof.get("reviewed_at") is None
+    unreviewed = (
+        proof.get("status") == "candidate"
+        and proof.get("reviewed_at") is None
+        and "creator_ai_disclosure" not in item["reasons"]
+    )
     unchanged_proof = all(proof.get(key) is None for key in PROOF_FIELDS)
     incomplete = bool(RETRY_REASONS.intersection(item.get("reasons", [])))
     return bool(
@@ -222,15 +257,18 @@ def retryable(item: dict[str, Any]) -> bool:
         and item.get("id") == "youtube-" + ident
         and item.get("url") == "https://www.youtube.com/watch?v=" + ident
         and proof.get("evidence") == [item["url"]]
-        and isinstance(item.get("first_seen_at"), str)
-        and isinstance(item.get("metadata_checked_at"), str)
     )
 
 
 def refresh_metadata(old: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any]:
     """Retain first-seen identity, notes and all nonmetadata review fields."""
     updated = dict(old)
-    updated.update({key: fresh[key] for key in REFRESH_FIELDS})
+    fields = (
+        ("metadata_checked_at",)
+        if "watch_metadata_unavailable" in fresh["reasons"]
+        else REFRESH_FIELDS
+    )
+    updated.update({key: fresh[key] for key in fields})
     updated["reasons"] = [
         reason for reason in old.get("reasons", []) if reason not in METADATA_REASONS
     ] + fresh["reasons"]

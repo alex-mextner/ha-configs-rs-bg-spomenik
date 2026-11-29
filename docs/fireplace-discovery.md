@@ -16,12 +16,17 @@ runtime catalog. Catalog membership prevents new duplicate additions; it does
 not erase the earlier review. Unknown top-level history fields also survive.
 Unsupported queue schemas fail visibly without truncating the history.
 
-Only an unreviewed machine candidate with incomplete metadata can be refreshed.
+Only an unreviewed candidate with a complete machine-row schema can have its
+incomplete metadata retried. Incomplete or manually changed row schemas remain
+unchanged and do not prevent other candidates from being published.
 The refresh preserves its identity, first-seen date, notes, nonmetadata reasons
-and all capture/room/repetition evidence. It may update public metadata or reject
+and all capture/room/repetition evidence. If a public watch request fails, it keeps
+the previous title, duration, operator, publication date and description hash; only
+the retry timestamp and metadata reasons advance. It may update public metadata or reject
 an explicitly disclosed AI source. Human decisions are never retried or replaced.
-Missing watch-page panel data is marked `ai_disclosure_unchecked`, rather than
-being interpreted as evidence that a recording is real.
+Missing watch-page root data is marked `ai_disclosure_unchecked`. The current
+parser does not distinguish a missing disclosure panel inside an otherwise parsed
+watch root. Neither case, nor an absent label, proves that a recording is real.
 
 An absent AI label, a promising title, a long runtime and an operator claim do
 not approve a video. Every newly discovered record remains nonselectable with
@@ -47,11 +52,12 @@ original branch head and uses a non-forced update, so a concurrent review cannot
 be overwritten. The write job never imports executable code from its downloaded
 artifact.
 
-A bounded, private per-run autolog records counts, public request failure classes
+A bounded per-run autolog records counts, public request failure classes
 and source/run identifiers. The workflow retains the log and resulting queue for
 30 days. A completed run means its bounded queue work completed; inspect its
-`errors` list for public metadata failures. Feature-branch and pull-request runs
-execute fixture controls only, without public discovery or queue writes.
+`errors` list for public metadata failures. Push and pull-request runs execute
+fixture controls only, without public discovery or queue writes. Authorized manual
+dispatches use the selected branch; release verification dispatches use `main`.
 
 ## Sources and validation
 
@@ -69,6 +75,8 @@ Hosted regressions execute the actual workflow read/publication Python blocks
 against a bounded GitHub API fixture, as well as the real discovery path. They
 cover ID-only and reviewed history, a 1.1 MiB queue, over-budget rejection,
 transient/changed metadata, provider ordering, bounded retries, and a full
-metadata-retry-to-publication transition preserving human notes. These controls
+metadata-retry-to-publication transition preserving human notes. Failed retries
+retain previously captured metadata, and malformed manual rows are preserved
+without being fetched or blocking publication of a new candidate. These controls
 prove queue behavior; they do not prove the authenticity or loop period of any
 recording.
