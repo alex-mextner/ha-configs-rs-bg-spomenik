@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import test_rotation as fixtures
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -32,18 +34,21 @@ class NativePlayer:
         return True
 
 
+def load_service() -> types.ModuleType:
+    """Load the exact callback module with only its required Kodi native surface."""
+    path = ROOT / "scripts/host/kodi/service.ha.fireplace/service.py"
+    spec = importlib.util.spec_from_file_location("native_fireplace_service", path)
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, {"xbmc": types.SimpleNamespace(Player=NativePlayer)}):
+        spec.loader.exec_module(module)
+    return module
+
+
 class CallbackTests(unittest.TestCase):
     """Verify exact callback identities with real private receipt files."""
 
     def setUp(self) -> None:
-        path = ROOT / "scripts/host/kodi/service.ha.fireplace/service.py"
-        self.assertTrue(path.exists(), "Native lifecycle service missing")
-        spec = importlib.util.spec_from_file_location("native_fireplace_service", path)
-        self.module = importlib.util.module_from_spec(spec)
-        with patch.dict(
-            sys.modules, {"xbmc": types.SimpleNamespace(Player=NativePlayer)}
-        ):
-            spec.loader.exec_module(self.module)
+        self.module = load_service()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.config = Path(self.temp.name)
@@ -127,3 +132,70 @@ class CallbackTests(unittest.TestCase):
                 request.kwargs["headers"]["X-HA-Host-Token"], "test-only-private-token"
             )
             self.assertFalse(delivery.worker.is_alive())
+
+    def test_duplicate_av_start_with_refined_duration_is_still_the_same_file(
+        self,
+    ) -> None:
+        self.player.onAVStarted()
+        self.player.duration = 3154.06725
+        self.player.onAVStarted()
+        self.player.onPlayBackEnded()
+        self.assertEqual([event["event"] for event in self.sent], ["started", "ended"])
+        self.assertEqual({event["attempt_id"] for event in self.sent}, {"attempt-a"})
+
+    def test_restarted_listener_cannot_adopt_an_already_armed_receipt(self) -> None:
+        path = self.config / "fireplace-selection.json"
+        state = json.loads(path.read_text())
+        state["active"]["native_start_pending"] = False
+        state["active"]["autoplay_armed"] = True
+        path.write_text(json.dumps(state))
+        self.player.onAVStarted()
+        self.player.onPlayBackEnded()
+        self.assertEqual(self.sent, [])
+
+    def test_duplicate_callback_with_cancelled_generation_revokes_the_capture(
+        self,
+    ) -> None:
+        self.player.onAVStarted()
+        (self.config / "youtube/current-request.json").write_text(
+            json.dumps({"request_id": "newer-intent", "cancelled": True})
+        )
+        self.player.onAVStarted()
+        self.player.onPlayBackEnded()
+        self.assertEqual(
+            [event["event"] for event in self.sent], ["started", "replaced"]
+        )
+
+
+class NativeCallbackControllerTests(fixtures.FixtureBase):
+    """Connect real addon callbacks to the real controller and durable arm state."""
+
+    multi = fixtures.RotationCases.multi
+
+    def test_duplicate_avstart_after_host_ack_keeps_natural_eof_continuation(
+        self,
+    ) -> None:
+        controller = self.multi()
+        controller.start("human-command")
+        service = load_service()
+        delivered = []
+
+        def deliver(event) -> None:
+            delivered.append(event["event"])
+            controller.native_event(event)
+            controller._drain_events()
+
+        player = service.PlaybackEvents(self.root, deliver)
+        player.file = self.kodi.file
+        player.onAVStarted()
+        durable = json.loads(controller._state_path.read_text())
+        self.assertTrue(durable["active"]["autoplay_armed"])
+        self.assertFalse(durable["active"]["native_start_pending"])
+        # Kodi may report AV start again as its stream information is refined.
+        player.duration = 3154.06725
+        player.onAVStarted()
+        self.kodi.file, self.kodi.speed = None, 0
+        player.onPlayBackEnded()
+        self.assertEqual(sum(call[0] == "Player.Open" for call in self.kodi.calls), 2)
+        self.assertEqual(controller.status()["source_id"], "local-1")
+        self.assertEqual(delivered, ["started", "ended"])

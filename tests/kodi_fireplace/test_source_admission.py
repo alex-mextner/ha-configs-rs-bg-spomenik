@@ -165,6 +165,29 @@ class AdmissionTests(fixtures.FixtureBase):
         self.assertEqual(sum(call[0] == "Player.Open" for call in self.kodi.calls), 3)
         self.assertEqual(controller._candidates(automatic=True), [])
 
+    def test_favorite_cannot_repeat_adjacent_footage_after_hour_and_restart(
+        self,
+    ) -> None:
+        now = [1000.0]
+        first = approved_source(self.root, "first", content_id="recording-a")
+        second = approved_source(self.root, "second", content_id="recording-b")
+        alias = {**second, "id": "cached-second"}
+        sources = [first, second, alias]
+        controller = self.make(sources, wall_clock=lambda: now[0])
+        self.assertEqual(controller.start("one")["source_id"], "first")
+        now[0] += 1
+        self.assertEqual(controller.next("two")["source_id"], "second")
+        controller.preference("second", "favorite")
+        controller.stop()
+        controller.close()
+        now[0] += 3601
+        restarted = self.make(sources, wall_clock=lambda: now[0])
+        self.assertTrue(restarted.preflight("after-quiet-gap")["available"])
+        restarted.start("after-quiet-gap")
+        self.assertEqual(restarted._active["content_id"], "recording-a")
+        restarted.next("next-after-gap")
+        self.assertEqual(restarted._active["content_id"], "recording-b")
+
     def test_legacy_repeat_lease_migrates_only_on_explicit_next(self) -> None:
         sources = [
             approved_source(self.root, "first"),

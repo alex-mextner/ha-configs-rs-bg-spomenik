@@ -152,3 +152,20 @@ fences exactly that preparation durably without stopping active playback. A stal
 identity cannot cancel a newer request. The HTTP adapter's `bind_media_rpc(dispatch)`
 must run before controller construction; owned operations then pass through the shared
 media arbiter, while `rpc()` remains the raw bounded transport to avoid recursion.
+
+### Repeated native AV-start callbacks
+
+Kodi can report AV start again while refining the stream duration. The event
+listener compares the captured attempt and exact file hash, not duration, and
+retains that capture after the host clears its initial-start flag. The generation
+and current file must still match. A newly started listener cannot adopt an
+already armed receipt, and a changed file or cancelled generation revokes the old
+capture. This preserves natural EOF continuation without granting ownership from
+player absence or stale state.
+
+With another eligible recording available, a manual command always chooses
+different footage from the previous selection, including after a stop, bridge
+restart or pause longer than an hour. Favorite weighting and cache aliases cannot
+override that choice. If only the previous recording remains eligible, the
+existing one-hour replay boundary still applies. The manual A–B–A cycle remains
+available without an artificial hour-long refusal.
