@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -102,3 +104,92 @@ class PhonePairingUiTests(unittest.TestCase):
             )
             self.assertNotIn("shell", run.call_args.kwargs)
             self.assertEqual(12, run.call_args.kwargs["timeout"])
+
+
+class PairingEncodingTests(unittest.TestCase):
+    """Exercise real child stdout under Kodi's observed ASCII locale boundary."""
+
+    def _request_in_ascii_locale(
+        self, payload: bytes
+    ) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory(prefix="phone-ui-encoding-") as name:
+            home = Path(name)
+            helper = home / "homeassistant/scripts/host/ha_youtube_cast_service.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_text(
+                "import sys\nsys.stdout.buffer.write(" + repr(payload) + ")\n",
+                encoding="ascii",
+            )
+            config = home / ".config/ha-youtube-cast/config.json"
+            config.parent.mkdir(parents=True)
+            config.write_text("{}", encoding="ascii")
+            probe = """
+import json
+import locale
+from pathlib import Path
+import runpy
+import sys
+from types import SimpleNamespace
+assert sys.flags.utf8_mode == 0
+assert locale.getencoding().lower() in {"ansi_x3.4-1968", "ascii"}
+sys.modules["xbmcgui"] = SimpleNamespace()
+namespace = runpy.run_path(sys.argv[1])
+try:
+    value = namespace["request_pairing"](Path(sys.argv[2]))
+except UnicodeDecodeError:
+    print("decode_error")
+    raise SystemExit(3)
+print(json.dumps(value, ensure_ascii=True))
+"""
+            return subprocess.run(  # noqa: S603 - fixed interpreter and owned source fixtures
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-X",
+                    "utf8=0",
+                    "-c",
+                    probe,
+                    str(SOURCE),
+                    name,
+                ],
+                env={**os.environ, "LC_ALL": "C"},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+
+    def test_real_utf8_pairing_json_survives_ascii_parent_locale(self) -> None:
+        value = {
+            "code": "123 456 789 012",
+            "expires_in": 300,
+            "receiver_name": "\u0414\u043e\u043c\u0430\u0448\u043d\u0438\u0439 \u043f\u0440\u043e\u0435\u043a\u0442\u043e\u0440",
+        }
+        result = self._request_in_ascii_locale(
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(value, json.loads(result.stdout))
+
+    def test_invalid_utf8_pairing_bytes_remain_rejected(self) -> None:
+        result = self._request_in_ascii_locale(
+            b'{"code":"123 456 789 012","expires_in":300,"receiver_name":"\xff"}'
+        )
+        self.assertEqual(3, result.returncode, result.stderr)
+        self.assertEqual("decode_error\n", result.stdout)
+
+    def test_utf8_response_limit_counts_bytes_in_ascii_parent(self) -> None:
+        value = {
+            "code": "123 456 789 012",
+            "expires_in": 300,
+            "receiver_name": "receiver",
+            "instruction": "\u044f" * 4200,
+        }
+        payload = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.assertGreater(len(payload), 8192)
+        self.assertLess(len(payload.decode("utf-8")), 8192)
+        result = self._request_in_ascii_locale(payload)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("receiver_not_ready", result.stderr)
