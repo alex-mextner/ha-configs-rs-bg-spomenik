@@ -77,6 +77,15 @@ script:
           fireplace_request: "{{ fireplace_request }}"
         response_variable: fireplace_preflight
       - if: >-
+          {{ fireplace_preflight.status | default(0) == 200
+             and fireplace_preflight.content is mapping
+             and fireplace_preflight.content.get('ok') is true
+             and fireplace_preflight.content.get('request_id') == fireplace_request.id
+             and fireplace_preflight.content.get('error') == 'busy' }}
+        then:
+          - stop: Подготовка камина ещё не завершена. Повторите команду чуть позже.
+            error: true
+      - if: >-
           {{ fireplace_preflight.status | default(0) != 200
              or fireplace_preflight.content is not mapping
              or fireplace_preflight.content.get('ok') is not true

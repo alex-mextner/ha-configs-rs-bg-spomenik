@@ -408,6 +408,18 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
             ["rest_command.host_kodi_fireplace_preflight"],
         )
 
+    async def test_busy_preflight_stops_before_power_or_native_playback(self) -> None:
+        self.preflight_available = False
+        self.preflight_overrides = {"error": "busy"}
+        await self.launch("busy")
+        self.assert_aborted()
+        self.assertEqual(self.counter, 0)
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(
+            [name for name, _ in self.calls],
+            ["rest_command.host_kodi_fireplace_preflight"],
+        )
+
     async def test_stale_or_unconfirmed_preflight_cannot_wake_devices(self) -> None:
         for overrides in (
             {"ok": False},

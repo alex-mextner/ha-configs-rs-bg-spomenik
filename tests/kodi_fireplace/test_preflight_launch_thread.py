@@ -70,7 +70,9 @@ class PreflightLaunchThreadTests(fixtures.FixtureBase):
             )
             self.assertEqual(failures, [])
             self.assertEqual(responses[0]["request_id"], "manual-voice")
-            self.assertIs(type(responses[0]["available"]), bool)
+            self.assertFalse(responses[0]["available"])
+            self.assertEqual(responses[0]["error"], "busy")
+            self.assertEqual(responses[0]["eligible_count"], 0)
             self.assertEqual(
                 self.kodi.calls, before, "preflight must not dispatch native RPC"
             )
