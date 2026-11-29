@@ -1,5 +1,5 @@
 # Copyright (C) 2026 alex-mextner
-"""Exercise both real entry points under the deployed isolated interpreter."""
+"""Exercise every real entry point under the deployed isolated interpreter."""
 
 from __future__ import annotations
 

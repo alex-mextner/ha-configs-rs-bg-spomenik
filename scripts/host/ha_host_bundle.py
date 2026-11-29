@@ -17,6 +17,15 @@ if TYPE_CHECKING:
 
 PREFIXES = ("ha_host_", "ha_kodi_", "ha_youtube_")
 WRITABLE_BY_OTHERS = 0o022
+# These standalone core modules intentionally load each other by explicit file
+# specs. Validate their whole direct closure before the first spec can execute.
+FIREPLACE_SPECS = (
+    "ha_kodi_fireplace",
+    "ha_kodi_fireplace_rotation",
+    "ha_kodi_fireplace_events",
+    "ha_kodi_fireplace_policy",
+    "ha_kodi_youtube_manifest",
+)
 
 
 def _source(root: Path, name: str) -> Path:
@@ -77,6 +86,9 @@ def load(entry: str, names: tuple[str, ...]) -> None:
         message = "bundle_entry_mismatch"
         raise ImportError(message)
     _validate_cached(root)
+    if "ha_host_fireplace" in names:
+        for name in FIREPLACE_SPECS:
+            _source(root, name)
     finder = _SiblingFinder(root)
     original = set(sys.modules)
     sys.meta_path.insert(0, finder)

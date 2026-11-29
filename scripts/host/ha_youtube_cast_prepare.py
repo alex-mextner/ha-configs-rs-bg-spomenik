@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import runpy
 import signal
 import stat
 import subprocess
@@ -17,9 +18,36 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import ha_kodi_youtube_resolve as provider
-from ha_youtube_cast import CastRejected, CastRequest, reject
-from ha_youtube_cast_backend import (
+
+def _bootstrap_host_modules() -> None:
+    """Check the installed code directory and bootstrap before executing it."""
+    root = Path(__file__).resolve().parent
+    bootstrap = root / "ha_host_bundle.py"
+    for source, kind in ((root, stat.S_IFDIR), (bootstrap, stat.S_IFREG)):
+        metadata = source.lstat()
+        if (
+            stat.S_IFMT(metadata.st_mode) != kind
+            or metadata.st_uid not in {0, os.getuid()}
+            or metadata.st_mode & 0o022
+        ):
+            message = "untrusted_bundle_bootstrap"
+            raise ImportError(message)
+    runpy.run_path(str(Path(__file__).resolve().with_name("ha_host_bundle.py")))[
+        "load"
+    ](
+        __file__,
+        (
+            "ha_kodi_youtube_resolve",
+            "ha_youtube_cast_backend",
+        ),
+    )
+
+
+_bootstrap_host_modules()
+
+import ha_kodi_youtube_resolve as provider  # noqa: E402 - verified isolated bundle
+from ha_youtube_cast import CastRejected, CastRequest, reject  # noqa: E402
+from ha_youtube_cast_backend import (  # noqa: E402 - verified isolated bundle
     adapter_url,
     canonical_uuid,
     manifest_url,
@@ -281,6 +309,7 @@ def prepare_subprocess(
         reject("cast_state_path_invalid")
     command = [
         sys.executable,
+        "-I",
         str(Path(__file__).resolve()),
         "--request-id=" + request.request_id,
         "--session-id=" + request.session_id,

@@ -530,7 +530,11 @@ def probe_packaged(files: dict[str, tuple[bytes, int]]) -> None:
             path.chmod(mode)
         home = root / "private-home"
         home.mkdir()
-        for entry in ("ha-host-actions.py", "ha_youtube_cast_service.py"):
+        for entry in (
+            "ha-host-actions.py",
+            "ha_youtube_cast_service.py",
+            "ha_youtube_cast_prepare.py",
+        ):
             subprocess.run(  # noqa: S603 - exact interpreter and reviewed isolated probe
                 [
                     sys.executable,
@@ -604,7 +608,7 @@ def package(evidence: Path, destination: Path) -> None:
         "archive": name,
         "archive_sha256": sha256(path.read_bytes()),
         "files": len(files),
-        "packaged_isolated_entries": 2,
+        "packaged_isolated_entries": 3,
         "host_python": HOST_PYTHON,
         "homeassistant": HA_VERSION,
     }
