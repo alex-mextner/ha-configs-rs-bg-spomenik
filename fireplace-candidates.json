@@ -1,0 +1,221 @@
+{
+  "version": 1,
+  "candidates": [
+    {
+      "youtube_id": "ZWX_ZYK0-QM",
+      "id": "youtube-ZWX_ZYK0-QM",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=ZWX_ZYK0-QM",
+      "title": "The Six Bells, Chillingly - REAL Flickering & Crackling Pub Fireplace (No Ai) #shorts #fireplace",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T03:24:12.395306+00:00",
+      "metadata_checked_at": "2026-11-29T03:24:12.395306+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=ZWX_ZYK0-QM"
+        ]
+      }
+    },
+    {
+      "youtube_id": "srkYULayq34",
+      "id": "youtube-srkYULayq34",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=srkYULayq34",
+      "title": "(3 Hours) GHOSTLY past, REAL Flickering & Crackling Fireplace, The Old Oak Inn Arlington, (No Ai)",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T03:24:12.964630+00:00",
+      "metadata_checked_at": "2026-11-29T03:24:12.964630+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=srkYULayq34"
+        ]
+      }
+    },
+    {
+      "youtube_id": "m4UZX_t4tGY",
+      "id": "youtube-m4UZX_t4tGY",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=m4UZX_t4tGY",
+      "title": "4 Hours REAL (c.1600s) Flickering & Crackling English Pub Fireplace The Yew Tree Inn, (NO Ai), 4K",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T03:24:13.666190+00:00",
+      "metadata_checked_at": "2026-11-29T03:24:13.666190+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=m4UZX_t4tGY"
+        ]
+      }
+    },
+    {
+      "youtube_id": "hxIOUY-lYls",
+      "id": "youtube-hxIOUY-lYls",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=hxIOUY-lYls",
+      "title": "The Yew Tree Inn c.1600s REAL Crackling & Flickering English Pub Fireplace (3 Hours) (No Ai)",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T03:24:14.269757+00:00",
+      "metadata_checked_at": "2026-11-29T03:24:14.269757+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=hxIOUY-lYls"
+        ]
+      }
+    },
+    {
+      "youtube_id": "w69Z4MZWMdo",
+      "id": "youtube-w69Z4MZWMdo",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=w69Z4MZWMdo",
+      "title": "The Yew Tree Inn (c 1600s), REAL Flickering & Crackling Fireplace  (NO Ai) #shorts #fireplace #noai",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T03:24:14.800773+00:00",
+      "metadata_checked_at": "2026-11-29T03:24:14.800773+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=w69Z4MZWMdo"
+        ]
+      }
+    },
+    {
+      "youtube_id": "Lj2yW_6rkS4",
+      "id": "youtube-Lj2yW_6rkS4",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=Lj2yW_6rkS4",
+      "title": "The Old Oak Inn, REAL Flickering, Crackling Real English Pub Fireplace, No Ai, (GHOSTLY) #fireplace",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T03:24:15.385835+00:00",
+      "metadata_checked_at": "2026-11-29T03:24:15.385835+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=Lj2yW_6rkS4"
+        ]
+      }
+    }
+  ],
+  "policy": "Candidate queue only. No metadata-based playback admission.",
+  "updated_at": "2026-11-29T03:24:15.386051+00:00",
+  "last_run": {
+    "source_sha": "0685756da6758627c686574a4da50546fcce8a28",
+    "run_id": "46220113390",
+    "indexed": 53,
+    "new_candidates": 6,
+    "bytes_downloaded": 12181618,
+    "full_media_downloaded": false,
+    "status": "completed",
+    "errors": []
+  }
+}
