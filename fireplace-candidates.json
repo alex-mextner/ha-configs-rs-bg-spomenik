@@ -155,7 +155,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T03:24:14.800773+00:00",
-      "metadata_checked_at": "2026-11-29T03:24:14.800773+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:35.692538+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -164,6 +164,7 @@
         "room_unverified",
         "video_repeat_unverified",
         "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
         "watch_metadata_unavailable"
       ],
       "verification": {
@@ -189,7 +190,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T03:24:15.385835+00:00",
-      "metadata_checked_at": "2026-11-29T03:24:15.385835+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:36.180041+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -198,6 +199,7 @@
         "room_unverified",
         "video_repeat_unverified",
         "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
         "watch_metadata_unavailable"
       ],
       "verification": {
@@ -223,7 +225,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T09:42:22.088272+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:22.088272+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:36.670444+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -232,6 +234,7 @@
         "room_unverified",
         "video_repeat_unverified",
         "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
         "watch_metadata_unavailable"
       ],
       "verification": {
@@ -415,19 +418,266 @@
           "https://www.youtube.com/watch?v=1wwc-ZjDU9k"
         ]
       }
+    },
+    {
+      "youtube_id": "chgMFL7qW3U",
+      "id": "youtube-chgMFL7qW3U",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=chgMFL7qW3U",
+      "title": "(LIVE 24/7) Fireplace Classic - a REAL Fireplace",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T09:44:33.257002+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:33.257002+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=chgMFL7qW3U"
+        ]
+      }
+    },
+    {
+      "youtube_id": "5oPFZIrwVug",
+      "id": "youtube-5oPFZIrwVug",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=5oPFZIrwVug",
+      "title": "(LIVE 24/7) Fireplace Classic - a REAL Fireplace",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T09:44:33.685847+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:33.685847+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=5oPFZIrwVug"
+        ]
+      }
+    },
+    {
+      "youtube_id": "PP6j0yFBHrM",
+      "id": "youtube-PP6j0yFBHrM",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=PP6j0yFBHrM",
+      "title": "4K Live 24/7 Fireplace: Birchwood Cozy Fireplace",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T09:44:33.986559+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:33.986559+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=PP6j0yFBHrM"
+        ]
+      }
+    },
+    {
+      "youtube_id": "LGrprQ_h6dM",
+      "id": "youtube-LGrprQ_h6dM",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=LGrprQ_h6dM",
+      "title": "4K Live 24/7 Fireplace: Birchwood Cozy Fireplace",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T09:44:34.340233+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:34.340233+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=LGrprQ_h6dM"
+        ]
+      }
+    },
+    {
+      "youtube_id": "DTW_raIbwy0",
+      "id": "youtube-DTW_raIbwy0",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=DTW_raIbwy0",
+      "title": "(LIVE 24/7) Fireplace Classic - a REAL Fireplace",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T09:44:34.775963+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:34.775963+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=DTW_raIbwy0"
+        ]
+      }
+    },
+    {
+      "youtube_id": "3RWyHlPbbcQ",
+      "id": "youtube-3RWyHlPbbcQ",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=3RWyHlPbbcQ",
+      "title": "Fireplace 4K Live 24 / 7 Fireplace for Your Home",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-11-29T09:44:35.238191+00:00",
+      "metadata_checked_at": "2026-11-29T09:44:35.238191+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "ai_disclosure_unchecked",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=3RWyHlPbbcQ"
+        ]
+      }
     }
   ],
   "policy": "Candidate queue only. No metadata-based playback admission.",
-  "updated_at": "2026-11-29T09:42:27.113586+00:00",
+  "updated_at": "2026-11-29T09:44:36.670632+00:00",
   "last_run": {
     "source_sha": "c8225eca68cb3b8d15235e1561cfd0135f8e1c47",
-    "run_id": "46248693248",
+    "run_id": "46248850075",
     "indexed": 45,
     "new_candidates": 6,
     "metadata_retries": 3,
-    "bytes_downloaded": 16866079,
+    "bytes_downloaded": 4309297,
     "full_media_downloaded": false,
     "status": "completed",
-    "errors": []
+    "errors": [
+      {
+        "id": "chgMFL7qW3U",
+        "error_class": "HTTPError"
+      },
+      {
+        "id": "5oPFZIrwVug",
+        "error_class": "HTTPError"
+      },
+      {
+        "id": "PP6j0yFBHrM",
+        "error_class": "HTTPError"
+      },
+      {
+        "id": "LGrprQ_h6dM",
+        "error_class": "HTTPError"
+      },
+      {
+        "id": "DTW_raIbwy0",
+        "error_class": "HTTPError"
+      },
+      {
+        "id": "3RWyHlPbbcQ",
+        "error_class": "HTTPError"
+      },
+      {
+        "id": "w69Z4MZWMdo",
+        "error_class": "HTTPError"
+      },
+      {
+        "id": "Lj2yW_6rkS4",
+        "error_class": "HTTPError"
+      },
+      {
+        "id": "UKHXCo8gq4A",
+        "error_class": "HTTPError"
+      }
+    ]
   }
 }
