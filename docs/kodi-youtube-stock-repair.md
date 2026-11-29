@@ -155,7 +155,8 @@ the tests and builder, including on pull requests. It requires:
 - Recommendation baseline: exactly five named failures out of seven tests, no errors or skips.
 - Subscription baseline: exactly eight named failures out of thirteen tests, no errors or skips.
 - Personal-resource baseline: exactly nine named failures out of fifteen tests, no errors or skips.
-- Candidate: all forty-five tests pass.
+- Specialized baseline: exactly twenty named failures out of twenty-five tests, no errors or skips.
+- Candidate: all seventy tests pass; the original forty-five run before specialized cases.
 - Identical archive membership; only the four declared source members differ; GPL bytes match.
 - Failed publication leaves no archive; a racing publisher cannot overwrite an existing archive.
 - An altered upstream ZIP and each of the four altered source preimages are rejected.
@@ -266,3 +267,17 @@ The selected media used DASH. That bounded observation is evidence beyond the
 original freeze point, but it did not complete the required 180 seconds or the
 comparison of separated actual frames. The full acceptance remains outstanding
 until those observations are recorded after the final source installation.
+
+## Specialized subscriptions: tests-first follow-up
+
+A separate twenty-five-test contract covers explicit reel identifiers, LIVE/UPCOMING
+overlays, selected-tab scope, metadata consumers, opaque continuation links, the
+ordinary feed boundary and mixed cached/fresh partial metadata. The subscriptions
+contract separately protects the recommendation boundary.
+The verifier requires twenty named behavioral failures on pristine upstream,
+no fixture errors or skips, and all twenty-five candidate tests passing before it
+publishes the archive receipt. These are gate definitions; the tests-first change
+does not claim that Shorts or Live already work in production. The authenticated
+missing-key runtime still requires its narrow repair and real Kodi acceptance.
+The active LIVE overlay is a schema fixture; the observed personal response had
+two UPCOMING tiles, fifteen reels and twenty-seven ordinary tiles.

@@ -73,6 +73,33 @@ CONTRACTS = {
         },
         13,
     ),
+    "specialized": (
+        "test_official_youtube_specialized_contract.py",
+        "KODI_YOUTUBE_SPECIALIZED_ZIP",
+        {
+            "test_mixed_partial_cache_keeps_new_browse_items",
+            "test_fresh_partial_cache_updates_broadcast_kind",
+            "test_ordinary_feed_keeps_reels_in_their_own_section",
+            "test_empty_filtered_page_preserves_server_continuation",
+            "test_empty_wire_page_preserves_server_continuation",
+            "test_exhausted_page_has_no_synthetic_next_page",
+            "test_explicit_non_reel_does_not_become_short_from_duration",
+            "test_inactive_tab_cannot_supply_specialized_items",
+            "test_live_filter_keeps_live_and_upcoming_only",
+            "test_missing_reel_channel_remains_absent_scalar",
+            "test_next_page_reuses_server_token_and_scope",
+            "test_partial_live_and_upcoming_flags_are_not_reset_without_start_time",
+            "test_reel_endpoint_becomes_a_playable_normalized_item",
+            "test_reel_metadata_reaches_real_video_filter",
+            "test_repeated_server_token_does_not_loop",
+            "test_selected_tab_takes_precedence_across_navigation_sections",
+            "test_shorts_filter_uses_reel_identity_not_duration_text",
+            "test_specialized_page_does_not_install_unfiltered_fillers",
+            "test_upcoming_overlay_survives_normalization",
+            "test_user_hiding_next_page_is_preserved",
+        },
+        25,
+    ),
 }
 
 
