@@ -21,9 +21,9 @@
 #include <gst/app/gstappsink.h>
 
 namespace {
-const size_t MAX_INPUT = 2 * 1024 * 1024;
-const size_t MAX_TS_PAYLOAD = 320 * 188;
-const size_t MAX_PARAMETER_SET = 65536;
+const size_t KODI_MAX_INPUT_BYTES = 2 * 1024 * 1024;
+const size_t KODI_MAX_TS_PAYLOAD = 320 * 188;
+const size_t KODI_MAX_PARAMETER_SET = 65536;
 std::mutex state_lock;
 std::mutex transport_lock;
 int transport_fd = -1;
@@ -123,12 +123,12 @@ bool output_ts(Output *out, const unsigned char *data, size_t size) {
         if (!send_event(out, "start")) return false;
         out->started = true;
     }
-    std::vector<unsigned char> packet(9 + std::min(size, MAX_TS_PAYLOAD));
+    std::vector<unsigned char> packet(9 + std::min(size, KODI_MAX_TS_PAYLOAD));
     packet[0] = 'T';
     for (size_t i = 0; i < 8; ++i)
         packet[1 + i] = static_cast<unsigned char>(out->session >> (56 - 8 * i));
-    for (size_t offset = 0; offset < size; offset += MAX_TS_PAYLOAD) {
-        const size_t count = std::min(size - offset, MAX_TS_PAYLOAD);
+    for (size_t offset = 0; offset < size; offset += KODI_MAX_TS_PAYLOAD) {
+        const size_t count = std::min(size - offset, KODI_MAX_TS_PAYLOAD);
         memcpy(packet.data() + 9, data + offset, count);
         if (!send_packet(packet.data(), count + 9)) return false;
     }
@@ -302,7 +302,7 @@ bool push(GstElement *source, const unsigned char *data, size_t length,
     if (!source || timestamp < media.origin || media.output->failed) return false;
     guint64 queued = 0;
     g_object_get(source, "current-level-bytes", &queued, nullptr);
-    if (queued + length > MAX_INPUT) {
+    if (queued + length > KODI_MAX_INPUT_BYTES) {
         media.output->failed = true;
         end_output(media.output.get());
         return false;
@@ -318,7 +318,7 @@ bool push(GstElement *source, const unsigned char *data, size_t length,
 
 void save_parameter_set(std::vector<unsigned char> &target,
                         const unsigned char *data, size_t length) {
-    if (length < 2 || length > MAX_PARAMETER_SET) return;
+    if (length < 2 || length > KODI_MAX_PARAMETER_SET) return;
     target.assign({0, 0, 0, 1});
     target.insert(target.end(), data, data + length);
 }
@@ -343,7 +343,7 @@ bool inspect_video(const unsigned char *data, size_t length) {
 }
 
 bool input_valid(const unsigned char *data, int length) {
-    return data && length > 0 && static_cast<size_t>(length) <= MAX_INPUT;
+    return data && length > 0 && static_cast<size_t>(length) <= KODI_MAX_INPUT_BYTES;
 }
 
 void change_pause(bool value) {
