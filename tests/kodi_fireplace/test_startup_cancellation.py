@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Cancel a pending Kodi unit start through the existing projector-off route."""
 
 from __future__ import annotations
@@ -100,6 +101,7 @@ class StartupCancellationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.host = load_stop_functions()
         self.host._fireplace_endpoints = types.SimpleNamespace(cancel_for_power=Mock())
+        self.host._PHONE = types.SimpleNamespace(cancel_media_intent=Mock())
         self.unit = UnitFixture("activating")
         self.host.run = self.unit.run
         self.host.kodi_jsonrpc_quit = Mock(side_effect=self.unit.quit)
@@ -164,9 +166,12 @@ class StartupCancellationTests(unittest.TestCase):
         self.assertEqual(self.stop_calls(), [])
         self.host.kodi_jsonrpc_quit.assert_not_called()
 
-    def test_power_stop_fences_fireplace_before_the_native_unit_boundary(self) -> None:
+    def test_power_stop_fences_all_media_before_the_native_unit_boundary(self) -> None:
         calls = []
         native = self.host.run
+        self.host._PHONE.cancel_media_intent.side_effect = lambda: calls.append(
+            "media-fenced"
+        )
         self.host._fireplace_endpoints.cancel_for_power.side_effect = lambda: (
             calls.append("fireplace-fenced")
         )
@@ -177,5 +182,6 @@ class StartupCancellationTests(unittest.TestCase):
 
         self.host.run = run
         self.host.stop_kodi()
-        self.assertEqual(calls[0], "fireplace-fenced")
+        self.assertEqual(calls[:2], ["media-fenced", "fireplace-fenced"])
+        self.host._PHONE.cancel_media_intent.assert_called_once_with()
         self.host._fireplace_endpoints.cancel_for_power.assert_called_once_with()
