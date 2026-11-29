@@ -45,6 +45,121 @@ Do not put the token in git, command-line arguments or logs. The systemd unit cr
 
 Native runtime dependencies are those recorded by the ARM64 build's ELF and GStreamer plugin receipts. Install those runtime packages after checking the target package transaction. Building a binary alone does not make this closure complete.
 
+## LAN discovery on the current Armbian Odroid
+
+This procedure applies to the current Debian 13 / Armbian deployment, whose
+connected physical LAN interface is `end0`. It does not apply to the separate
+NixOS configuration or a renamed interface. Recheck the interface and discovery
+after a reboot, network rename, Avahi restart or Avahi package upgrade. A package
+conffile replacement may remove the local setting; retain it or repeat this
+procedure in a new idle window. Do not add an unverified interface to the list.
+
+The live host has Docker bridges and a separate `avahi-reflector` container on
+its bridge and LAN networks. Its permitted service filters do not exclude plain
+hostname records. LAN clients have actually resolved the receiver hostname to a
+Docker bridge address. Restricting the host's Avahi to the physical LAN removes
+its bridge-side announcements from that path. The container, its filters and
+independent mDNS publishers are not changed by this procedure.
+
+`scripts/host/airplay/avahi-end0.conf.patch` adds only
+`allow-interfaces=end0` to `[server]` in `/etc/avahi/avahi-daemon.conf`. It preserves
+IPv4, IPv6, rate limits, publishing options and the host's disabled reflector.
+The restriction affects all clients of that Avahi daemon, excluding Docker
+bridge discovery. It changes no interface addresses, routes, NetworkManager,
+Docker networking or Tailscale settings. See the installed
+`avahi-daemon.conf(5)` manual for interface-selection semantics.
+
+### Prepare and record the baseline
+
+Require an exclusive idle receiver window, unchanged power/source intent, no
+native AirPlay connections and health with idle state, zero buffer and zero
+pending/unconfirmed stops. Record `MainPID` and
+`ExecMainStartTimestampMonotonic` for `ha-airplay.service`,
+`ha-host-actions.service`, `kodi.service` and user `ha-youtube-cast.service`, plus
+HA power/source revisions, native child parent/start/executable identity,
+registry presence and hash (including absence), and idle CPU/memory. Record
+known existing Avahi publishers and resolve their exact instances again after
+any daemon restart; do not substitute only their process liveness.
+
+Record this receiver's exact AirPlay and RAOP instance names, SRV hostname,
+listener port and observed address origins from two other LAN hosts. With the
+current arguments the public name is `Проектор@odroidn2`; the RAOP name also has
+its private device-ID prefix. Match that complete identity privately, and omit
+the device ID from shared logs. Exclude all other LAN advertisers from this
+receiver's acceptance check. Record Docker addresses in the original baseline
+as the known fault, not as acceptable forward results.
+
+Verify the shipped patch against `artifact-manifest.json`. Save a dated
+root-owned backup of the exact config bytes, hash, owner and mode. Prepare a
+copy in a root-owned mode-0700 directory. Dry-run with zero fuzz, then actually
+apply to that copy; require the sole active-setting difference to be
+`[server].allow-interfaces = end0`. Reject existing active allow/deny lists or an
+interface mismatch. If the original hash equals `stock_config_sha256` in the
+shipped `avahi-config-check.json`, require the prepared hash to equal its
+`prepared_config_sha256`. Otherwise record the local-config difference and the
+semantic comparison explicitly. Immediately before install, recheck that the
+live input still equals the backed-up hash and the root-owned prepared bytes
+still equal the reviewed prepared hash. `avahi-daemon --check` tests daemon
+presence, not configuration syntax.
+
+### Apply, register and verify
+
+Recheck the idle/intent guards before each effect. A changed guard before the
+first write aborts with zero effects. Install the prepared bytes atomically with
+the original owner and mode, recording `config_installed_restart_pending`.
+If intent changes before Avahi restarts, restore only the original file bytes
+when the current file is still our installed hash and the daemon identity is
+still unchanged. Do not restart any service in that case. With intervening
+bytes or an uncertain daemon identity, leave an explicit pending record and
+reconcile it in a new window rather than overwriting another operator.
+
+Restart `avahi-daemon.service` and require active state and its ready D-Bus API
+before signalling any child. Failed daemon startup goes to the technical
+rollback below. Record `re_registration_pending` until a new native child and
+actual registration have been verified. In the same still-idle window, identify
+the supervisor's unique current UxPlay child by parent PID, process start time
+and executable, and send SIGTERM only to that exact child, preferably through
+a PID file descriptor. Never use a process-name-wide kill or signal the Python
+supervisor. The existing supervisor reaps and respawns its native child; it and
+the runtime directory/registry stay alive. Require the replacement and fresh
+listener within 75 seconds, covering the existing supervisor's 60-second maximum
+backoff. Do not escalate signals against an uncertain owner. No automatic
+restart coupling is installed that could interrupt future AirPlay sessions.
+
+A new human power/source/AirPlay intent after the daemon restart stops further
+effects. Keep `re_registration_pending` with the installed config hash, backup
+path and old child identity; do not call the change complete. Resume the
+child-only registration step in the next explicit idle window without another
+Avahi restart. If the supervisor already replaced the child, verify that fresh
+child's registration instead of signalling it again. The new listener port may
+differ from the original. Preserve newer intent and never restart Avahi merely
+to undo healthy configuration.
+
+For the forward change, every resolution of these exact two receiver instances
+from both LAN hosts must use an address on `end0` and the current native
+listener. Inspect each returned row; local resolution, visible names or helper
+exit status cannot hide a wrong answer. Repeat after at least 120 seconds for
+old host-address records and require fresh name/port bindings; elapsed time
+alone does not expire every service record. Compare the registry hash or
+continued absence, idle CPU/memory, recorded publishers, unrelated service
+identities and current intent to the baseline. Only this complete proof marks
+the change verified. It is discovery evidence, not physical iPhone acceptance.
+No HA, bridge, Kodi, power, volume or player action belongs here.
+
+### Technical rollback
+
+Rollback is allowed only for a technical failure while the same owned idle
+window holds and the current config still equals our installed hash. Restore
+the exact backed-up bytes atomically, restart Avahi, require active/D-Bus-ready
+state and perform the guarded child re-registration above. Verify the original
+config hash, fresh child/listener and these exact instances from both LAN hosts.
+This check restores the recorded baseline: the known original Docker address
+origins are tolerated and are recorded as `baseline_restored`, not as a fixed
+LAN result. The forward `end0`-only rule does not apply to rollback. Do not repeat
+rollback just because the original address fault returns. An intervening config
+edit or new intent stops recovery and leaves the remaining step explicitly
+pending for a fresh window; never overwrite newer operator changes.
+
 ## Automatic diagnostics
 
 The relay initializes logging before reading its configuration. Each invocation
@@ -69,7 +184,9 @@ redirection is required from the person running these scripts.
 records the verified native-to-HTTP and relay-process boundaries. A verified
 build fails packaging if required files are missing. The distribution includes
 the receiver, Python relay, systemd unit, this operations guide, native contract,
-actual runtime package closure and verification receipts.
+actual runtime package closure and verification receipts. It also includes the
+Avahi LAN patch at its documented relative path and `avahi-config-check.json`;
+applying that patch remains a separate guarded configuration operation.
 
 It also retains both pinned upstream source archives with their included
 licenses, the receiver patch and renderer, the precise native and AAC-ELD fixture

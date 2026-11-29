@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 alex-mextner
 """Publish one complete, checksummed native delivery directory from container CI."""
 
 from __future__ import annotations
@@ -27,12 +28,16 @@ REQUIRED = (
     "receipt.json",
     "native-tests.log",
     "relay-process-tests.log",
+    "avahi-config-check.json",
 )
 
+
+AVAHI_PATCH = "scripts/host/airplay/avahi-end0.conf.patch"
 
 REPOSITORY_FILES = {
     "ha_airplay_receiver.py": "scripts/host/ha_airplay_receiver.py",
     "ha-airplay.service": "scripts/host/airplay/ha-airplay.service",
+    AVAHI_PATCH: AVAHI_PATCH,
     "docs/airplay-receiver-operations.md": "docs/airplay-receiver-operations.md",
     "docs/uxplay-kodi-contract.md": "docs/uxplay-kodi-contract.md",
 }
@@ -113,8 +118,10 @@ def package() -> None:
             },
         },
         "external_contracts": [
-            "authenticated POST /kodi/airplay with distinct media ownership "
-            "and power admission"
+            (
+                "authenticated POST /kodi/airplay with distinct media ownership "
+                "and power admission"
+            )
         ],
         "complete": not missing,
         "missing": missing,
