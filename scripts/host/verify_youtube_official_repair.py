@@ -18,6 +18,21 @@ from pathlib import Path
 from unittest.mock import patch
 
 CONTRACTS = {
+    "personal": (
+        "test_official_youtube_personal_contract.py",
+        "KODI_YOUTUBE_PERSONAL_ZIP",
+        {
+            "test_history_without_api_uses_existing_authenticated_history_handler",
+            "test_watch_later_without_api_keeps_authentication",
+            "test_liked_videos_without_api_keeps_authentication",
+            "test_personal_continuation_uses_server_token_and_authentication",
+            "test_related_mine_metadata_does_not_call_unavailable_data_api",
+            "test_mine_library_without_api_uses_existing_authenticated_aggregation",
+            "test_mine_library_continuation_preserves_server_token",
+            "test_private_ordinary_playlist_fallback_uses_available_login",
+        },
+        12,
+    ),
     "adaptive": (
         "test_official_youtube_adaptive_contract.py",
         "KODI_YOUTUBE_CONTRACT_ZIP",
