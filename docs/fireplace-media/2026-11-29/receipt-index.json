@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "created_at": "2026-11-29T06:35:09.716567+00:00",
+  "evidence_location": "Private GitHub Actions artifacts and owned research directory fireplace-curation-20261129; no full third-party media is published here.",
+  "records": [
+    {
+      "research_relative_path": "cache-fogforest-46230166202/cache-build/cache-build-receipt.json",
+      "sha256": "83317582e77729a53e0321adacd6be5437361309a27f7afce4dcc289ff183d33",
+      "bytes": 7074
+    },
+    {
+      "research_relative_path": "cache-fogforest-46230166202/fireplace-final-audit/receipt.json",
+      "sha256": "dfae7ee2f3a4b61a31e9c994890f96fc9e2a1cb2f662ea5db0bed3af37a67031",
+      "bytes": 19421
+    },
+    {
+      "research_relative_path": "cache-fogforest-46230166202/fireplace-final-confirm/confirmation-receipt.json",
+      "sha256": "33f1087bfb111d69b51ee5f0d947f89bee604c6e981b03302728ae8be21b217f",
+      "bytes": 215144
+    },
+    {
+      "research_relative_path": "cache-fogforest-46230166202/cache-identity/receipt.json",
+      "sha256": "c0212feb6cbd23e06b5ab1b86d339fa419ea5519927a38424c7878822cbecc37",
+      "bytes": 10591
+    },
+    {
+      "research_relative_path": "cache-aframe-field-46232480739/fireplace-field-cache-build-46232480739/cache-build/cache-build-receipt.json",
+      "sha256": "6fcbc3a14d9605c44bf61eb2f871d21c60ac883e8247580d14c711118906c3ec",
+      "bytes": 8343
+    },
+    {
+      "research_relative_path": "cache-aframe-field-46232480739/fireplace-field-cache-build-46232480739/cache-identity/receipt.json",
+      "sha256": "bb326b42c636b4785c160bbc562bc66245a43750d331787632eece6f881d3115",
+      "bytes": 10740
+    },
+    {
+      "research_relative_path": "cache-aframe-field-46232480739/fireplace-field-cache-complete-coverage-46232480739/complete-coverage.json",
+      "sha256": "98ae6e056e49297c28bdde6885406864772511149e76b2f2921661b560836116",
+      "bytes": 234273
+    },
+    {
+      "research_relative_path": "cache-aframe-field-46232480739/fireplace-field-cache-page-0-46232480739-1/fireplace-audit/receipt.json",
+      "sha256": "45873d167c87a94a5bb7bd06ce9d0550b142a8fe1d13e5cf206c3e0d0d6fbb8f",
+      "bytes": 26085
+    },
+    {
+      "research_relative_path": "cache-aframe-field-46232480739/fireplace-field-cache-page-0-46232480739-1/fireplace-confirm/confirmation-receipt.json",
+      "sha256": "5335da87d23df0cacd67a8afc30304e045158085b61848b6f0d572dbaaf1e906",
+      "bytes": 153766
+    },
+    {
+      "research_relative_path": "cache-aframe-field-46232480739/fireplace-field-cache-page-1-46232480739-1/fireplace-audit/receipt.json",
+      "sha256": "4e19866bdf133352256257f59825eb9940c2ea1660aa93e0a5f0a5a369378126",
+      "bytes": 20878
+    },
+    {
+      "research_relative_path": "cache-aframe-field-46232480739/fireplace-field-cache-page-1-46232480739-1/fireplace-confirm/confirmation-receipt.json",
+      "sha256": "2900c92467fcd6711cb97e82542a4929bfc2e0e0740c6edce2413bf2eb662423",
+      "bytes": 77994
+    }
+  ],
+  "scope": "Original receipts are preserved byte-for-byte. Catalog entries bind exact playback-file hashes, verified as inputs before copy-only analysis muxing. Source revisions and manifests remain in each receipt."
+}
