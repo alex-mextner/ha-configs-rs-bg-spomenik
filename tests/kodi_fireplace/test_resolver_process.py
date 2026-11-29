@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Exercise resolver cancellation against a real subprocess tree in CI."""
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ def is_running(pid) -> bool:
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().split()
         return fields[2] not in {"Z", "X"}
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 

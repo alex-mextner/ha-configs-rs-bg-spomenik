@@ -341,3 +341,34 @@ class NativeShutdownEntryBoundaries(unittest.TestCase):
         self.assertIs(stop(), result)
         phone.cancel_media_intent.assert_called_once()
         phone.confirm_power_stopped.assert_not_called()
+
+    def test_core_power_fence_precedes_a_blocked_phone_cancellation(self) -> None:
+        stop, phone, endpoint = self.load({"ok": True, "kodi": "stopped"})
+        endpoint.cancel_for_power = Mock(return_value=17)
+        entered, release = threading.Event(), threading.Event()
+        errors = []
+
+        def cancel() -> tuple[str, tuple[str, ...]]:
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError
+            return ("fence", ("delivery",))
+
+        def invoke() -> None:
+            try:
+                stop()
+            except Exception as error:  # noqa: BLE001 - assert worker failure in the caller
+                errors.append(error)
+
+        phone.cancel_media_intent.side_effect = cancel
+        worker = threading.Thread(target=invoke)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            endpoint.cancel_for_power.assert_called_once()
+            endpoint.stop.assert_not_called()
+        finally:
+            release.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])

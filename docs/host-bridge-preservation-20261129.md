@@ -31,7 +31,7 @@ live dnsmasq overlay. The regression file
 configuration files and mocked process boundaries; it never calls Docker or a
 router.
 
-The full entry point requires `ha_host_audit.py`, `ha_host_media.py`,
+The standalone fireplace entry point requires `ha_host_audit.py`, `ha_host_media.py`,
 `ha_host_dnsmasq.py`, and `ha_host_fireplace.py` beside it. The fireplace helper in turn requires its owner,
 rotation, policy, resolver, catalog, and manifest dependencies. Deploy the reviewed
 closure together and preserve owner-managed configuration and tokens. The observed
