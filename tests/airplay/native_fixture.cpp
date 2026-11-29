@@ -6,6 +6,8 @@
 #include <fstream>
 #include <vector>
 
+static unsigned char fixture_audio_ct = 4;
+
 static uint64_t fixture_uint(const unsigned char *bytes, size_t count) {
     uint64_t value = 0;
     for (size_t i = 0; i < count; ++i) value = (value << 8) | bytes[i];
@@ -26,31 +28,22 @@ static void fixture_push(unsigned char kind, uint64_t pts,
         audio_decode_struct packet {};
         packet.data = payload.data();
         packet.data_len = static_cast<int>(payload.size());
-        packet.ct = 4;
+        packet.ct = fixture_audio_ct;
         packet.ntp_time_remote = pts;
         packet.ntp_time_local = pts;
         audio_process(nullptr, nullptr, &packet);
     } else if (kind == 3) {
+        g_usleep(200000);
         video_pause(nullptr);
     } else if (kind == 4) {
         video_resume(nullptr);
+    } else if (kind == 5) {
+        video_flush(nullptr);
     }
 }
 
-int main(int argc, char **argv) {
-    if (argc != 4) return 2;
-    kodi_socket = argv[1];
-    use_audio = false;
-    use_video = false;
-    if (kodi_renderer_init(argv[1]) != 0) return 3;
-    unsigned char compression = 4;
-    unsigned short samples_per_frame = 1024;
-    bool screen = true, media = false;
-    uint64_t format = 0;
-    audio_get_format(nullptr, &compression, &samples_per_frame, &screen, &media, &format);
-    const bool only_audio = std::string(argv[3]) == "audio";
-    if (!only_audio && video_set_codec(nullptr, VIDEO_CODEC_H264) != 0) return 4;
-    std::ifstream input(argv[2], std::ios::binary);
+static int fixture_replay(const char *path, bool only_audio) {
+    std::ifstream input(path, std::ios::binary);
     unsigned char header[13];
     while (input.read(reinterpret_cast<char *>(header), sizeof(header))) {
         const size_t length = static_cast<size_t>(fixture_uint(header + 9, 4));
@@ -61,7 +54,28 @@ int main(int argc, char **argv) {
             fixture_push(header[0], fixture_uint(header + 1, 8), payload);
         g_usleep(1000);
     }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    kodi_socket = argv[1];
+    use_audio = false;
+    use_video = false;
+    if (kodi_renderer_init(argv[1]) != 0) return 3;
+    const std::string mode(argv[3]);
+    fixture_audio_ct = mode == "eld" ? 8 : 4;
+    unsigned char compression = fixture_audio_ct;
+    unsigned short samples_per_frame = compression == 8 ? 480 : 1024;
+    bool screen = true, media = false;
+    uint64_t format = 0;
+    audio_get_format(nullptr, &compression, &samples_per_frame, &screen, &media, &format);
+    const bool only_audio = mode == "audio";
+    if (!only_audio && video_set_codec(nullptr, VIDEO_CODEC_H264) != 0) return 4;
+    const int replay = fixture_replay(argv[2], only_audio);
+    if (replay) return replay;
     g_usleep(500000);
+    if (only_audio && gst_is_initialized()) return 7;
     open_connections = 1;
     conn_destroy(nullptr);
     kodi_renderer_destroy();

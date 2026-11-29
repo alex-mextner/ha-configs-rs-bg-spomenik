@@ -38,5 +38,20 @@
     "hls_supported": false,
     "control_stdout_parsing": false,
     "contract": "docs/uxplay-kodi-contract.md"
+  },
+  "fixture_encoder": {
+    "upstream": "https://github.com/mstorsjo/fdk-aac",
+    "release": "v2.0.3",
+    "commit": "716f4394641d53f0d79c9ddac3fa93b03a49f278",
+    "purpose": "CI-only generated AAC-ELD fixture; never linked into the runtime receiver",
+    "archive": {
+      "url": "https://codeload.github.com/mstorsjo/fdk-aac/tar.gz/716f4394641d53f0d79c9ddac3fa93b03a49f278",
+      "bytes": 2520416,
+      "sha256": "63048f3c3595f161309ea967531d2b99de71c41ecb1f173d44eaccd89c8133c3",
+      "root": "fdk-aac-716f4394641d53f0d79c9ddac3fa93b03a49f278",
+      "max_entries": 1500,
+      "max_expanded_bytes": 33554432
+    },
+    "license": "Retain the complete original source archive and its NOTICE for the CI fixture library."
   }
 }
