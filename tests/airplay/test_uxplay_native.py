@@ -22,6 +22,7 @@ class NativeReceiverTests(unittest.TestCase):
             path = Path(folder) / "control.sock"
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
                 listener.bind(str(path))
+                path.chmod(0o600)
                 listener.listen(1)
                 listener.settimeout(5)
                 with (Path(folder) / "receiver.log").open("w+") as log:

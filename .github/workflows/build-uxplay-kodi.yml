@@ -64,7 +64,7 @@ jobs:
             ca-certificates python3 build-essential cmake ninja-build pkg-config \
             libssl-dev libplist-dev libglib2.0-dev libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev libavahi-compat-libdnssd-dev \
-            libdbus-1-dev binutils util-linux dbus avahi-daemon
+            libdbus-1-dev binutils util-linux dbus avahi-daemon patch
           install -d -m 755 /run/dbus
           dbus-daemon --system --fork
           avahi-daemon --daemonize --no-drop-root
@@ -73,6 +73,8 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import shutil
+          import subprocess
           import tarfile
           import urllib.request
 
@@ -105,6 +107,13 @@ jobs:
           for relative, expected in manifest["inspected_files"].items():
               if hashlib.sha256((tree / relative).read_bytes()).hexdigest() != expected:
                   raise ValueError("Inspected source digest mismatch: " + relative)
+          patch_dir = Path("scripts/host/airplay")
+          for name in ("kodi_renderer.h", "kodi_renderer.cpp"):
+              shutil.copy2(patch_dir / name, tree / name)
+              shutil.copy2(patch_dir / name, output / name)
+          patch_path = patch_dir / "uxplay-kodi.patch"
+          subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch_path.resolve())], cwd=tree, check=True)
+          shutil.copy2(patch_path, output / patch_path.name)
           (output / "source-manifest.json").write_bytes(manifest_path.read_bytes())
           receipt = {
               "status": "source-verified", "deployable": False,
@@ -173,6 +182,8 @@ jobs:
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay-source.tar.gz
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/source-manifest.json
+            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/kodi_renderer.*
+            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay-kodi.patch
             ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/receipt.json
             /tmp/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}.log
           if-no-files-found: error
