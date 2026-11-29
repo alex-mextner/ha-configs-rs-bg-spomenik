@@ -22,6 +22,7 @@ stale: the ODROID holds .39.
 | `modules/edge.nix` | cloudflared (remotely managed tunnel), caddy for mextner.com, its GitHub deploy runner |
 | `modules/ultra-timers.nix` | ultra's periodic jobs: PrintOps snapshot, router CLI, Tasks backup pull and drill |
 | `modules/anton.nix` | user `anton` (1002), his userspace tailscaled, `rclone serve sftp /mnt/storage` on 127.0.0.1:2224, his benchmark |
+| `modules/cutover-gate.nix` | first-boot gate: the stacks, timers and backup that touch ultra's data stay off until `/var/lib/odroid-n2plus/data-restored` exists |
 | `modules/secrets.nix`, `secrets/secrets.sops.yaml`, `.sops.yaml` | sops-nix: encrypted secrets and their recipients |
 | `pkgs/uboot-odroid-n2.nix` | mainline U-Boot (`odroid-n2_defconfig`), the BL33 stage |
 | `pkgs/uboot-odroid-n2plus-fip.nix` | signed boot blob `u-boot.bin.sd.bin`: Amlogic BL2/BL30/BL31 from LibreELEC/amlogic-boot-fip + U-Boot |
