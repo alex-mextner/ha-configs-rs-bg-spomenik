@@ -428,6 +428,17 @@ class OwnedPlayback:
         )
         return min(end, deadline) if deadline is not None else end
 
+    def release_after_shutdown(self) -> None:
+        """Retire the lease after the outer bridge confirms Kodi has stopped."""
+        with self._lock:
+            if self._load_error:
+                error_message = "owner_unreadable"
+                raise FireplaceError(error_message)
+            self._forget()
+            self._stop_requested = True
+            self._idle_since = self.replacement_idle_repeat = None
+            self._snapshot = self._empty()
+
     def observe(self, *, deadline: float | None = None) -> dict[str, Any]:
         """Read current ownership evidence without exposing callback failures."""
         with self._lock:

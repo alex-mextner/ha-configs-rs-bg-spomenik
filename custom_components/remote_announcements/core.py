@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Small, Home Assistant independent announcement state and persistent cache."""
 
 from __future__ import annotations
@@ -20,8 +21,8 @@ _LOGGER = logging.getLogger(__name__)
 
 PHRASES = {
     "chromecast": "chrome cast.",
-    "tv": "TV.",
-    "kodi": "kodi.",
+    "tv": "ти-ви.",
+    "kodi": "Ко́ди.",  # noqa: RUF001 - intentional Cyrillic with first-syllable stress.
     "projector": "проектор.",
     "speaker": "Колонка.",
 }

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import math
+import logging
 import os
 import queue
 import random
@@ -24,10 +24,8 @@ from uuid import uuid4
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-REQUEST_ID = re.compile(r"[A-Za-z0-9_.:+-]{1,96}\Z")
 SOURCE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 YOUTUBE_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
-HASH = re.compile(r"[a-f0-9]{64}\Z")
 VIRTUAL_FILE = "/__ha_verified_fireplace__"
 MINIMUM_CATALOG_SOURCES = 2
 OBSERVATION_MAX_AGE_SECONDS = 5.0
@@ -35,23 +33,12 @@ PROGRESS_MAX_AGE_SECONDS = 5.0
 SOURCE_PREPARATION_TIMEOUT = 45.0
 NATIVE_STARTUP_TIMEOUT = 45.0
 LAUNCH_TIMEOUT = 100.0
-NATIVE_EVENTS = {
-    "started",
-    "ended",
-    "stopped",
-    "paused",
-    "resumed",
-    "seek",
-    "speed",
-    "failed",
-    "replaced",
-}
-MANUAL_EVENTS = {"stopped", "speed", "replaced"}
-CONTROL_EVENTS = MANUAL_EVENTS | {"paused", "resumed", "seek"}
-EVENT_MAX_AGE = 120.0
-EVENT_FUTURE_TOLERANCE = 5.0
-MAX_AUTOMATIC_RECOVERIES = 2
-MAX_EVENT_IDS = 128
+_events_spec = importlib.util.spec_from_file_location(
+    "ha_kodi_fireplace_events", Path(__file__).with_name("ha_kodi_fireplace_events.py")
+)
+_events = importlib.util.module_from_spec(_events_spec)
+_events_spec.loader.exec_module(_events)
+REQUEST_ID, HASH, seconds = _events.REQUEST_ID, _events.HASH, _events.seconds
 
 _policy_spec = importlib.util.spec_from_file_location(
     "ha_kodi_fireplace_policy", Path(__file__).with_name("ha_kodi_fireplace_policy.py")
@@ -68,17 +55,6 @@ def utc() -> str:
 def file_hash(value: str) -> str:
     """Hash a native file identity without Kodi transport-header suffixes."""
     return hashlib.sha256(value.split("|", 1)[0].encode()).hexdigest()
-
-
-def seconds(value: dict[str, Any]) -> float:
-    """Convert a validated Kodi playback clock to elapsed seconds."""
-    parts = [
-        value.get(key, 0) for key in ("hours", "minutes", "seconds", "milliseconds")
-    ]
-    if any(type(part) not in {int, float} or part < 0 for part in parts):
-        error_message = "invalid_playback_time"
-        raise ValueError(error_message)
-    return parts[0] * 3600 + parts[1] * 60 + parts[2] + parts[3] / 1000
 
 
 def catalog_item(source: dict[str, Any]) -> dict[str, Any]:
@@ -253,7 +229,10 @@ def resolve_source(
                 raise SourceUnavailable(error_message) from error
 
 
-class RotatingFireplaceController:
+_LOGGER = logging.getLogger(__name__)
+
+
+class RotatingFireplaceController(_events.FireplaceEvents):
     """Coordinate source selection, bounded opening and durable ownership proof."""
 
     # Preserve the established callback and configuration injection API.
@@ -303,11 +282,15 @@ class RotatingFireplaceController:
         self._progress_interval, self._auto_monitor = progress_interval, auto_monitor
         self._lock, self._snapshot_lock = threading.RLock(), threading.Lock()
         self._cancel_lock = threading.Lock()
+        self._monitor_lock = threading.Lock()
         self._closing, self._cancelled = threading.Event(), threading.Event()
         self._thread = None
         self._events = queue.Queue(maxsize=32)
         self._wake = threading.Event()
         self._watchdog = None
+        self._watchdog_token = None
+        self._watchdog_sample = None
+        self._watchdog_clock = time.monotonic
         self._ended_identity = None
         self._advancing_from = None
         self._event_ids = set()
@@ -317,13 +300,18 @@ class RotatingFireplaceController:
         self._auto_idle_repeat = None
         self._required_file = None
         self._session_recoveries = 0
+        self._recovery_control = None
         self._active = self._pending = self._matched = self._target = None
         self._last_source = self._load_error = None
         self._last_time = self._last_title = self._progress = None
         self._failed_request = self._launching = self._opening = False
         self._launch_admitted = False
+        self._launch_sequence = None
+        self._stopping_identity = None
+        self._confirmed_power_stop = None
         self._fallback_repeat = None
         self._stop_requested = False
+        self._power_fenced = False
         self._preparation_cancelled = False
         self._preparation_retired = False
         self._preparation_epoch = uuid4().hex
@@ -343,11 +331,7 @@ class RotatingFireplaceController:
         self._load_generation()
         self._load_selection(media_path)
         self._publish_delivery()
-        # A restart cannot reconstruct unseen user controls. Only a fresh native
-        # started event in this process may arm automatic advancement.
-        if self._active is not None:
-            self._active["autoplay_armed"] = False
-            self._active["native_start_pending"] = False
+        self._reset_automation_after_restart()
         self._owner = owner_factory(
             self._rpc_adapter,
             self._receipt,
@@ -668,15 +652,22 @@ class RotatingFireplaceController:
             raise self.Error(error_message)
         self._pending["phase"] = "opening"
         self._store()
+        reservation = None
+        content = self._pending["content_id"]
         try:
             self._check_deadline(deadline)
-            self._policy.remember(self._pending["content_id"])
+            reservation = self._policy.remember(content)
             self._check_deadline(deadline)
             self._check_fallback_intent(deadline)
             self._check_required_file(deadline)
+            self._check_recovery_speed(deadline)
             self._check_deadline(deadline)
         except Exception:
-            self._reset_prepared_open()
+            try:
+                if reservation is not None:
+                    self._policy.release(content, reservation)
+            finally:
+                self._reset_prepared_open()
             raise
         self._opening = True
         try:
@@ -686,7 +677,10 @@ class RotatingFireplaceController:
                 deadline,
             )
         except self.NotDispatched:
-            self._reset_prepared_open()
+            try:
+                self._policy.release(content, reservation)
+            finally:
+                self._reset_prepared_open()
             raise
 
     def _check_required_file(self, deadline: float) -> None:
@@ -713,6 +707,23 @@ class RotatingFireplaceController:
         if not isinstance(raw, str) or file_hash(raw) not in self._required_file:
             error_message = "playback_changed"
             raise self.Error(error_message)
+
+    def _check_recovery_speed(self, deadline: float) -> None:
+        if self._automatic_epoch is None or self._required_file is None:
+            return
+        values = self._rpc(
+            "Player.GetProperties",
+            {"playerid": 1, "properties": ["repeat", "speed"]},
+            deadline,
+        )
+        if (
+            not isinstance(values, dict)
+            or values.get("repeat") != "off"
+            or type(values.get("speed")) not in {int, float}
+            or values["speed"] != 1
+        ):
+            error_message = "automatic_playback_suspended"
+            raise self.NotDispatched(error_message)
 
     def _check_fallback_intent(self, deadline: float) -> None:
         if self._fallback_repeat is None:
@@ -777,6 +788,17 @@ class RotatingFireplaceController:
             return self._open_candidate(params, deadline)
         if method == "Player.GetProperties" and "speed" in params.get("properties", []):
             params["properties"] = list(dict.fromkeys([*params["properties"], "time"]))
+        if (
+            method == "Player.Stop"
+            and self._launching
+            and self._pending is not None
+            and self._pending is self._matched
+        ):
+            # Scope this acknowledgement to the exact internal Stop dispatch.
+            # A human Stop intent changes the sequence and still wins.
+            with self._cancel_lock:
+                self._check_cancelled()
+                self._stopping_identity = self._pending, self._intent_seq
         result = self._rpc(method, params, deadline)
         if method == "Player.GetItem":
             return self._match_item(result)
@@ -858,29 +880,52 @@ class RotatingFireplaceController:
         }
         # Manual commands may cycle the recordings, but an alternate upload or
         # cache alias must never turn the last recording into apparent variety.
-        legacy_last = next(
-            (item for item in self._sources if item["id"] == self._last_source), None
-        )
-        if legacy_last:
-            content = legacy_last.get("content_id", legacy_last["id"])
-            stamp = self._policy.history.get(content)
+        last_content = self._last_recording_content()
+        if last_content is not None:
+            stamp = self._policy.history.get(last_content)
             if stamp is None or self._policy.clock() - stamp < _policy.REPLAY_INTERVAL:
-                excluded.add(content)
+                excluded.add(last_content)
         eligible = [
             source
             for source in approved
             if source["content_id"] not in excluded
             and self._policy.eligible(source, cooldown=automatic)
         ]
+        if not automatic:
+            eligible = self._prefer_other_recording(eligible, last_content)
         self._shuffle(eligible)
-        eligible.sort(
-            key=lambda item: (
-                self._policy.history.get(item["content_id"], 0),
-                self._policy.preferences.get(item["content_id"]) != "favorite",
-                item["kind"] != "local",
-            )
-        )
+        eligible.sort(key=self._candidate_priority)
         return eligible
+
+    def _last_recording_content(self) -> str | None:
+        """Map the durable previous source to its shared footage identity."""
+        previous = next(
+            (item for item in self._sources if item["id"] == self._last_source), None
+        )
+        return previous.get("content_id", previous["id"]) if previous else None
+
+    @staticmethod
+    def _prefer_other_recording(
+        eligible: list[dict[str, Any]], last_content: str | None
+    ) -> list[dict[str, Any]]:
+        """Keep manual footage distinct even after a long quiet gap."""
+        # Choose an available alternative before applying favorite weighting.
+        alternatives = [
+            source for source in eligible if source["content_id"] != last_content
+        ]
+        return alternatives or eligible
+
+    def _candidate_priority(self, item: dict[str, Any]) -> tuple[bool, float, bool]:
+        content = item["content_id"]
+        stamp = self._policy.history.get(content)
+        favorite = self._policy.preferences.get(content) == "favorite"
+        # Unseen footage stays first. Favorites get one hour of recency priority;
+        # footage unseen for longer still wins, without starving the whole catalog.
+        return (
+            stamp is not None,
+            (stamp or 0) - (_policy.REPLAY_INTERVAL if favorite else 0),
+            item["kind"] != "local",
+        )
 
     def preflight(self, request_id: str | None = None) -> dict[str, Any]:
         """Check admission before any device power intent or Kodi RPC."""
@@ -889,10 +934,18 @@ class RotatingFireplaceController:
         ):
             error_message = "invalid_request_id"
             raise self.Error(error_message)
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            return {
+                "request_id": request_id,
+                "available": False,
+                "eligible_count": 0,
+                "checked_at": utc(),
+                "error": "busy",
+            }
+        try:
             if self._load_error:
                 raise self.Error(self._load_error)
-            candidates = self._candidates()
+            candidates = self._candidates(automatic=False)
             return {
                 "request_id": request_id,
                 "available": bool(candidates),
@@ -900,6 +953,8 @@ class RotatingFireplaceController:
                 "checked_at": utc(),
                 "error": None if candidates else self._no_source_error(),
             }
+        finally:
+            self._lock.release()
 
     def _no_source_error(self) -> str:
         return (
@@ -908,7 +963,10 @@ class RotatingFireplaceController:
 
     def preference(self, source_id: str | None, value: str) -> dict[str, Any]:
         """Save an explicit preference for this recording and its alternate uploads."""
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            error_message = "busy"
+            raise self.Error(error_message)
+        try:
             if self._load_error:
                 raise self.Error(self._load_error)
             self._refresh_catalog()
@@ -925,6 +983,8 @@ class RotatingFireplaceController:
                 error_message = "invalid_preference"
                 raise self.Error(error_message) from error
             return {"source_id": source_id, "preference": value}
+        finally:
+            self._lock.release()
 
     def _restore_active_generation(self) -> None:
         if self._opening or self._load_error or self._active is None:
@@ -935,8 +995,17 @@ class RotatingFireplaceController:
                 self._write_generation(attempt_id)
 
     def _failure(
-        self, request: dict[str, Any], code: str, *, uncertain: bool = False
+        self,
+        request: dict[str, Any],
+        code: str,
+        *,
+        uncertain: bool = False,
+        sequence: int | None = None,
     ) -> None:
+        with self._cancel_lock:
+            expected = self._launch_sequence if sequence is None else sequence
+            if expected != self._intent_seq:
+                return
         if not uncertain:
             self._restore_active_generation()
             if self._pending is not None and self._pending.get("phase") in {
@@ -953,7 +1022,10 @@ class RotatingFireplaceController:
             error=code,
             owned=self._owner.status()["owned"],
         )
-        self._publish(value)
+        with self._cancel_lock:
+            if expected != self._intent_seq:
+                return
+            self._publish(value)
         self.start_monitor()
 
     def _preparation_diagnostic(
@@ -1140,9 +1212,24 @@ class RotatingFireplaceController:
             error_message = "stop_unconfirmed"
             raise self.Error(error_message)
         self._fallback_repeat = stopped["repeat"]
+        # This exact dispatched replacement is now confirmed stopped. A fallback
+        # must guard that idle/repeat proof, not the file it already replaced.
+        self._required_file = None
         self._active = self._pending = None
         self._store()
         return None
+
+    def _has_remaining_candidate(
+        self, candidates: list[dict[str, Any]], dispatched: set[str]
+    ) -> bool:
+        """Count further recordings while retaining aliases before dispatch."""
+        return any(
+            source["content_id"] not in dispatched
+            and self._policy.eligible(
+                source, cooldown=self._automatic_epoch is not None
+            )
+            for source in candidates
+        )
 
     def _run_candidates(
         self,
@@ -1171,7 +1258,11 @@ class RotatingFireplaceController:
             opened_source = True
             dispatched_content.add(source["content_id"])
             value = self._await_progress(
-                opened, deadline, final=index == len(candidates) - 1
+                opened,
+                deadline,
+                final=not self._has_remaining_candidate(
+                    candidates[index + 1 :], dispatched_content
+                ),
             )
             if value is not None:
                 return value
@@ -1236,7 +1327,10 @@ class RotatingFireplaceController:
             if automatic is None:
                 self._session_recoveries = 0
             self._intent_seq += 1
+            self._launch_sequence = self._intent_seq
+            self._stopping_identity = self._confirmed_power_stop = None
             self._stop_requested = False
+            self._power_fenced = False
             self._preparation_cancelled = False
             self._preparation_retired = False
             self._cancelled.clear()
@@ -1263,6 +1357,16 @@ class RotatingFireplaceController:
                 self._automatic_epoch = None
                 self._auto_idle_repeat = None
                 self._required_file = None
+                self._stopping_identity = None
+            self._settle_power_shutdown()
+            if self._active is not None:
+                # A rejected replacement must not orphan the existing timer's
+                # previous intent sequence while the same recording continues.
+                self._schedule_watchdog(self._active)
+            # A callback may arrive while launch owns the lock. Wake only after
+            # admission closes so the real worker can settle the queued evidence.
+            self._wake.set()
+            self.start_monitor()
 
     def next(self, request_id: str | None = None) -> dict[str, Any]:
         """Replace only the fireplace that still owns the current native video."""
@@ -1279,11 +1383,11 @@ class RotatingFireplaceController:
             self._failed_request = False
             self._fallback_repeat = self._auto_idle_repeat
             self._launching, self._opening = True, False
-            starting = {**self._empty(), **request, "state": "starting"}
-            self._publish(starting)
             if not candidates:
                 error_message = self._no_source_error()
                 raise self.Error(error_message)  # noqa: TRY301
+            starting = {**self._empty(), **request, "state": "starting"}
+            self._publish(starting)
             self._pending = None
             self._store()
             return self._run_candidates(candidates, request, starting, deadline)
@@ -1413,6 +1517,7 @@ class RotatingFireplaceController:
                 previous = self.status()
                 previous.update(owned=True, progressing=False)
                 return self._publish(previous)
+            self._arm_deferred_start(value)
             return self._publish(value)
 
     def _cleanup_identity(self) -> dict[str, Any] | None:
@@ -1476,7 +1581,11 @@ class RotatingFireplaceController:
 
     def observe(self) -> dict[str, Any]:
         """Publish current ownership without blocking an admitted launch."""
-        if self._load_error or not self._lock.acquire(blocking=False):
+        if (
+            self._load_error
+            or self._power_fenced
+            or not self._lock.acquire(blocking=False)
+        ):
             return self.status()
         try:
             with self._cancel_lock:
@@ -1495,14 +1604,17 @@ class RotatingFireplaceController:
             return self._finish_observation(proof, sequence)
         # Contain every callback failure as bounded, non-secret evidence.
         except Exception:  # noqa: BLE001
-            value = self.status()
-            value.update(
-                state="unknown",
-                progressing=False,
-                error="observation_failed",
-                observed_at=None,
-            )
-            return self._publish(value)
+            with self._cancel_lock:
+                value = self.status()
+                if not self._observation_current(sequence) or value.get("error"):
+                    return value
+                value.update(
+                    state="unknown",
+                    progressing=False,
+                    error="observation_failed",
+                    observed_at=None,
+                )
+                return self._publish(value)
         finally:
             self._lock.release()
 
@@ -1541,6 +1653,68 @@ class RotatingFireplaceController:
             raise self.Error(error_message)
 
         return True
+
+    def fence_for_power(self) -> int:
+        """Fence this intent before power-off without waiting for Kodi or launch."""
+        with self._cancel_lock:
+            self._intent_seq += 1
+            self._cancelled.set()
+            self._cancel_watchdog()
+            self._stop_requested = self._power_fenced = True
+            self._confirmed_power_stop = self._stopping_identity = None
+            value = self.status()
+            if self._active or self._pending or self._launch_admitted or value["owned"]:
+                value.update(
+                    state="unknown",
+                    progressing=False,
+                    observed_at=None,
+                    error="stop_pending",
+                )
+                self._publish(value)
+            # Storage failure leaves the in-memory fence engaged and cannot
+            # justify native playback or abort the outer Kodi power-off.
+            self._write_generation(str(uuid4()))
+            return self._intent_seq
+
+    def confirm_power_stopped(self, sequence: int | None) -> bool:
+        """Accept only the native unit-stop result belonging to this power fence."""
+        with self._cancel_lock:
+            if (
+                type(sequence) is not int
+                or sequence != self._intent_seq
+                or not self._power_fenced
+            ):
+                return False
+            self._confirmed_power_stop = sequence
+        # A source resolver may still be unwinding. Its finally performs the same
+        # local settlement after releasing the launch lock, without native RPC.
+        return self._settle_power_shutdown()
+
+    def _settle_power_shutdown(self) -> bool:
+        if self._confirmed_power_stop is None or not self._lock.acquire(blocking=False):
+            return False
+        try:
+            with self._cancel_lock:
+                if (
+                    self._confirmed_power_stop != self._intent_seq
+                    or not self._power_fenced
+                ):
+                    return False
+                self._owner.release_after_shutdown()
+                self._active = self._pending = self._matched = self._target = None
+                self._ended_identity = self._delivery_ended = None
+                self._store()
+                self._failed_request = False
+                self._publish(self._empty())
+                self._confirmed_power_stop = None
+                return True
+        except Exception as error:  # noqa: BLE001 - diagnostics cannot block unit shutdown.
+            _LOGGER.warning(
+                "Fireplace shutdown settlement unavailable (%s)", type(error).__name__
+            )
+            return False
+        finally:
+            self._lock.release()
 
     def stop(self) -> dict[str, Any]:
         """Cancel preparation and clean up only the current owned attempt."""
@@ -1585,401 +1759,8 @@ class RotatingFireplaceController:
                 request = {
                     key: value.get(key) for key in ("request_id", "launch_started_at")
                 }
-                self._failure(request, "stop_unconfirmed", uncertain=True)
+                self._failure(
+                    request, "stop_unconfirmed", uncertain=True, sequence=sequence
+                )
                 error_message = "stop_unconfirmed"
                 raise self.Error(error_message) from error
-
-    @staticmethod
-    def validate_event(value: dict[str, Any]) -> None:
-        """Accept fixed native lifecycle evidence, never URLs or arbitrary RPC."""
-        if (
-            not isinstance(value, dict)
-            or set(value)
-            != {
-                "event",
-                "event_id",
-                "attempt_id",
-                "file_hash",
-                "occurred_at",
-                "duration_seconds",
-            }
-            or not isinstance(value.get("event"), str)
-            or value["event"] not in NATIVE_EVENTS
-            or any(
-                not isinstance(value.get(key), str)
-                for key in ("event_id", "attempt_id", "file_hash")
-            )
-            or not REQUEST_ID.fullmatch(str(value.get("event_id", "")))
-            or not REQUEST_ID.fullmatch(str(value.get("attempt_id", "")))
-            or not HASH.fullmatch(str(value.get("file_hash", "")))
-            or type(value.get("occurred_at")) not in {int, float}
-            or not math.isfinite(value["occurred_at"])
-            or not -EVENT_FUTURE_TOLERANCE
-            <= time.time() - value["occurred_at"]
-            <= EVENT_MAX_AGE
-            or type(value.get("duration_seconds")) not in {int, float}
-            or not math.isfinite(value["duration_seconds"])
-            or value["duration_seconds"] < 0
-        ):
-            error_message = "invalid_fireplace_event"
-            raise ValueError(error_message)
-
-    def _event_identity(self, event: dict[str, Any]) -> dict[str, Any] | None:
-        identities = [self._active, self._pending, self._advancing_from]
-        if self._ended_identity is not None:
-            identity, sequence, stamp = self._ended_identity
-            if (
-                sequence == self._intent_seq
-                and time.monotonic() - stamp <= EVENT_MAX_AGE
-            ):
-                identities.append(identity)
-        return next(
-            (
-                identity
-                for identity in identities
-                if identity is not None
-                and identity.get("attempt_id") == event["attempt_id"]
-                and event["file_hash"]
-                in {identity.get("file_hash"), identity.get("open_hash")}
-            ),
-            None,
-        )
-
-    def native_event(self, event: dict[str, Any]) -> dict[str, Any]:
-        """Queue a native callback without blocking Kodi on source preparation."""
-        self.validate_event(event)
-        with self._cancel_lock:
-            identity = self._event_identity(event)
-            if identity is None:
-                return {"accepted": False}
-            # Player.Open replaces the old player. Its retirement callback belongs
-            # to that dispatched replacement, never to the new pending lease.
-            if (
-                event["event"] in {"stopped", "replaced"}
-                and self._opening
-                and (
-                    identity is self._advancing_from
-                    or (
-                        identity is self._active
-                        and self._pending is not None
-                        and self._pending["attempt_id"] != identity["attempt_id"]
-                    )
-                )
-            ):
-                return {"accepted": True}
-            if event["event"] in CONTROL_EVENTS:
-                if event["occurred_at"] < identity.get("latest_control_at", 0):
-                    return {"accepted": False}
-                self._manual_epoch += 1
-                # Manual control during preparation wins before the next Open.
-                if self._launching and not self._opening:
-                    self._cancelled.set()
-                    self._write_generation(str(uuid4()))
-        try:
-            self._events.put_nowait(dict(event))
-        except queue.Full as error:
-            # Lost lifecycle evidence must disable automation, never guess EOF.
-            self._manual_epoch += 1
-            error_message = "event_queue_full"
-            raise self.Error(error_message) from error
-        self._wake.set()
-        if not self._launch_admitted:
-            self.start_monitor()
-        return {"accepted": True}
-
-    def _schedule_watchdog(self, identity: dict[str, Any], delay: float) -> None:
-        if self._watchdog is not None:
-            self._watchdog.cancel()
-        if not self._auto_monitor or not identity.get("autoplay_armed"):
-            return
-        event = {
-            "event": "watchdog",
-            "attempt_id": identity["attempt_id"],
-            "file_hash": identity["file_hash"],
-            "event_id": uuid4().hex,
-        }
-
-        def wake() -> None:
-            with suppress(queue.Full):
-                self._events.put_nowait(event)
-                self._wake.set()
-                self.start_monitor()
-
-        # One deadline derived from this recording, not an idle polling loop.
-        self._watchdog = threading.Timer(max(1.0, delay), wake)
-        self._watchdog.daemon = True
-        self._watchdog.start()
-
-    def _event_generation_current(self, identity: dict[str, Any]) -> bool:
-        try:
-            generation = json.loads(self._generation.read_text())
-        except (OSError, ValueError):
-            return False
-        return (
-            generation.get("request_id") == identity.get("attempt_id")
-            and generation.get("cancelled") is False
-            and not self._cancelled.is_set()
-            and not self._stop_requested
-            and not self._closing.is_set()
-        )
-
-    def _settle_event_end(
-        self, identity: dict[str, Any], *, failed: bool
-    ) -> tuple[int, int, str | None] | None:
-        sequence, epoch = self._intent_seq, self._manual_epoch
-        self._transition_intent = (sequence, epoch)
-        try:
-            deadline = time.monotonic() + 8
-            players = self._rpc_adapter("Player.GetActivePlayers", {}, deadline)
-            if players:
-                proof = self._owner.observe(deadline=deadline) if failed else {}
-                # Keep the exact owned file during preparation. A guarded Open
-                # replaces it directly; an ambiguous native Stop is unnecessary.
-                return (
-                    (sequence, epoch, None)
-                    if proof.get("owned")
-                    and proof.get("file_matches")
-                    and proof.get("repeat") == "off"
-                    else None
-                )
-            identity["autoplay_armed"] = False
-            if not failed:
-                self._delivery_ended = dict(identity)
-            self._store()
-            if self._transition_intent != (self._intent_seq, self._manual_epoch):
-                return None
-            stopped = self._owner.settle_idle(deadline=deadline)
-            if stopped["owned"] or stopped.get("repeat_superseded"):
-                return None
-            if self._rpc_adapter("Player.GetActivePlayers", {}, deadline) != []:
-                return None
-            repeat = self._rpc_adapter(
-                "Player.GetProperties",
-                {"playerid": 1, "properties": ["repeat"]},
-                deadline,
-            )
-            if not isinstance(repeat, dict) or repeat.get("repeat") != stopped.get(
-                "repeat"
-            ):
-                return None
-            return sequence, epoch, repeat["repeat"]
-        finally:
-            self._transition_intent = None
-
-    def _advance_from_event(self, identity: dict[str, Any], *, failed: bool) -> None:
-        if (
-            not identity.get("autoplay_armed")
-            or identity.get("autoplay_paused")
-            or identity.get("manual_intervened")
-            or not self._event_generation_current(identity)
-        ):
-            return
-        self._advancing_from = identity
-        try:
-            automatic = self._settle_event_end(identity, failed=failed)
-            if automatic is None:
-                return
-            owned_recovery = automatic[2] is None
-            identity["autoplay_armed"] = False
-            if not owned_recovery:
-                self._active = self._pending = self._ended_identity = None
-            self._store()
-            self._session_recoveries = identity.get("automatic_recoveries", 0) + int(
-                failed
-            )
-            if (
-                self._session_recoveries > MAX_AUTOMATIC_RECOVERIES
-                or not self._candidates(automatic=True)
-            ):
-                value = self.status() if owned_recovery else self._empty()
-                value.update(
-                    state="error" if owned_recovery else "idle",
-                    progressing=False,
-                    error=(
-                        "recovery_exhausted"
-                        if self._session_recoveries > MAX_AUTOMATIC_RECOVERIES
-                        else self._no_source_error()
-                    ),
-                )
-                self._publish(value)
-                return
-            self.start(
-                "auto-" + uuid4().hex,
-                automatic=automatic,
-                require_owned=owned_recovery,
-                intent_id=identity.get("intent_id") or identity["request_id"],
-            )
-        finally:
-            self._advancing_from = self._delivery_ended = None
-            self._publish_delivery()
-
-    def _control_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
-        kind = event["event"]
-        identity["latest_control_at"] = event["occurred_at"]
-        if kind in MANUAL_EVENTS:
-            identity.update(manual_intervened=True, autoplay_armed=False)
-        elif kind == "paused":
-            identity["autoplay_paused"] = True
-        elif not identity.get("manual_intervened") and identity.get("autoplay_armed"):
-            proof = self._owner.observe()
-            if (
-                proof["owned"]
-                and proof["file_matches"]
-                and proof.get("repeat") == "off"
-                and self._event_generation_current(identity)
-            ):
-                identity["autoplay_paused"] = proof["state"] == "paused"
-                if kind == "seek":
-                    self._policy.remember(identity["content_id"])
-                if not identity["autoplay_paused"]:
-                    self._schedule_watchdog(
-                        identity,
-                        max(0, identity["duration_seconds"] - (self._last_time or 0))
-                        + 60,
-                    )
-        self._store()
-
-    def _watchdog_event(self, identity: dict[str, Any]) -> None:
-        if not identity.get("autoplay_armed") or not self._event_generation_current(
-            identity
-        ):
-            return
-        proof = self._owner.observe()
-        if (
-            not proof["owned"]
-            or not proof["file_matches"]
-            or proof["state"] != "playing"
-        ):
-            return
-        before, epoch = self._last_time, self._manual_epoch
-        if self._closing.wait(1.0):
-            return
-        proof = self._owner.observe()
-        if (
-            epoch != self._manual_epoch
-            or not proof["owned"]
-            or not proof["file_matches"]
-        ):
-            return
-        if (
-            before is not None
-            and self._last_time is not None
-            and self._last_time > before + 0.25
-        ):
-            self._schedule_watchdog(
-                identity, max(0, identity["duration_seconds"] - self._last_time) + 60
-            )
-        elif proof["state"] == "playing":
-            self._advance_from_event(identity, failed=True)
-
-    def _started_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
-        if not identity.get("native_start_pending") or identity.get(
-            "manual_intervened"
-        ):
-            return
-        proof = self._owner.observe()
-        duration = event["duration_seconds"]
-        if (
-            identity is self._active
-            and proof["owned"]
-            and proof["file_matches"]
-            and proof.get("repeat") == "off"
-            and duration > 0
-            and abs(duration - identity["duration_seconds"]) <= max(5, duration * 0.01)
-            and self._event_generation_current(identity)
-        ):
-            identity["autoplay_armed"] = True
-            identity["latest_control_at"] = event["occurred_at"]
-            identity["native_start_pending"] = False
-            self._store()
-            self._schedule_watchdog(identity, duration + 60)
-
-    def _apply_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
-        kind = event["event"]
-        if kind in CONTROL_EVENTS:
-            self._control_event(identity, event)
-        elif kind == "started":
-            self._started_event(identity, event)
-        elif kind in {"ended", "failed"}:
-            if event["occurred_at"] >= identity.get("latest_control_at", 0):
-                self._advance_from_event(identity, failed=kind == "failed")
-        elif kind == "watchdog":
-            self._watchdog_event(identity)
-
-    def _drain_events(self) -> None:
-        with self._lock:
-            while not self._events.empty():
-                event = self._events.get_nowait()
-                if event["event_id"] in self._event_ids:
-                    continue
-                self._event_ids.add(event["event_id"])
-                if len(self._event_ids) > MAX_EVENT_IDS:
-                    self._event_ids = {event["event_id"]}
-                identity = self._event_identity(event)
-                if identity is None:
-                    continue
-                self._apply_event(identity, event)
-
-    def _recovery_pending(self) -> bool:
-        return (
-            self._owner.status()["owned"]
-            or self._pending is not None
-            or self._active is not None
-            or not self._events.empty()
-        )
-
-    def start_monitor(self) -> None:
-        """Start one observer while any durable recovery work remains."""
-        with self._lock:
-            if (
-                not self._auto_monitor
-                or self._closing.is_set()
-                or self._load_error
-                or not self._recovery_pending()
-                or (self._thread is not None and self._thread.is_alive())
-            ):
-                return
-            self._thread = threading.Thread(
-                target=self._monitor, name="kodi-fireplace-rotation", daemon=True
-            )
-            self._thread.start()
-
-    def _monitor(self) -> None:
-        try:
-            while not self._closing.is_set():
-                self._wake.clear()
-                try:
-                    self._drain_events()
-                    proof = self.observe()
-                    # A single bounded grace settlement may follow an event;
-                    # ongoing playback waits for native events or its end deadline.
-                    if proof["state"] == "cleanup_pending" and not self._closing.wait(
-                        2
-                    ):
-                        self.observe()
-                except Exception:  # noqa: BLE001 - callbacks never crash the host bridge.
-                    value = self.status()
-                    value.update(
-                        state="unknown", progressing=False, error="event_unconfirmed"
-                    )
-                    self._publish(value)
-                if not self._recovery_pending():
-                    return
-                self._wake.wait()
-        finally:
-            with self._lock:
-                self._thread = None
-                if not self._events.empty():
-                    self.start_monitor()
-
-    def close(self) -> None:
-        """Cancel local work while retaining durable recovery state."""
-        self._closing.set()
-        self._cancelled.set()
-        self._wake.set()
-        if self._watchdog is not None:
-            self._watchdog.cancel()
-        self._owner.close()
-        thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=4)

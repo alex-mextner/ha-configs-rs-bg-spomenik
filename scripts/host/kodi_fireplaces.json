@@ -135,6 +135,322 @@
       "download_url": "https://upload.wikimedia.org/wikipedia/commons/5/5b/ABOedit2015-Video.webm",
       "selectable": false,
       "selection_note": "Retained for attribution/legacy ownership only; not quality-approved for new playback."
+    },
+    {
+      "id": "local-llbean-47m",
+      "kind": "local",
+      "title": "L.L.Bean — камин в лесном доме, 47 минут",
+      "filename": "llbean-yule-dog-47m-real-fire-1080p.mp4",
+      "sha256": "3ffb4aaa73d7e5771356b223e4f92e6c3f7a9639403e350aca7e7245cad02aad",
+      "content_id": "recording-XHN4wxIGw6U",
+      "duration_seconds": 2820.06725,
+      "selectable": false,
+      "source_range_seconds": [
+        0,
+        2820
+      ],
+      "video_provenance": {
+        "creator": "L.L.Bean",
+        "url": "https://www.youtube.com/watch?v=XHN4wxIGw6U",
+        "source_range_seconds": [
+          0,
+          2820
+        ],
+        "capture_evidence": [
+          "https://www.llbean.com/llb/shop/518847?page=yule-dog",
+          "https://www.linkedin.com/posts/llbean_llbean-yule-dog-1-hour-4k-real-burning-activity-7143286196956250112-xV8R"
+        ],
+        "kind": "filmed sequence with wide room views and brief dog/fire close-ups"
+      },
+      "audio_provenance": {
+        "attribution": "Hear_it_use_it — 1 Hour of Relaxing fireplace with Crackling Sounds — Freesound873471",
+        "url": "https://freesound.org/people/Hear_it_use_it/sounds/873471/",
+        "licence_page": "https://freesound.org/people/Hear_it_use_it/sounds/873471/",
+        "licence": "CC-BY-4.0",
+        "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+        "source_range_seconds": [
+          0,
+          2820
+        ],
+        "operator_recording_statement": "https://www.youtube.com/watch?v=LONglp2GIJA",
+        "synchronous_with_video": false
+      },
+      "verification": {
+        "status": "rejected",
+        "real_recording": true,
+        "room_visible": true,
+        "video_loop_seconds": 282.16658333333334,
+        "audio_loop_seconds": null,
+        "reviewed_at": "2026-11-29T05:16:58.159866+00:00",
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/rejected-recordings.json"
+        ],
+        "reason": "Activation forbidden: corrected whole-file CI46227273687 confirmed short repeated video sequences in both exact staged muxes. These two cache files are rejected, not pending approval."
+      }
+    },
+    {
+      "id": "youtube-XHN4wxIGw6U",
+      "kind": "youtube",
+      "youtube_id": "XHN4wxIGw6U",
+      "content_id": "recording-XHN4wxIGw6U",
+      "title": "L.L.Bean — камин в лесном доме, 47 минут — полная исходная версия",
+      "duration_seconds": 3604,
+      "selectable": false,
+      "verification": {
+        "status": "rejected",
+        "real_recording": true,
+        "room_visible": true,
+        "video_loop_seconds": 13.25,
+        "audio_loop_seconds": null,
+        "reviewed_at": "2026-11-29T04:34:37.654330+00:00",
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/rejected-recordings.json"
+        ],
+        "reason": "The complete upload contains confirmed repeated video sequences under3600s. The previously proposed shorter local cache was also rejected after corrected full-file analysis; no variant of this recording is approved."
+      }
+    },
+    {
+      "id": "local-biltmore-32m",
+      "kind": "local",
+      "title": "Biltmore — камин библиотеки, 32 минуты",
+      "filename": "biltmore-library-32m-real-fire-1080p.mp4",
+      "sha256": "1f638278d36e2119997c442a357b2cd580728fb0d6a9e41f1bedc19496cfc7f6",
+      "content_id": "recording-F-iKWr0HNxc",
+      "duration_seconds": 1920.051467,
+      "selectable": false,
+      "source_range_seconds": [
+        0,
+        1920
+      ],
+      "video_provenance": {
+        "creator": "Biltmore / Amplified Media / Jared Kay",
+        "url": "https://www.youtube.com/watch?v=F-iKWr0HNxc",
+        "source_range_seconds": [
+          0,
+          1920
+        ],
+        "capture_evidence": [
+          "https://www.linkedin.com/company/amplified-media-visual-storytelling",
+          "https://www.linkedin.com/in/jaredkay"
+        ],
+        "kind": "real library fireplace, selected prefix with opening title/camera shot"
+      },
+      "audio_provenance": {
+        "attribution": "MoneySavingVideos / hansendex — The Best Fireplace Video / Fireplace3hours — Freesound263994",
+        "url": "https://www.youtube.com/watch?v=eyU3bRy2x44",
+        "licence_page": "https://freesound.org/people/hansendex/sounds/263994/",
+        "licence": "CC-BY-NC-4.0",
+        "licence_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+        "source_range_seconds": [
+          0,
+          1920
+        ],
+        "synchronous_with_video": false,
+        "relationship": "Uploader links their Freesound MP3; matching public licensed-preview audio checked in two separated windows."
+      },
+      "verification": {
+        "status": "rejected",
+        "real_recording": true,
+        "room_visible": true,
+        "video_loop_seconds": 176.6001,
+        "audio_loop_seconds": null,
+        "reviewed_at": "2026-11-29T05:16:58.159866+00:00",
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/rejected-recordings.json"
+        ],
+        "reason": "Activation forbidden: corrected whole-file CI46227273687 confirmed short repeated video sequences in both exact staged muxes. These two cache files are rejected, not pending approval."
+      }
+    },
+    {
+      "id": "youtube-F-iKWr0HNxc",
+      "kind": "youtube",
+      "youtube_id": "F-iKWr0HNxc",
+      "content_id": "recording-F-iKWr0HNxc",
+      "title": "Biltmore — камин библиотеки, 32 минуты — полная исходная версия",
+      "duration_seconds": 7184,
+      "selectable": false,
+      "verification": {
+        "status": "rejected",
+        "real_recording": true,
+        "room_visible": true,
+        "video_loop_seconds": 1964.0,
+        "audio_loop_seconds": null,
+        "reviewed_at": "2026-11-29T04:34:37.654330+00:00",
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/rejected-recordings.json"
+        ],
+        "reason": "The complete upload contains confirmed repeated video sequences under3600s. The previously proposed shorter local cache was also rejected after corrected full-file analysis; no variant of this recording is approved."
+      }
+    },
+    {
+      "id": "youtube-t6HTrdGZFlk",
+      "kind": "youtube",
+      "title": "Камин с ёлкой — исходная публикация",
+      "youtube_id": "t6HTrdGZFlk",
+      "content_id": "recording-t6HTrdGZFlk",
+      "duration_seconds": 1826,
+      "selectable": false,
+      "verification": {
+        "status": "rejected",
+        "real_recording": true,
+        "room_visible": true,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": 241.02415625,
+        "reviewed_at": "2026-11-29T06:35:09.716567+00:00",
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/fogforest.json"
+        ]
+      },
+      "rejection_reason": "Sustained recorded crackle repeats in uploaded soundtrack; original audiovisual URL excluded. Only separately verified local derivative is admitted."
+    },
+    {
+      "id": "youtube-UyVYTVktY90",
+      "kind": "youtube",
+      "title": "Зимний дом — исходная публикация",
+      "youtube_id": "UyVYTVktY90",
+      "content_id": "recording-UyVYTVktY90",
+      "duration_seconds": 10889.601,
+      "selectable": false,
+      "verification": {
+        "status": "rejected",
+        "real_recording": true,
+        "room_visible": true,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": 282.7407890625,
+        "reviewed_at": "2026-11-29T06:35:09.716567+00:00",
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/aframe.json"
+        ]
+      },
+      "rejection_reason": "Sustained recorded crackle repeats in uploaded soundtrack; original audiovisual URL excluded. Only separately verified local derivative is admitted."
+    },
+    {
+      "id": "local-fogforest-christmas-room-30m",
+      "kind": "local",
+      "title": "Камин в гостиной с ёлкой",
+      "filename": "fogforest-christmas-room-30m-real-fire-1080p.mp4",
+      "sha256": "b6001de7d9d7f9374bc19bd18c58e7a89573dd90afeb1dbb9d37be26df48ff39",
+      "content_id": "recording-t6HTrdGZFlk",
+      "duration_seconds": 1800.031567,
+      "selectable": true,
+      "source_range_seconds": [
+        0,
+        1800
+      ],
+      "video_provenance": {
+        "creator": "Fog Forest Ambience",
+        "url": "https://www.youtube.com/watch?v=t6HTrdGZFlk",
+        "source_range_seconds": [
+          0,
+          1800
+        ],
+        "capture_evidence": [
+          "https://fogforest.io/walks/new-england-clear/",
+          "https://fogforest.io/about/"
+        ],
+        "kind": "selected prefix of a real continuous on-location room recording; original uploaded sound excluded after observed short audio repeats",
+        "rights_basis": {
+          "scope": "Owner-authorized private household playback cache",
+          "open_video_licence_verified": false,
+          "redistribution_authorized": false,
+          "note": "No permission to redistribute this video is asserted. The separate audio licence does not license the video."
+        }
+      },
+      "audio_provenance": {
+        "attribution": "Hear_it_use_it — 1 Hour of Relaxing fireplace with Crackling Sounds — Freesound873471",
+        "url": "https://freesound.org/people/Hear_it_use_it/sounds/873471/",
+        "licence_page": "https://freesound.org/people/Hear_it_use_it/sounds/873471/",
+        "licence": "CC-BY-4.0",
+        "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+        "source_range_seconds": [
+          0,
+          1800
+        ],
+        "operator_recording_statement": "https://www.youtube.com/watch?v=LONglp2GIJA",
+        "synchronous_with_video": false,
+        "description_ru": "Отдельная несинхронная полевая запись настоящего огня, записанная другим оператором в другом месте."
+      },
+      "verification": {
+        "status": "approved",
+        "real_recording": true,
+        "room_visible": true,
+        "video_loop_seconds": "none",
+        "audio_loop_seconds": "none",
+        "reviewed_at": "2026-11-29T05:56:17.974607+00:00",
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/fogforest.json",
+          "docs/fireplace-media/2026-11-29/receipt-index.json",
+          "https://fogforest.io/walks/new-england-clear/",
+          "https://freesound.org/people/Hear_it_use_it/sounds/873471/",
+          "docs/fireplace-media/2026-11-29/current-validation.json"
+        ]
+      }
+    },
+    {
+      "id": "local-aframe-winter-house-90m",
+      "kind": "local",
+      "title": "Зимний дом с панорамными окнами",
+      "filename": "aframe-winter-house-90m-real-fire-sound-native-h264.mp4",
+      "sha256": "565f6a09ce6897c5f65a369e4ca8273db58a8a9db1e1f749ef979ddddc16a6f2",
+      "content_id": "recording-UyVYTVktY90",
+      "duration_seconds": 5400.061333,
+      "selectable": true,
+      "source_range_seconds": [
+        0,
+        5400
+      ],
+      "video_provenance": {
+        "creator": "The Escaper / Brutal Calmness",
+        "url": "https://www.youtube.com/watch?v=UyVYTVktY90",
+        "source_range_seconds": [
+          0,
+          5400
+        ],
+        "capture_evidence": [
+          "https://www.youtube.com/watch?v=UyVYTVktY90",
+          "https://www.youtube.com/channel/UCflxoE14C6zalJV8s4UXJJA",
+          "https://www.instagram.com/hvoya.cabin"
+        ],
+        "kind": "Selected continuous prefix of the named operator’s real-time cabin camera recording. Native aspect ratio is preserved.",
+        "selection_reason": "The complete source video and selected independent AAC source plus identity preview total 1357523348 bytes; holding full 3-hour output with those inputs would exceed unchanged 2 GiB working-media and 1 GiB output-file limits. Selected 90-minute camera prefix uses native dimensions and unchanged video packets.",
+        "original_uploaded_sound": "Excluded after manual sustained crackle/waveform repetition at observed offset282.7407890625 seconds in complete coverage CI46231560960.",
+        "rights_basis": {
+          "scope": "Owner-authorized private household playback cache",
+          "open_video_licence_verified": false,
+          "redistribution_authorized": false,
+          "note": "No permission to redistribute this video is asserted. The separate audio licence does not license the video."
+        }
+      },
+      "audio_provenance": {
+        "attribution": "MoneySavingVideos / hansendex — The Best Fireplace Video / Fireplace3hours — Freesound263994",
+        "url": "https://www.youtube.com/watch?v=eyU3bRy2x44",
+        "licence_page": "https://freesound.org/people/hansendex/sounds/263994/",
+        "licence": "CC-BY-NC-4.0",
+        "licence_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+        "source_range_seconds": [
+          0,
+          5400
+        ],
+        "synchronous_with_video": false,
+        "relationship": "Original operator links this licensed recording on Freesound. Two separated waveform identity checks bind the licensed preview to the selected AAC source.",
+        "independent_from_other_cache_audio": "Different recording and operator from Hear_it_use_it / Freesound873471 used for Fog Forest.",
+        "description_ru": "Отдельная несинхронная полевая запись настоящего огня, записанная другим оператором в другом месте. Это другая запись, чем звуковая дорожка камина с ёлкой."
+      },
+      "verification": {
+        "status": "approved",
+        "real_recording": true,
+        "room_visible": true,
+        "video_loop_seconds": "none",
+        "audio_loop_seconds": "none",
+        "reviewed_at": "2026-11-29T06:35:09.716567+00:00",
+        "evidence": [
+          "docs/fireplace-media/2026-11-29/aframe.json",
+          "docs/fireplace-media/2026-11-29/receipt-index.json",
+          "https://www.youtube.com/watch?v=UyVYTVktY90",
+          "https://freesound.org/people/hansendex/sounds/263994/",
+          "docs/fireplace-media/2026-11-29/current-validation.json"
+        ]
+      }
     }
   ]
 }

@@ -18,6 +18,13 @@ class BridgePreservationTests(unittest.TestCase):
     """Exercise the live DNS overlay without any real network or Docker action."""
 
     def setUp(self) -> None:
+        process_guard = patch.object(
+            subprocess,
+            "Popen",
+            side_effect=AssertionError("unexpected_real_subprocess"),
+        )
+        process_guard.start()
+        self.addCleanup(process_guard.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.config = Path(self.temp.name) / "dnsmasq-dhcp.conf"
@@ -59,7 +66,9 @@ class BridgePreservationTests(unittest.TestCase):
         with (
             patch.object(bridge._dnsmasq_backend, "config", self.config),
             patch.object(
-                bridge, "_dnsmasq_validate", side_effect=RuntimeError("invalid")
+                bridge._dnsmasq_backend,
+                "validate",
+                side_effect=RuntimeError("invalid"),
             ),
             patch.object(bridge._dnsmasq_backend, "restart") as restart,
             self.assertRaisesRegex(RuntimeError, "invalid"),

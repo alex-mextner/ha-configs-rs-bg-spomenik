@@ -32,6 +32,15 @@ class PlaybackEvents(xbmc.Player):
         self.config, self.emit = config, emit
         self.identity = None
 
+    def _same_identity(self, current: dict[str, Any] | None) -> bool:
+        """Compare the native lease; a refined duration is not a new playback."""
+        return (
+            self.identity is not None
+            and current is not None
+            and self.identity["attempt_id"] == current["attempt_id"]
+            and self.identity["file_hash"] == current["file_hash"]
+        )
+
     def _capture(self) -> dict[str, Any] | None:
         try:
             if not self.isPlayingVideo():
@@ -45,16 +54,22 @@ class PlaybackEvents(xbmc.Player):
             for identity in (state.get("pending"), state.get("active")):
                 if (
                     isinstance(identity, dict)
-                    and identity.get("native_start_pending") is True
                     and digest in {identity.get("file_hash"), identity.get("open_hash")}
                     and generation.get("request_id") == identity.get("attempt_id")
                     and generation.get("cancelled") is False
                 ):
-                    return {
+                    current = {
                         "attempt_id": identity["attempt_id"],
                         "file_hash": digest,
                         "duration_seconds": self.getTotalTime(),
                     }
+                    # Host acknowledgement clears native_start_pending. Retain
+                    # only this listener's exact prior capture after that point;
+                    # a restarted listener cannot adopt an armed receipt.
+                    if identity.get(
+                        "native_start_pending"
+                    ) is True or self._same_identity(current):
+                        return current
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
             logging.getLogger("fireplace-events").warning("native identity unavailable")
         return None
@@ -73,10 +88,10 @@ class PlaybackEvents(xbmc.Player):
     def onAVStarted(self) -> None:
         """Capture the actual opened file once its AV stream exists."""
         current = self._capture()
-        if self.identity is not None and current != self.identity:
-            self._emit("replaced")
-        if current == self.identity:
+        if self._same_identity(current):
             return
+        if self.identity is not None:
+            self._emit("replaced")
         self.identity = current
         self._emit("started")
 
