@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from scipy.signal import resample_poly
 
 spec = importlib.util.spec_from_file_location(
     "confirm_pairs", Path(__file__).parents[2] / "scripts/ci/confirm_fireplace_pairs.py"
@@ -44,6 +45,23 @@ class SustainedSequenceControls(unittest.TestCase):
 
     def test_static_silence_is_not_a_confirmed_recording_loop(self) -> None:
         result = confirm.sustained_score(np.zeros(128000), np.zeros(128000), 0.985)
+        self.assertFalse(result["confirmed"])
+
+    def test_fractional_audio_sample_offset_is_refined(self) -> None:
+        rng = np.random.default_rng(226)
+        a = rng.normal(0, 0.1, 144000)
+        dense = resample_poly(a, 8, 1)
+        b = dense[3::8]
+        result = confirm.best_alignment(a, b, 16000, "audio_analysis")
+        self.assertTrue(result["confirmed"])
+
+    def test_shared_hum_with_different_crackle_does_not_prove_repeat(self) -> None:
+        rng = np.random.default_rng(778)
+        t = np.arange(144000) / 16000
+        hum = np.sin(2 * np.pi * 500 * t)
+        a = hum + rng.normal(0, 0.01, len(t))
+        b = hum + rng.normal(0, 0.01, len(t))
+        result = confirm.best_alignment(a, b, 16000, "audio_analysis")
         self.assertFalse(result["confirmed"])
 
 
