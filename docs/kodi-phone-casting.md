@@ -1,281 +1,256 @@
-# YouTube phone receiver
+# YouTube с телефона и общая очередь мультимедиа
 
-Canonical issue: [#70](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/70).
-The fireplace release remains independent in [#69](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/69).
-Earlier preparation receipts retain the historical UB-209 identifier.
+Задача: [#70](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/70).
+Камин и официальный YouTube проверяются также в
+[#69](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/69).
 
-**Isolated source candidate:** receiver, shared media coordinator, authenticated
-bridge routes, preparation helper, Kodi namespace and pairing UI are implemented.
-No receiver service, menu change or Google-account login is deployed. Managed
-Runpod verified 381 host tests and 22 native Home Assistant tests. The latter
-snapshot changed only the Home Assistant fixture bootstrap; every host source
-remained identical to the passing host run. Exact source manifests and failed
-historical receipts are retained in the task evidence. Normal review, native CI
-on the final integrated commit and coordinated device acceptance remain required.
+## Что доступно пользователю
 
-The bundle depends on the current main fireplace repair and the merged
-`ha_host_http`, `ha_host_media` and `ha_host_audit` modules. Use one accepted bridge
-bundle at deployment; do not combine an old production entry with selected new
-siblings. The source manifest records these dependency snapshots explicitly.
+Единственный каталог YouTube в Kodi — официальное дополнение YouTube. Его
+авторизация, настройки, история и личные разделы сохраняются отдельно от
+подключения телефона.
 
-## Behavior and dependency
+Избранное **YouTube с телефона** открывает настоящий код подключения приложения
+YouTube. Код появляется только после явного выбора этой команды и проверки
+готовности приёмника. Установка, обнаружение устройства и переподключение не
+показывают диалог и не включают проектор.
 
-The intended receiver, **Домашний проектор**, remains discoverable when Kodi is off.
-Only a fresh explicit play command can request normal startup. Discovery,
-pairing, reconnect and restored queue state never wake the projector.
-Controls apply only to native playback owned by that phone session.
+Приёмник **Домашний проектор** использует DIAL/Lounge. Это передача ролика из
+приложения YouTube. Повтор всего экрана Android и передача произвольных локальных
+файлов требуют собственных протоколов и отдельной проверки. Наличие DIAL не
+является доказательством работы Miracast.
 
-Reuse the pure DIAL/Lounge modules from
-https://github.com/giaur500/plugin.video.ytdlpcast,
-version 2.7.0, commit d35a41e1f665570a7a8a2638377e391a476bd276 (MIT).
-Keep its LICENSE.txt, including TubeCast/Leapcast attribution. The repository
-stores integration and hashes, not copied third-party sources. CI fetches exact
-dependency bytes into an external directory and includes them in the artifact.
+AirPlay использует отдельный нативный приёмник и общий механизм владения
+воспроизведением. Его бинарник, потоковый транспорт и лицензии поставляются
+отдельным проверенным артефактом. Этот пакет содержит только защищённый маршрут
+управления и общий координатор.
 
-Use the reviewed SmartTube provider for preparation through a separate backend.
-The original ytdlpcast Kodi addon is not installed: its service requires Kodi
-to be running and adds another Video entry. Its web UI and updater are excluded.
+## Владение воспроизведением
 
-## Integration boundary
+Координатор `ha_host_media_intent.py` записывает разрешённое намерение в
+`~/.config/ha-host-actions/media-intent.json`. У телефона, камина и AirPlay разные
+владельцы и поколения. Подготовка нового ролика сама по себе не останавливает
+старый ролик. Неудачная подготовка сохраняет действующий камин.
 
-`scripts/host/ha_youtube_cast_backend.py` contains the actual asynchronous
-`HostBackend` controller and the receiver's authenticated loopback `BridgeBackend`
-client. `ha_youtube_cast_bridge.py` supplies the concrete shared `HostBinding` through the
-existing listener. Missing private configuration or a missing public fireplace
-cancellation seam reports unready; it does not fall back to an unguarded wake.
+Перед каждым действием координатор повторно проверяет владельца, текущий файл
+Kodi и ревизию питания. Включение проходит через штатный
+`ekf_appliances.wake_if_current(expected_revision)`. Более новое включение,
+выключение или выбор другого источника отменяет старое намерение. Kodi JSON-RPC
+не предоставляет атомарной условной операции; проверка непосредственно перед
+вызовом уменьшает окно гонки, но не превращает её в атомарную операцию.
 
-- ready(): read-only capability/configuration check, no media or power action.
-- start(CastRequest): only wake path; validates video/session/request/command
-  identity, durably deduplicates intent, prepares in a cancellable process.
-- observe(request): pending/playing/paused/stopped/failed/superseded plus native
-  source/request/file hash, clock, progression, video/audio codecs, dimensions,
-  channels, volume and mute. An open acknowledgement is not playback proof.
-- control(request, expected_file_sha256, action, value): re-read source and intent
-  immediately before a bounded action. Kodi has no atomic conditional control.
-- cancel(request): invalidate and reap that pending preparation without stopping
-  unrelated or replacement playback.
+Журнал доставки хранит фактические попытки `Player.Open` отдельно от намерения.
+При неопределённом ответе запись сохраняется для проверки позднего результата.
+Остановка разрешена только для точного файла и поколения этого владельца; новый
+чужой ролик не останавливается.
 
-Casting must have a separate durable generation and lease. The fireplace
-current-request.json cannot be reused for an independent owner. Backend binding
-coordinates supersession with fireplace rotation and preserves old active media
-until a valid replacement is ready.
+Камин сохраняет `intent_id` от явного старта или переключения через последующие
+автоматические ролики. Каждый ролик имеет свой `request_id`. Состояние `ended`
+возникает только после сопоставленного события естественного окончания и остаётся
+видимым на границе открытия следующего ролика, в том числе при уже выключенном
+повторе. Пустой проигрыватель сам по себе не разрешает переход очереди.
 
-A private replay journal consumes ambiguous bootstrap mutation commands without
-dispatch and rejects old/duplicate Lounge connection/sequence identities. A
-short-lived grant after successful fresh pairing on the same online connection
-permits its first explicit play to race with bind completion; pairing alone never
-plays. The real-source fixture covers bind, pairing and the first stream response.
-State reports may update the phone after reconnect; they do not start the queue.
-Malformed replay state fails closed. Native external takeover revokes controls.
+Отмена подготовки использует публичные
+`preparation_identity()/cancel_preparation(expected)`. Она отменяет только
+захваченную подготовку до открытия и не вызывает Stop старого камина. Диспетчер
+подключается через `bind_media_rpc()` до создания контроллера. Доказанный отказ до
+отправки использует точный `RpcNotDispatchedError` контроллера; неопределённая
+ошибка транспорта сохраняет своё значение.
 
-## Bridge and adapter binding
+## Маршруты существующего host bridge
 
-These source integrations must be reviewed and tested as one bundle before the
-main controller worker performs the coordinated rollout.
+Все маршруты используют действующий заголовок `X-HA-Host-Token`. Новый открытый
+слушатель управления не создаётся. Телефонный backend обращается к фиксированному
+host bridge `http://172.20.0.1:8787`; перенаправления запрещены.
 
-| Binding | Required behavior |
+| Маршрут | Назначение |
 | --- | --- |
-| `GET /kodi/cast/capabilities` | Existing host-token authentication; report protocol 1 and `ready=true` only when all routes, namespace, provider and intent guards are installed. |
-| `POST /kodi/cast` | Existing authentication and bounded JSON; dispatch only `start`, `cancel`, `status`, `control` through `HostBackend.dispatch`. Add `ok=true` only for a successful response. |
-| `GET /kodi/cast/manifest` | Authenticate and use `ha_youtube_cast_prepare.read_manifest`; fixed DASH response, no redirect, no cache. Preserve a still-active manifest during a pending replacement. |
-| `HostBinding.claim/current/wake/mutate` | Coordinate with fireplace and manual power/media intents. Capture the original native/power baseline without waking, fence older pending opens, use normal startup only for a current explicit play, and immediately recheck ownership before every bounded mutation. |
-| `HostBinding.ended` | Return a natural end only from a correlated native event. Missing playback alone must not advance the phone queue. |
-| Existing `hayoutube` adapter | Add strict `namespace=cast` handling using only `~/.config/ha-host-actions/youtube-cast`; preserve the fireplace route. Recheck the cast generation immediately before `setResolvedUrl`. |
-| Adapter header boundary | Send the host token only in InputStream manifest headers; keep upstream public headers in stream headers. Never place the host token in the MPD or upstream requests. |
-| `action=connect` | Invoke `phone_pairing.show_pairing(record)` only on the explicit user action; never show a startup or installation dialog. |
+| `GET /kodi/cast/capabilities` | Готовность протокола и точных установленных зависимостей без опроса Kodi или включения питания. |
+| `POST /kodi/cast` | Явные start, cancel, status и control с поколением сессии и команды. |
+| `GET /kodi/cast/manifest` | Аутентифицированный DASH-манифест конкретного подготовленного ролика, без перенаправлений и кэширования. |
+| `POST /kodi/cast/event` | Сопоставленное нативное событие текущего телефонного ролика. |
+| `POST /kodi/airplay` | Строго ограниченные start, pause, resume, stop и status отдельной сессии AirPlay. |
 
-Cast state is separate: `playback.json` holds durable `active`, `pending`, replay
-identities and the last outcome; `current-request.json` fences prepared requests.
-Per-request files live under `youtube-cast/requests/<UUID>`. Pending intent is
-persisted before changing generation. A restart fences incomplete preparation
-instead of replaying it. The helper owns and prunes only its marked directories;
-malformed state prevents deletion. Cancellation kills and reaps the preparation
-process group and never stops an unrelated active item.
+Для управляющего JSON действуют предел 32 КиБ и ограниченное время чтения. Токен
+host bridge передаётся только в заголовке запроса манифеста InputStream; он не
+попадает в MPD и запросы к публичному источнику видео.
 
-The receiver uses only `http://172.20.0.1:8787` and reads the existing private host
-token. The adapter uses the fixed authenticated manifest route on
-`http://172.20.0.1:8787`. No new control listener is introduced by the backend.
-Kodi has no atomic conditional-control primitive: the binding must perform the
-fresh identity/intent check immediately before the mutation and must not claim an
-atomic compare-and-act operation.
+Телефонная подготовка имеет отдельный каталог
+`~/.config/ha-host-actions/youtube-cast`. Частные `playback.json`,
+`current-request.json` и каталоги запросов не совмещаются с состоянием камина.
+Перезапуск отменяет незаконченную подготовку и не воспроизводит старую очередь.
+Отмена завершает и дожидается собственного процесса подготовки.
 
-## Visible pairing flow
+Журнал команд отсекает дубликаты и неоднозначные команды первоначальной
+синхронизации Lounge. Восстановленное состояние и обнаружение устройства могут
+обновить экран телефона, но не запускают видео. Код подключения не является
+входом в Google-аккаунт Kodi.
 
-A clear **Подключить телефон** action must request a real TV code only after the
-backend is ready, then show:
-**YouTube на телефоне → Настройки → Смотреть на телевизоре → Ввести код ТВ**.
-Do not request a code on service startup or demonstrate an unusable pairing.
-Do not open a dialog over existing playback during installation.
+## Контракт AirPlay
 
-`phone_pairing.py` invokes only the installed ready-gated pairing helper. It does
-not start the service or request playback. The hash-bound
-`smarttube-phone-menu.json` recipe adds **Подключить телефон** to the actual pinned
-SmartTube home function and retains its browsing/search menu. It also adds
-**Аккаунт Google** only when the official YouTube addon is installed. CI must verify
-both source and transformed hashes and retain SmartTube's GPL-2.0-only license.
+Тело запроса содержит `operation` и `session_id` из 16 строчных
+шестнадцатеричных символов. Только start содержит `url`, и разрешён единственный
+вид адреса:
 
-Phone pairing is not Google-account login in Kodi. This is the YouTube app's
-DIAL/Lounge route, not Pixel system screen mirroring. SmartTube is intended to be
-a Video browsing entry while stock-addon acceptance determines the final frontend.
-This candidate moves the internal hayoutube helper to Kodi's documented executable
-context and retains its direct resolver URI. It does not claim full invisibility,
-hide SmartTube or introduce a third Video addon.
+`http://127.0.0.1:8798/airplay/<session_id>.ts`
 
-The official YouTube addon, its personal API configuration and Google's own consent
-flow remain the account-login path. This package does not mint a Google device code,
-reuse browser credentials or represent a Lounge code as Google sign-in. A prepared
-Google consent step must come from that actual supported flow.
+Успешный ответ имеет верхнеуровневые поля
+`{"ok":true,"status":"pending","session_id":"<тот же идентификатор>"}`.
+Статусы отражают принятие, ожидание, воспроизведение или конечную отмену/ошибку.
+Подтверждение Open не считается доказательством воспроизведения.
 
-## Installation after review and native CI
+Start быстро сохраняет разрешение, затем выполняет включение и доставку в
+ограниченном фоновом задании. Приёмник вызывает start только после настоящего
+декодируемого видеокадра и появления транспортного потока. Обнаружение и
+подключение только со звуком не должны создавать такое намерение.
 
-No receiver is installed/enabled by this source checkpoint. The integration must
-have a working backend before activation. Verify the accepted artifact receipt,
-commit and source digests. Install only owned sources/dependency files and preserve
-LICENSE.txt. Guard unexpected paths/symlinks and back up replacements. Keep config
-and state private (directories 0700 / files 0600), and reuse normal host authentication.
+Stop сохраняет отзыв сессии даже до получения start. Повторный поздний start с
+тем же идентификатором не получает новое владение. Частный журнал хранит до
+256 записей с временем жизни один час; заполненный журнал отказывает новому
+запросу, не удаляя действующие отзывы. Перезапуск переводит незавершённые сессии в
+отменённые. Повреждённый журнал блокирует только функцию AirPlay и сохраняет
+исходные байты для разбора.
 
-Example user unit, finalized by the installer:
+Pause, resume и status относятся только к текущей сессии. Нативный приёмник
+опрашивает status только во время активной передачи. После успешной доставки
+отводится 20 секунд на нативное подтверждение видео; проверка выполняется при
+очередном запросе и не создаёт фонового опроса в простое. Отменённая сессия не
+должна автоматически переподключаться от старого клиента.
 
-```ini
-[Unit]
-Description=YouTube phone receiver for the home projector
-After=network-online.target
+Завершение неопределённой доставки повторяет проверку только того же
+идентификатора и lease, с общим пределом 10 секунд и отдельным вызовом до
+2,5 секунды. Новое намерение не заменяется старой очисткой.
 
-[Service]
-Type=simple
-WorkingDirectory=%h/homeassistant/scripts/host
-ExecStart=/usr/bin/python3 %h/homeassistant/scripts/host/ha_youtube_cast_service.py --config %h/.config/ha-youtube-cast/config.json
-Restart=on-failure
-RestartSec=10
-TimeoutStopSec=15
-UMask=0077
-NoNewPrivileges=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-MemoryMax=128M
-TasksMax=32
+## Изолированный запуск и зависимости
 
-[Install]
-WantedBy=default.target
-```
+Оба входа — `ha-host-actions.py` и `ha_youtube_cast_service.py` — работают с
+`/usr/bin/python3 -I`. Кнопка запроса кода использует тот же режим. В CI
+дополнительно проверяется полный вход с `-I -S`, без подстановки каталога
+репозитория в `sys.path`.
 
-Populate actual Odroid LAN address/subnet at installation. Bind DIAL to that LAN
-and filter SSDP peers accordingly, without firewall changes. Bound HTTP body,
-connection timeouts and concurrency. Idle mode uses blocking sockets and one
-Lounge long poll, with no Kodi polling when no cast is pending/owned.
+Загрузчик проверяет каталог пакета и собственный файл до исполнения, затем
+разрешает только соседние модули ограниченного пространства имён. Файлы должны
+быть обычными, принадлежать root или пользователю процесса и не допускать запись
+группой или другими пользователями. Чужой ранее импортированный модуль не
+переиспользуется. Временный import finder удаляется после загрузки.
 
-Write private, bounded automatic /tmp logs with startup/completion paths.
-Never log pairing codes, tokens, signed URLs or raw Lounge traffic. Preserve
-unknown files during retention. Do not stop external media during rollback.
+`websocket_client-1.8.0-py3-none-any.whl` обязателен рядом с обоими входами.
+SHA-256:
+`17b44cc997f5c498e809b22cdf2d9c7a9e71c02c8cc2b6c56e7c2d1239bfa526`.
+До исполнения проверяются тип файла, владелец, режим, digest и происхождение
+модуля. Отсутствующий или повреждённый wheel вызывает отказ; зависимости из
+пользовательского site-packages не подхватываются. При запуске нет скачивания
+пакетов или установки через pip.
 
-## Verification
+| Зависимость | Состав и лицензия |
+| --- | --- |
+| ytdlpcast 2.7.0, commit `d35a41e1f665570a7a8a2638377e391a476bd276` | Семь чистых Python-модулей и неизменённый `LICENSE.txt`, MIT. Список и SHA-256 находятся в `ha_youtube_cast_upstream.json`. |
+| SmartTube 0.5.3, commit `97520cdb1c37ad78a3c3346b867bfed68c12de2a` | Только неизменённые `innertube.py`, `dash.py` и `LICENSES/GPL-2.0-only`, GPL-2.0-only. Это внутренний поставщик источника видео. |
+| websocket-client 1.8.0 | Неизменённый проверенный wheel с собственной лицензией внутри. |
 
-All automated tests/builds run only in genuine native CI or managed Runpod:
+Второй каталог SmartTube, его модификация меню, оригинальный Kodi-сервис
+ytdlpcast, веб-интерфейс и updater в этот маршрут не входят. В репозитории
+хранятся собственная интеграция и закреплённые хэши; сторонние байты CI получает
+из точных commit и включает вместе с лицензиями в артефакт.
 
-```sh
-python3 -m unittest discover -s tests/kodi_fireplace -p 'test_phone_*.py' -v
-```
+## Полный артефакт и гейты
 
-The integrated suite includes the real pinned Lounge receiver, actual SmartTube
-menu transformation, authenticated HTTP dispatch, full bridge import, actual
-fireplace controller and native Home Assistant WebSocket/entity-service machinery.
-The native fixture applies HA's real command schema before handler dispatch.
-Source hashes are verified before and after remote execution. Hardware/provider
-boundaries remain synthetic in automated tests; they do not prove phone discovery
-or room playback. Use the exact result receipt for counts and outcomes.
+Workflow `kodi-phone-artifact.yml` выполняет полный host-набор на Python 3.13.5
+и отдельный набор настоящих скриптов Home Assistant на Python 3.14 с
+`homeassistant==2026.9.3`. Оба задания используют один точный исходный commit.
 
-Native Home Assistant contracts run with Python 3.14 and
-`homeassistant==2026.9.3`. The host suite uses Python 3.13.5 and the maintained
-`websocket-client==1.8.0` dependency from `requirements/kodi-phone-host.txt`.
-The interpreter used by the installed bridge must have that dependency in a
-supported user environment before activation. No system-package override or
-`--break-system-packages` is part of the installation contract.
+Результат каждого задания содержит фактические количества выполненных тестов,
+ошибок и пропусков, список модулей, версию интерпретатора, commit, git tree и
+SHA-256 полного списка исходных файлов с их режимами доступа. Список снимается
+до и после тестов. Сборка зависит от успеха обоих заданий и принимает только
+результаты того же запуска и попытки CI. Нулевой, неполный, пропущенный,
+изменившийся или чужой результат отклоняется.
 
-The historical tests-first snapshots are preserved. Import-only failures do not
-count as behavioral regression evidence. Genuine CI must reach the assertions;
-none of these automated tests may run on the household PC or Odroid.
+Архив включает весь набор соседних host-модулей, два собственных Kodi-дополнения,
+текущий компонент питания, штатные unit-файлы, данные каталога камина, все внешние
+зависимости и лицензии, результаты CI и `CONTENTS.json`/`SHA256SUMS`.
+Упаковщик повторно запускает фактические входы из собранного набора с `-I -S` и
+проверяет точный состав, байты и режимы каждого tar-member. Итоговый
+`artifact-receipt.json` связывает архив с исходным commit и обоими результатами.
 
-Final acceptance measures idle CPU and RSS and verifies the absence of resolver
-or decoder child processes while Kodi is off. Check real LAN discovery from a
-separate node, preferably the PC when it is actually on that LAN. This is separate
-from using the actual phone: real YouTube pairing, fresh public-video play, exact
-native source/clock/picture/HDMI audio evidence, and owned pause/seek/resume/volume/
-stop and queue control. Neither CI fixtures nor a phone-protocol emulator prove
-these household outcomes. Record digital audio evidence separately from actual
-acoustic listening. Restore only task-owned changes, respecting every newer
-external media/power intent.
+Все тесты и сборки выполняются на настоящих GitHub hosted runners. Зелёный
+отдельный import-тест не заменяет полный host-набор, нативный HA-набор, обычные
+проверки репозитория и штатный review. Доказательство работы телефона в комнате
+оформляется отдельно.
 
-## Power and cancellation protocol
+## Установка и готовность
 
-`ha_host_media_intent.py` persists a shared admission record in
-`~/.config/ha-host-actions/media-intent.json`. Before each bounded actor call it
-checks the current HA power revision and actual Kodi item. There is no atomic
-conditional operation in Kodi JSON-RPC; the fresh check does not claim atomicity
-against an unrelated simultaneous UI action.
+Перед установкой сверяются review, точный commit, все обязательные CI,
+`artifact-receipt.json`, SHA-256 архива и режимы из `CONTENTS.json`. Замены
+сохраняются в отдельную резервную копию; посторонние файлы и более новые настройки
+не восстанавливаются из старой копии.
 
-Wake uses `ekf_appliances.wake_if_current(expected_revision)`, with subscription
-before dispatch and correlation of the actual service context and revision event
-in either arrival order. A newer ON/OFF revision rejects the old request. Missing
-startup attributes may be refreshed through normal `update_entity` only during
-explicit play, never during idle discovery.
+На Odroid system unit `ha-host-actions.service` работает от `ultra`.
+Сохраняются его User, существующие drop-in и ограничения. Для него задаётся
+`ExecStart=/usr/bin/python3 -I /home/ultra/.local/bin/ha-host-actions.py`;
+пользовательский шаблон unit не должен слепо заменять действующий system unit.
 
-The HA readiness bound is 120 seconds, provider preparation 20 seconds and native
-proof 20 seconds. The backend total is 170 seconds. The receiver and the configured
-pinned upstream instance share a 180-second pending bound, preserving a valid cold
-start past upstream's original 90 seconds. Ready systems return early.
+Полный набор соседних host-файлов и wheel устанавливается согласованно в
+`/home/ultra/.local/bin` и
+`/home/ultra/homeassistant/scripts/host`. Каталоги имеют режим 0755 без записи
+группой/другими, код — точные 0644/0755 из артефакта. Допустимы root или ultra
+как владелец кода; частные настройки и состояние принадлежат ultra.
+Внешние файлы ytdlpcast устанавливаются в отдельный каталог, который явно указан
+как `upstream_directory`. Файлы внутреннего SmartTube-поставщика сохраняют
+ожидаемые пути и хэши из `ha_youtube_cast_installation.json`.
 
-The public fireplace preparation seam synchronizes the pre-Open boundary with
-cancellation. It can durably fence only a captured preparation that has not crossed
-that boundary. An already opening candidate retains its generation and pending
-identity, including when phone preparation fails or the bridge restarts. Cancellation
-runs outside the shared coordinator lock and never calls Stop on the old item.
-A separate `preparation_cancelled` record prevents pre-Open work from reviving after
-restart without turning it into an explicit playback Stop.
+`~/.config/ha-youtube-cast/config.json` имеет режим 0600 и явные поля
+`state_directory`, `upstream_directory`, `lan_address`, `lan_cidr`,
+`receiver_name`. Каталог состояния принадлежит ultra с режимом 0700.
+LAN-адрес и сеть берутся из фактического интерфейса при установке. Обнаружение
+ограничивается этой сетью; правило общего межсетевого экрана не расширяется.
 
-Initial playback ownership requires exact source/request/file identity, advancing
-time and video plus audio metadata. A later pause retains controls of that proven
-item. Phone Open sets repeat off only for the new item; failed preparation leaves
-the previous fireplace repeat and delivery intact.
+Host использует отдельный частный флаг
+`~/.config/ha-host-actions/youtube-cast-host.json` версии 1 с `enabled:true`.
+Существующие token и ha-token читаются локально и не печатаются.
+Приёмник запускается штатным `ha-youtube-cast.service`; его лимиты —
+128 МиБ и 32 задачи, ограниченные перезапуски, `NoNewPrivileges`, `UMask=0077`.
+В простое отсутствуют опрос Kodi, resolver и декодер. Остаются ограниченные LAN
+сокеты и Lounge long poll.
 
-Automatic queue advance requires a correlated native end, exact parent/session,
-unchanged power revision and a freshly empty player. A human video between end and
-queue admission rejects auto-next. Expected rejection clears the queue and leaves
-the listener online. A three-second grace allows native empty before callback;
-absence alone never advances. The reverse callback-before-empty order remains a
-native acceptance observation: nonempty native state is rejected, with no speculative
-retry that could take over a subsequent human item.
+Автоматические частные логи появляются в /tmp, их путь сообщается при запуске
+и завершении. Коды подключения, токены, подписанные ссылки и сырые ответы
+провайдера в них не записываются.
 
-The adapter's small readonly service observes verified cast start/end callbacks.
-It performs no idle Kodi RPC, resolver, wake or player action. The new authenticated
-`POST /kodi/cast/event` route accepts only correlated natural-end evidence.
+## Одна команда подключения в избранном
 
-## Private installation configuration
+`docs/kodi-phone-favourite.json` содержит запросы штатного Kodi API:
 
-The bridge phone configuration is an owned mode-0600 regular file at
-`~/.config/ha-host-actions/youtube-cast-host.json`:
+1. Прочитать избранное с полями типа, окна и параметра.
+2. Найти точное window-избранное для окна `programs` и
+   `plugin://plugin.video.hayoutube/?action=connect`.
+3. Добавить **YouTube с телефона** только при отсутствии этой записи.
+4. Повторно прочитать избранное, убедиться в единственной нужной записи и
+   сохранности всех остальных.
 
-```json
-{"version": 1, "enabled": true}
-```
+Kodi `Favourites.AddFavourite` использует переключение AddOrRemove, поэтому
+безусловный повтор может удалить существующую запись. Перед изменением
+проверяются живые данные. Запуск window-избранного и диалог проверяются на
+установленном Kodi отдельно. Видимый каталог SmartTube отключается через штатный
+Kodi API; внутренние проверенные файлы поставщика сохраняются. Авторизация
+официального YouTube при этом не меняется.
 
-Its explicitly provisioned Home Assistant integration credential is read only from
-`~/.config/ha-host-actions/ha-token`; the existing host token remains in `token`.
-No runtime search of other accounts or credential stores occurs.
+## Проверка в комнате
 
-Example receiver configuration at `~/.config/ha-youtube-cast/config.json`:
+После согласованной установки проверяются фактическая готовность backend и LAN
+обнаружение, код из настоящего приёмника, явный выбор ролика на телефоне, точная
+нативная идентичность источника, движущееся видео и звук. Затем проверяются
+принадлежащие этой сессии pause/resume/seek/stop и переход очереди. Замена ручным
+роликом, камином или более новой командой питания должна лишать старый телефон
+права управления.
 
-```json
-{
-  "receiver_name": "Домашний проектор",
-  "lan_address": "192.168.50.10",
-  "lan_cidr": "192.168.50.0/24",
-  "state_directory": "/home/ultra/.local/state/ha-youtube-cast",
-  "upstream_directory": "/home/ultra/.local/share/ha-youtube-cast/upstream"
-}
-```
+Для AirPlay отдельно проверяется реальная передача видеокадров, отсутствие
+включения при одном обнаружении или подключении только со звуком и остановка
+старого нативного клиента после отмены владения. UPnP renderer и полный повтор
+экрана Android требуют собственной проверки и не выводятся из успеха этого
+YouTube-протокола.
 
-The addresses above are examples: installation uses the actually observed LAN
-address/subnet. State directories are owned 0700 and configuration/state files
-0600. The provided user unit bounds memory to 128 MiB, tasks to 32, restarts to
-three per five minutes, and shutdown to 15 seconds. Verify its interpreter and
-supported user-service lifetime before enabling it. Do not change the root Kodi
-service or enable a listener with an unbound backend.
+CI с заменёнными транспортами не доказывает LAN-обнаружение с конкретного
+телефона, изображение на экране или акустический результат в комнате. Текущие
+настройки Evening, авторизация YouTube и ручные изменения пользователя
+сохраняются при установке и откате.

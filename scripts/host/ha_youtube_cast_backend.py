@@ -893,7 +893,7 @@ class BridgeBackend:
         self, route: str, payload: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         data = json.dumps(payload).encode() if payload is not None else None
-        request = Request(  # noqa: S310 - fixed loopback origin; redirects refused
+        request = Request(  # noqa: S310 - fixed host bridge origin; redirects refused
             self.base + route,
             data=data,
             headers={"Content-Type": "application/json", "X-HA-Host-Token": self.token},

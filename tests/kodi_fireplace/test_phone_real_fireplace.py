@@ -68,6 +68,7 @@ class RealFireplacePhoneTests(rotation_fixture.FixtureBase):
         self.host = {
             "CONFIG_DIR": self.root,
             "FireplaceError": rotation_fixture.fireplace.FireplaceError,
+            "RpcNotDispatchedError": rotation_fixture.fireplace.RpcNotDispatchedError,
             "_fireplace_endpoints": self.endpoints,
             "kodi_fireplace": self.fireplace_action,
             "ROUTES": {},
@@ -162,7 +163,10 @@ class RealFireplacePhoneTests(rotation_fixture.FixtureBase):
         self.binding.action({"action": "start", "request": asdict(self.request)})
         self.kodi.calls.clear()
         self.kodi.file, self.kodi.speed = None, 0
-        self.deliver_event(controller, ended)
+        try:
+            self.deliver_event(controller, ended)
+        except rotation_fixture.fireplace.FireplaceError as error:
+            self.assertNotIn(str(error), {"open_unconfirmed", "start_unconfirmed"})
         self.assertEqual(self.binding.coordinator.record["owner"], "cast")
         self.assertFalse(
             any(

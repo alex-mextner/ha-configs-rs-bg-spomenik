@@ -69,7 +69,7 @@ class FireplaceDeliveryReview(real_fixture.RealFireplacePhoneTests):
         controller._rpc = after_open
         result = self.start_fireplace("first-ever")
         self.assertEqual(result["state"], "playing")
-        self.assertEqual(self.kodi.repeat, "one")
+        self.assertEqual(self.kodi.repeat, "off")
         self.assertEqual(
             json.loads((self.root / "youtube/current-request.json").read_text()),
             captured,

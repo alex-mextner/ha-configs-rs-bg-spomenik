@@ -233,6 +233,7 @@ class HostPublicationContracts(unittest.TestCase):
                 "ha_host_http.py",
                 "ha_host_media_intent.py",
                 "ha_host_airplay_intent.py",
+                "ha_host_airplay.py",
                 "ha_youtube_cast.py",
                 "ha_youtube_cast_backend.py",
                 "ha_youtube_cast_bridge.py",

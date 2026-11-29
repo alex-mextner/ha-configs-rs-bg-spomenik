@@ -44,6 +44,7 @@ PROBE = textwrap.dedent(
         if source.name == "ha-host-actions.py":
             required = {
                 ("POST", "/kodi/cast"),
+                ("POST", "/kodi/airplay"),
                 ("POST", "/kodi/cast/event"),
                 ("GET", "/kodi/cast/manifest"),
                 ("GET", "/kodi/cast/capabilities"),

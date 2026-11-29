@@ -50,6 +50,7 @@ class PhoneHttpTests(unittest.TestCase):
                     "ready": False,
                 },
                 ("POST", "/kodi/cast"): self.action,
+                ("POST", "/kodi/airplay"): self.action,
                 ("POST", "/kodi/cast/event"): self.action,
                 ("GET", "/kodi/cast/manifest"): lambda _query: b"<MPD/>",
                 ("POST", "/legacy"): self.action,
@@ -155,4 +156,26 @@ class PhoneHttpTests(unittest.TestCase):
     def test_existing_nonobject_body_error_contract_is_preserved(self) -> None:
         status, _, _ = self.request("POST", "/legacy", b"[]")
         self.assertEqual(status, 500)
+        self.action.assert_not_called()
+
+    def test_airplay_has_exact_top_level_response_and_existing_authentication(
+        self,
+    ) -> None:
+        identity = "0123456789abcdef"
+        self.action.return_value = {"status": "pending", "session_id": identity}
+        payload = json.dumps(
+            {
+                "operation": "start",
+                "session_id": identity,
+                "url": f"http://127.0.0.1:8798/airplay/{identity}.ts",
+            }
+        )
+        status, _, body = self.request("POST", "/kodi/airplay", payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body), {"ok": True, "status": "pending", "session_id": identity}
+        )
+        self.action.reset_mock()
+        status, _, _ = self.request("POST", "/kodi/airplay", payload, authorized=False)
+        self.assertEqual(status, 403)
         self.action.assert_not_called()

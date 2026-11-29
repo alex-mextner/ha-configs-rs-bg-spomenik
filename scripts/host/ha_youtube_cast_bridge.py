@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from ha_host_media_intent import REQUEST_ID, MediaIntentCoordinator
+from ha_host_airplay import AirplayBridge
+from ha_host_media_intent import REQUEST_ID, MediaIntentCoordinator, MediaNotDispatched
 from ha_youtube_cast import CastRejected, reject
 from ha_youtube_cast_backend import (
     PROTOCOL_VERSION,
@@ -84,6 +85,7 @@ class PhoneBridge:
         self.directory = Path(host["CONFIG_DIR"])
         self.endpoints = host["_fireplace_endpoints"]
         self.raw_rpc = self.endpoints.rpc
+        self.not_dispatched = host["RpcNotDispatchedError"]
         error_type = host.get("FireplaceError")
         self.transport_errors = (
             (error_type,)
@@ -97,6 +99,9 @@ class PhoneBridge:
         self.lock = threading.RLock()
         self.instance: HostBackend | None = None
         self.coordinator: MediaIntentCoordinator | None = None
+        self.airplay = AirplayBridge(
+            self.media, self.directory / "airplay-sessions.json"
+        )
 
     def enabled(self) -> bool:
         """Require explicit private configuration; absence leaves legacy routes."""
@@ -176,11 +181,11 @@ class PhoneBridge:
                 reject("backend_not_ready")
             return self.coordinator
 
-    def cancel_for_power(self) -> None:
+    def cancel_media_intent(self) -> None:
         """Fence queued media locally without blocking the established power action."""
         if self.coordinator is not None:
             try:
-                self.coordinator.cancel_media_for_power()
+                self.coordinator.cancel_media_intent()
             except (OSError, ValueError, TypeError) as error:
                 LOG.warning("media cancellation failed type=%s", type(error).__name__)
 
@@ -216,7 +221,7 @@ class PhoneBridge:
         ):
             return self.original_fireplace(payload)
         payload = fireplace_payload(payload)
-        self.backend(require_dependencies=payload["action"] in ("start", "next"))
+        self.media()
         if payload["action"] in ("start", "next"):
             self.coordinator.admit_fireplace(
                 payload["request_id"], time.monotonic() + BINDING_TIMEOUT
@@ -227,6 +232,10 @@ class PhoneBridge:
 
     def close(self) -> None:
         """Cancel pending phone preparation before the host service exits."""
+        try:
+            self.airplay.close()
+        except Exception as error:  # noqa: BLE001 - other shutdown handlers still run
+            LOG.warning("airplay shutdown failed type=%s", type(error).__name__)
         if self.instance is not None:
             try:
                 self.instance.close()
@@ -236,11 +245,24 @@ class PhoneBridge:
     def fireplace_rpc(
         self, method: str, params: dict[str, Any], deadline: float
     ) -> Any:
-        """Keep reads available, fencing fireplace actors against newer cast intent."""
+        """Use the controller's exact exception class for predispatch rejection."""
         if method in READ_METHODS or not self.coordinated():
             return self.raw_rpc(method, params, deadline)
-        self.backend(require_dependencies=method == "Player.Open")
-        return self.coordinator.fireplace_rpc(method, params, deadline)
+        try:
+            self.media()
+        except CastRejected as error:
+            raise self.not_dispatched(str(error)) from error
+        try:
+            return self.coordinator.fireplace_rpc(method, params, deadline)
+        except MediaNotDispatched as error:
+            raise self.not_dispatched(str(error)) from error
+        except CastRejected as error:
+            # A cleanup observation can fail after dispatch. Do not relabel it as
+            # undispatched, and preserve the controller's ordinary bounded error.
+            error_type = (
+                self.transport_errors[0] if self.transport_errors else CastRejected
+            )
+            raise error_type(str(error)) from error
 
 
 def install_routes(
@@ -263,12 +285,19 @@ def install_routes(
     host["ROUTES"].update(
         {
             ("POST", "/kodi/fireplace"): binding.fireplace,
+            ("POST", "/kodi/airplay"): binding.airplay.action,
             ("GET", "/kodi/cast/capabilities"): binding.capabilities,
             ("POST", "/kodi/cast"): binding.action,
             ("GET", "/kodi/cast/manifest"): binding.manifest,
             ("POST", "/kodi/cast/event"): binding.event,
         }
     )
-    host["BODY_ROUTES"].update({("POST", "/kodi/cast"), ("POST", "/kodi/cast/event")})
+    host["BODY_ROUTES"].update(
+        {
+            ("POST", "/kodi/cast"),
+            ("POST", "/kodi/cast/event"),
+            ("POST", "/kodi/airplay"),
+        }
+    )
     host["QUERY_ROUTES"].add(("GET", "/kodi/cast/manifest"))
     return binding

@@ -91,6 +91,7 @@ from ha_host_media import (  # noqa: E402 - verified isolated bundle
 )
 
 FireplaceError = _fireplace_http.FireplaceError
+RpcNotDispatchedError = _fireplace_http.RpcNotDispatchedError
 ManifestError = _fireplace_http.ManifestError
 
 # Retain helper names exposed by the original standalone bridge.
@@ -993,6 +994,7 @@ def kodi_jsonrpc_quit() -> dict[str, Any]:
 
 def stop_kodi() -> dict[str, Any]:
     """Retain graceful shutdown and cancellation of an unfinished unit start."""
+    _PHONE.cancel_media_intent()
     _fireplace_endpoints.cancel_for_power()
     return _fireplace_http.stop_kodi(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
 
@@ -1328,6 +1330,7 @@ def kodi_play_path(payload: dict[str, Any]) -> dict[str, Any]:
 
     media_type = detect_media_type(root, candidates, payload, matched_torrent)
     selected = choose_video_file_from_candidates(candidates, media_type)
+    _PHONE.cancel_media_intent()
     sync_result = sync_completed_files_to_kodi({"scan": False})
     start_result = start_kodi()
     ready = wait_for_kodi_jsonrpc()

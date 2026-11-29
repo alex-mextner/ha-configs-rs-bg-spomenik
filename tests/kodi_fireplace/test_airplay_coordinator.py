@@ -215,7 +215,7 @@ class AirplayCoordinatorTests(unittest.TestCase):
 
     def test_explicit_power_shutdown_revokes_pending_session_locally(self) -> None:
         lease = self.coordinator.reserve_airplay(SESSION, URL)
-        self.coordinator.cancel_media_for_power()
+        self.coordinator.cancel_media_intent()
         with self.assertRaises(CastRejected):
             self.coordinator.activate_airplay(SESSION, lease, self.deadline)
         self.assertEqual(self.native.calls, [])

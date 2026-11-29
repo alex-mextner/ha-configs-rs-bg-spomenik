@@ -54,6 +54,10 @@ FIREPLACE_ACTORS = frozenset(
 )
 
 
+class MediaNotDispatched(CastRejected):
+    """A shared guard rejected an actor before it reached the native transport."""
+
+
 class MediaIntentCoordinator(AirplayIntent):
     """Serialize bridge actors and persist supersession across process restarts."""
 
@@ -630,40 +634,54 @@ class MediaIntentCoordinator(AirplayIntent):
     def fireplace_rpc(
         self, method: str, params: dict[str, Any], deadline: float
     ) -> Any:
-        """Separate new Open admission from guarded cleanup of an existing delivery."""
+        """Classify guard rejection before dispatch separately from uncertain actors."""
         if method in READ_METHODS:
             return self.raw_rpc(method, params, deadline)
-        # Public snapshot never takes the controller's operation lock.
         identities = self.fireplace_delivery() if self.fireplace_delivery else []
         with self.lock:
-            remaining(deadline)
-            if method not in FIREPLACE_ACTORS or not self.ready() or not self.record:
-                reject("media_intent_changed")
-            if method == "Player.Open":
-                return self._fireplace_open(identities, params, deadline)
-            actual = self._native_hash(deadline)
-            self._settle_fireplace_ends(identities, actual)
-            row = next(
-                (
-                    item
-                    for item in reversed(self._deliveries())
-                    if self._fireplace_cleanup_matches(item, identities, actual, method)
-                ),
-                None,
-            )
-            if row is None:
-                reject("media_intent_changed")
-            self._delivery_power(row, deadline)
-            if actual is not None:
-                row["matched"] = True
-                row["phase"] = "stopping" if method == "Player.Stop" else "observed"
-                self._save()
-            # The repeat controller also checks its own repeat lease and native file.
+            try:
+                remaining(deadline)
+                if (
+                    method not in FIREPLACE_ACTORS
+                    or not self.ready()
+                    or not self.record
+                ):
+                    reject("media_intent_changed")
+                if method == "Player.Open":
+                    self._prepare_fireplace_open(identities, params, deadline)
+                    row = None
+                else:
+                    row = self._prepare_fireplace_cleanup(identities, method, deadline)
+            except CastRejected as error:
+                raise MediaNotDispatched(str(error)) from error
             result = self.raw_rpc(method, params, deadline)
             if method == "Player.Stop" and self._native_hash(deadline) is None:
                 row["phase"] = "stopped"
                 self._save()
             return result
+
+    def _prepare_fireplace_cleanup(
+        self, identities: list[dict[str, Any]], method: str, deadline: float
+    ) -> dict[str, Any]:
+        """Check exact delivered ownership before crossing the native actor boundary."""
+        actual = self._native_hash(deadline)
+        self._settle_fireplace_ends(identities, actual)
+        row = next(
+            (
+                item
+                for item in reversed(self._deliveries())
+                if self._fireplace_cleanup_matches(item, identities, actual, method)
+            ),
+            None,
+        )
+        if row is None:
+            reject("media_intent_changed")
+        self._delivery_power(row, deadline)
+        if actual is not None:
+            row["matched"] = True
+            row["phase"] = "stopping" if method == "Player.Stop" else "observed"
+            self._save()
+        return row
 
     @staticmethod
     def _fireplace_cleanup_matches(
@@ -755,7 +773,7 @@ class MediaIntentCoordinator(AirplayIntent):
         ):
             reject("native_owner_changed")
 
-    def _fireplace_open(
+    def _prepare_fireplace_open(
         self, identities: list[dict[str, Any]], params: dict[str, Any], deadline: float
     ) -> Any:
         if self.record["owner"] != "fireplace":
@@ -775,9 +793,8 @@ class MediaIntentCoordinator(AirplayIntent):
             power.revision,
             hashes,
         )
-        return self.raw_rpc("Player.Open", params, deadline)
 
-    def cancel_media_for_power(self) -> None:
+    def cancel_media_intent(self) -> None:
         """Revoke pending admission locally before an existing power action proceeds."""
         with self.lock:
             if self.record is not None:

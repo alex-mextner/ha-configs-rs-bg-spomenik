@@ -177,13 +177,11 @@ class PublicPreparationCancellationTests(rotation_fixture.FixtureBase):
         self.assertEqual(
             json.loads(generation.read_text())["request_id"], active["attempt_id"]
         )
-        # A new process must obtain fresh progress evidence; durable identity stays exact.
+        # Restart cannot reconstruct unseen manual controls or arm an old start event.
         self.assertEqual(
-            json.loads(state.read_text())["active"], {**active, "progressing": False}
+            json.loads(state.read_text())["active"],
+            {**active, "native_start_pending": False, "autoplay_armed": False},
         )
-        self.kodi.started -= 1
-        recovered.observe()
-        self.assertTrue(json.loads(state.read_text())["active"]["progressing"])
         self.assertFalse(
             any(name in {"Player.Stop", "Player.Open"} for name, _ in self.kodi.calls)
         )

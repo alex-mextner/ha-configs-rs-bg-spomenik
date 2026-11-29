@@ -60,6 +60,7 @@ class PhoneBridgeTests(unittest.TestCase):
         self.endpoints = Endpoints(self.native.rpc, lambda: self.controller)
         self.host = {
             "CONFIG_DIR": self.directory,
+            "RpcNotDispatchedError": cast.CastRejected,
             "_fireplace_endpoints": self.endpoints,
             "kodi_fireplace": self.legacy,
             "ROUTES": {("POST", "/kodi/fireplace"): self.legacy},
@@ -178,3 +179,13 @@ class PhoneBridgeTests(unittest.TestCase):
         with self.assertRaises(cast.CastRejected):
             self.binding.backend()
         self.assertFalse((self.directory / "youtube-cast").exists())
+
+    def test_failed_airplay_shutdown_still_closes_phone_backend(self) -> None:
+        actual = self.bound()
+        actual.close = Mock()
+        self.binding.airplay.close = Mock(
+            side_effect=OSError("synthetic journal failure")
+        )
+        with self.assertLogs(bridge.LOG, level="WARNING"):
+            self.binding.close()
+        actual.close.assert_called_once_with()

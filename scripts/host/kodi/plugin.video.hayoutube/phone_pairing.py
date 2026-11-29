@@ -20,6 +20,7 @@ MAX_RESPONSE_BYTES = 8192
 MAX_CODE_LIFETIME = 300
 MAX_RECEIVER_NAME = 80
 FIRST_PRINTABLE_CODEPOINT = 32
+TITLE = "YouTube с телефона"  # noqa: RUF001 - Russian visible UI label
 CODE = re.compile(r"[A-Za-z0-9 -]{4,32}")
 
 
@@ -62,7 +63,7 @@ def request_pairing(home: Path) -> dict[str, Any]:
         message = "receiver_not_installed"
         raise PairingError(message)
     result = subprocess.run(  # noqa: S603 - fixed installed helper and fixed private config
-        ["/usr/bin/python3", str(helper), "--config", str(config), "--pair-code"],
+        ["/usr/bin/python3", "-I", str(helper), "--config", str(config), "--pair-code"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -83,7 +84,7 @@ def show_pairing(record: Callable[[str], None]) -> None:
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         record("phone_pairing_unavailable type=" + type(error).__name__)
         xbmcgui.Dialog().ok(
-            "Подключить телефон",
+            TITLE,
             "Приёмник телефона пока недоступен. Повторите подключение после "
             "завершения настройки YouTube.",
         )
@@ -95,8 +96,7 @@ def show_pairing(record: Callable[[str], None]) -> None:
         "Ввести код ТВ.[CR][CR]"  # noqa: RUF001 - Russian UI
         f"[B]{value['code']}[/B][CR][CR]"
         "Код действует пять минут. Затем выберите ролик в YouTube на телефоне."
-        "[CR]Для входа в аккаунт Google в Kodi используйте отдельный пункт "
-        "«Аккаунт Google»."
+        "[CR]Вход в аккаунт Google доступен в официальном дополнении YouTube."
     )
-    xbmcgui.Dialog().ok("Подключить телефон", message)
+    xbmcgui.Dialog().ok(TITLE, message)
     record("phone_pairing_dialog_closed")

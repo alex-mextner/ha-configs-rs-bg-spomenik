@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import ast
-import hashlib
 import importlib.util
 import json
 import sys
@@ -14,7 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
-from urllib.request import urlopen
 
 SOURCE = (
     Path(__file__).resolve().parents[2]
@@ -52,10 +49,10 @@ class PhonePairingUiTests(unittest.TestCase):
         with patch.object(self.ui, "request_pairing", return_value=self.result):
             self.ui.show_pairing(log)
         title, message = self.gui.Dialog.return_value.ok.call_args.args
-        self.assertEqual("Подключить телефон", title)
+        self.assertEqual("YouTube с телефона", title)  # noqa: RUF001 - expected Russian UI
         self.assertIn(self.result["code"], message)
         self.assertIn("YouTube", message)
-        self.assertIn("Аккаунт Google", message)
+        self.assertIn("официальном дополнении YouTube", message)
         self.assertNotIn(self.result["code"], str(log.call_args_list))
 
     def test_unavailable_backend_shows_no_code_and_does_not_offer_fake_login(
@@ -95,6 +92,7 @@ class PhonePairingUiTests(unittest.TestCase):
             self.assertEqual(
                 [
                     "/usr/bin/python3",
+                    "-I",
                     str(helper),
                     "--config",
                     str(config),
@@ -104,59 +102,3 @@ class PhonePairingUiTests(unittest.TestCase):
             )
             self.assertNotIn("shell", run.call_args.kwargs)
             self.assertEqual(12, run.call_args.kwargs["timeout"])
-
-
-class ActualSmartTubeMenuTests(unittest.TestCase):
-    """Exercise the inserted entries through the exact maintained menu function."""
-
-    def test_pinned_upstream_home_keeps_browsing_and_adds_real_connection_routes(
-        self,
-    ) -> None:
-        root = Path(__file__).resolve().parents[2]
-        recipe = json.loads(
-            root.joinpath("scripts/host/kodi/smarttube-phone-menu.json").read_text()
-        )
-        url = (
-            "https://raw.githubusercontent.com/primez-x/plugin.video.smarttube/"
-            "97520cdb1c37ad78a3c3346b867bfed68c12de2a/resources/lib/plugin.py"
-        )
-        with urlopen(url, timeout=15) as response:  # noqa: S310, RUF100 - Ruff 0.15/0.16 differ; immutable public fixture source
-            payload = response.read(100000)
-        self.assertEqual(recipe["input_sha256"], hashlib.sha256(payload).hexdigest())
-        source = payload.decode()
-        self.assertEqual(1, source.count(recipe["insert_after"]))
-        transformed = source.replace(
-            recipe["insert_after"], recipe["insert_after"] + recipe["insert"], 1
-        )
-        self.assertEqual(
-            recipe["output_sha256"], hashlib.sha256(transformed.encode()).hexdigest()
-        )
-        tree = ast.parse(transformed)
-        home = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "_home"
-        )
-        module = ast.Module(body=[home], type_ignores=[])
-        kodi = Mock()
-        kodi.getCondVisibility.return_value = True
-        add, finish = Mock(), Mock()
-        namespace = {
-            "xbmc": kodi,
-            "_add_folder": add,
-            "_finish_listing": finish,
-            "SECTIONS": [(32010, "search", "DefaultAddonsSearch.png")],
-            "routes": SimpleNamespace(build_url=lambda base, path: base + path),
-            "ADDON": SimpleNamespace(getLocalizedString=lambda _value: "Search"),
-        }
-        exec(compile(module, "pinned-smarttube-home", "exec"), namespace)  # noqa: S102 - hash-verified actual upstream contract
-        namespace["_home"](7, "plugin://plugin.video.smarttube/")
-        self.assertEqual(
-            [
-                "plugin://plugin.video.hayoutube/?action=connect",
-                "plugin://plugin.video.youtube/",
-                "plugin://plugin.video.smarttube/search",
-            ],
-            [call.args[1] for call in add.call_args_list],
-        )
-        finish.assert_called_once_with(7)
