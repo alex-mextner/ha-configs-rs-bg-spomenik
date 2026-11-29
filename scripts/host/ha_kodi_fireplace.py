@@ -220,8 +220,13 @@ class OwnedPlayback:
         while True:
             try:
                 return self._read_once(deadline)
-            except RpcTransportError:
-                if not self._starting:
+            except FireplaceError as error:
+                transient = isinstance(error, RpcTransportError) or (
+                    str(error) == "video_properties_unavailable"
+                    and self._startup_phase
+                    in {"open_confirmation", "arm_validation", "repeat_proof"}
+                )
+                if not self._starting or not transient:
                     raise
                 # Restart active/item/properties together. A delayed properties
                 # reply must never be joined to an earlier native file identity.
