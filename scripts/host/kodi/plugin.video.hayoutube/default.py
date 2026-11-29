@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Open only the current prepared request; never perform network extraction."""
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
@@ -22,6 +23,11 @@ import xbmcgui
 import xbmcplugin
 import xbmcvfs
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+CAST_MANIFEST_BASE_URL = "http://172.20.0.1:8787/kodi/cast/manifest"
+MAX_QUERY_LENGTH = 512
 MANIFEST_BASE_URL = "http://172.20.0.1:8787/kodi/youtube/manifest"
 PRIVATE_FILE_MODE = 0o600
 LOG_ACTIVE_GRACE_SECONDS = 120
@@ -131,18 +137,50 @@ def parse_request_id(query: str) -> str:
     return request_id
 
 
-def load_descriptor(directory: Path, request_id: str) -> dict[str, Any]:
+def parse_route(query: str) -> tuple[str, str | None]:
+    """Select only the fixed fireplace, cast, or explicit connection route."""
+    try:
+        if len(query) > MAX_QUERY_LENGTH:
+            raise ValueError  # noqa: TRY301 - normalize malformed plugin input
+        values = parse_qs(
+            query.lstrip("?"), strict_parsing=True, keep_blank_values=True
+        )
+    except ValueError as exc:
+        msg = "invalid_request"
+        raise RequestError(msg) from exc
+    if values == {"action": ["connect"]}:
+        return "connect", None
+    if set(values) == {"request_id"}:
+        return "youtube", parse_request_id(query)
+    if (
+        set(values) == {"namespace", "request_id"}
+        and values["namespace"] == ["cast"]
+        and len(values["request_id"]) == 1
+    ):
+        query_id = urlencode({"request_id": values["request_id"][0]})
+        return "cast", parse_request_id(query_id)
+    msg = "invalid_request"
+    raise RequestError(msg)
+
+
+def load_descriptor(
+    directory: Path, request_id: str, namespace: str = "youtube"
+) -> dict[str, Any]:
     """Require a descriptor bound to this exact request and manifest endpoint."""
     if directory.is_symlink():
         msg = "state_path_invalid"
         raise RequestError(msg)
     descriptor = read_json(directory / "descriptor.json", MAX_DESCRIPTOR_BYTES)
+    origin = CAST_MANIFEST_BASE_URL if namespace == "cast" else MANIFEST_BASE_URL
     expected = {
         "version": 1,
         "request_id": request_id,
-        "file": MANIFEST_BASE_URL + "?" + urlencode({"request_id": request_id}),
+        "file": origin + "?" + urlencode({"request_id": request_id}),
         "manifest_file": str(directory / "manifest.mpd"),
     }
+    if namespace == "cast":
+        expected["namespace"] = "cast"
+        parse_request_id(urlencode({"request_id": descriptor.get("session_id")}))
     if any(descriptor.get(key) != value for key, value in expected.items()):
         msg = "descriptor_invalid"
         raise RequestError(msg)
@@ -202,12 +240,41 @@ def validate_manifest(payload: bytes) -> None:
             validate_media_origin(element.text)
 
 
+def require_cast_selection(state: Path, descriptor: dict[str, Any]) -> None:
+    """Resolve only the pending cast opening with the exact session and source."""
+    selection = read_json(state / "playback.json", MAX_DESCRIPTOR_BYTES)
+    pending = selection.get("pending")
+    if (
+        selection.get("version") != 1
+        or not isinstance(pending, dict)
+        or pending.get("phase") != "opening"
+        or not isinstance(pending.get("request"), dict)
+    ):
+        msg = "request_cancelled"
+        raise RequestError(msg)
+    request = pending["request"]
+    if any(
+        request.get(key) != descriptor.get(key)
+        for key in ("request_id", "session_id", "video_id")
+    ):
+        msg = "request_cancelled"
+        raise RequestError(msg)
+
+
 def load_request(state: Path, query: str) -> tuple[str, dict[str, Any]]:
     """Read one verified, current request without network extraction."""
-    request_id = parse_request_id(query)
+    namespace, request_id = parse_route(query)
+    if request_id is None or (namespace == "cast" and state.name != "youtube-cast"):
+        msg = "namespace_invalid"
+        raise RequestError(msg)
+    if state.is_symlink() or (state / "requests").is_symlink():
+        msg = "state_path_invalid"
+        raise RequestError(msg)
     require_current(state, request_id)
     directory = state / "requests" / request_id
-    descriptor = load_descriptor(directory, request_id)
+    descriptor = load_descriptor(directory, request_id, namespace)
+    if namespace == "cast":
+        require_cast_selection(state, descriptor)
     payload = verified_payload(
         directory / "manifest.mpd", descriptor.get("manifest_sha256")
     )
@@ -218,6 +285,7 @@ def load_request(state: Path, query: str) -> tuple[str, dict[str, Any]]:
 def resolve_item(state: Path, query: str, handle: int) -> None:
     """Set maintained InputStream Adaptive properties for one prepared MPD."""
     request_id, descriptor = load_request(state, query)
+    namespace, _ = parse_route(query)
     item = xbmcgui.ListItem(
         label=str(descriptor.get("title") or "YouTube"), path=descriptor["file"]
     )
@@ -227,6 +295,9 @@ def resolve_item(state: Path, query: str, handle: int) -> None:
     item.setProperty("inputstream.adaptive.manifest_type", "mpd")
     item.setProperty("ha.youtube.request_id", request_id)
     item.setProperty("ha.youtube.video_id", descriptor["video_id"])
+    item.setProperty("ha.youtube.namespace", namespace)
+    if namespace == "cast":
+        item.setProperty("ha.youtube.session_id", descriptor["session_id"])
     item.setMimeType("application/dash+xml")
     item.setContentLookup(False)
     headers = descriptor.get("headers", {})
@@ -255,9 +326,28 @@ def resolve_item(state: Path, query: str, handle: int) -> None:
     item.setProperty(
         "inputstream.adaptive.manifest_headers", urlencode({"X-HA-Host-Token": token})
     )
+    if namespace == "cast":
+        require_cast_selection(state, descriptor)
     # No blocking I/O, network extraction, or dialogs after this generation check.
     require_current(state, request_id)
     xbmcplugin.setResolvedUrl(handle, True, item)  # noqa: FBT003 - Kodi positional API contract
+
+
+def dispatch_request(
+    home: Path, query: str, handle: int, record: Callable[[Any], None]
+) -> None:
+    """Keep explicit phone pairing separate from all media resolution paths."""
+    namespace, _ = parse_route(query)
+    if namespace == "connect":
+        from phone_pairing import show_pairing  # noqa: PLC0415 - Kodi user action only
+
+        show_pairing(record)
+        if handle >= 0:
+            xbmcplugin.endOfDirectory(handle, succeeded=False, cacheToDisc=False)
+        return
+    directory = "youtube-cast" if namespace == "cast" else "youtube"
+    state = home / ".config" / "ha-host-actions" / directory
+    resolve_item(state, query, handle)
 
 
 def main() -> None:
@@ -282,8 +372,7 @@ def main() -> None:
         try:
             handle = int(sys.argv[1])
             home = Path(xbmcvfs.translatePath("special://home/")).parent
-            state = home / ".config" / "ha-host-actions" / "youtube"
-            resolve_item(state, sys.argv[2], handle)
+            dispatch_request(home, sys.argv[2], handle, record)
             record("completed rc=0")
         except Exception as exc:  # noqa: BLE001 - sanitize failures at the entry point
             code = str(exc) if isinstance(exc, RequestError) else type(exc).__name__

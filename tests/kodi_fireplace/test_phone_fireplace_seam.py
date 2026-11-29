@@ -177,7 +177,13 @@ class PublicPreparationCancellationTests(rotation_fixture.FixtureBase):
         self.assertEqual(
             json.loads(generation.read_text())["request_id"], active["attempt_id"]
         )
-        self.assertEqual(json.loads(state.read_text())["active"], active)
+        # A new process must obtain fresh progress evidence; durable identity stays exact.
+        self.assertEqual(
+            json.loads(state.read_text())["active"], {**active, "progressing": False}
+        )
+        self.kodi.started -= 1
+        recovered.observe()
+        self.assertTrue(json.loads(state.read_text())["active"]["progressing"])
         self.assertFalse(
             any(name in {"Player.Stop", "Player.Open"} for name, _ in self.kodi.calls)
         )

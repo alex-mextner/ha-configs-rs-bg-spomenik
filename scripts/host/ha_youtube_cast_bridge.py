@@ -167,6 +167,23 @@ class PhoneBridge:
             message = "native_rpc_unavailable"
             raise OSError(message) from error
 
+    def media(self) -> MediaIntentCoordinator:
+        """Bind shared authority for explicit non-YouTube media."""
+        with self.lock:
+            if self.coordinator is None:
+                self._bind()
+            if self.coordinator is None or not self.coordinator.ready():
+                reject("backend_not_ready")
+            return self.coordinator
+
+    def cancel_for_power(self) -> None:
+        """Fence queued media locally without blocking the established power action."""
+        if self.coordinator is not None:
+            try:
+                self.coordinator.cancel_media_for_power()
+            except (OSError, ValueError, TypeError) as error:
+                LOG.warning("media cancellation failed type=%s", type(error).__name__)
+
     def capabilities(self) -> dict[str, Any]:
         """Report configuration readiness without polling power or playing media."""
         try:
@@ -194,7 +211,7 @@ class PhoneBridge:
     def fireplace(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Admit an explicit fireplace start before its existing controller runs."""
         if (
-            payload.get("action") not in {"start", "next", "stop"}
+            payload.get("action") not in ("start", "next", "stop")
             or not self.coordinated()
         ):
             return self.original_fireplace(payload)

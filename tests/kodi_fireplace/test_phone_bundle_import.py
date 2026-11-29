@@ -4,14 +4,12 @@
 from __future__ import annotations
 
 import importlib.util
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 HOST = Path(__file__).resolve().parents[2] / "scripts/host"
-sys.path.insert(0, str(HOST))
 
 
 class PhoneBundleImportTests(unittest.TestCase):
@@ -49,4 +47,4 @@ class PhoneBundleImportTests(unittest.TestCase):
                 ("POST", "/kodi/fireplace"),
             ):
                 self.assertIn(route, module.ROUTES)
-            self.assertIsNone(module._FIREPLACE)
+            self.assertIsNone(module._fireplace_endpoints._controller)

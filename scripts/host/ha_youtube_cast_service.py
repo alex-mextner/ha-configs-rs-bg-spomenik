@@ -23,16 +23,35 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
+
 # Bootstrap the complete local closure before isolated imports or lazy backend use.
-runpy.run_path(str(Path(__file__).resolve().with_name("ha_host_bundle.py")))["load"](
-    __file__,
-    (
-        "ha_youtube_cast_runtime",
-        "ha_youtube_cast_upstream",
-        "ha_youtube_cast_backend",
-        "ha_youtube_cast_prepare",
-    ),
-)
+def _bootstrap_host_modules() -> None:
+    """Check the installed code directory and bootstrap before executing it."""
+    root = Path(__file__).resolve().parent
+    bootstrap = root / "ha_host_bundle.py"
+    for source, kind in ((root, stat.S_IFDIR), (bootstrap, stat.S_IFREG)):
+        metadata = source.lstat()
+        if (
+            stat.S_IFMT(metadata.st_mode) != kind
+            or metadata.st_uid not in {0, os.getuid()}
+            or metadata.st_mode & 0o022
+        ):
+            message = "untrusted_bundle_bootstrap"
+            raise ImportError(message)
+    runpy.run_path(str(Path(__file__).resolve().with_name("ha_host_bundle.py")))[
+        "load"
+    ](
+        __file__,
+        (
+            "ha_youtube_cast_runtime",
+            "ha_youtube_cast_upstream",
+            "ha_youtube_cast_backend",
+            "ha_youtube_cast_prepare",
+        ),
+    )
+
+
+_bootstrap_host_modules()
 
 from ha_youtube_cast import (  # noqa: E402 - verified isolated bundle
     CastRejected,

@@ -6,7 +6,7 @@ After=graphical-session.target
 Type=simple
 Environment=HA_HOST_ACTIONS_BIND=172.20.0.1
 Environment=HA_HOST_ACTIONS_PORT=8787
-ExecStart=/home/ultra/.local/bin/ha-host-actions.py
+ExecStart=/usr/bin/python3 -I /home/ultra/.local/bin/ha-host-actions.py
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65536

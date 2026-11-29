@@ -118,7 +118,9 @@ class IsolatedDependencyTests(unittest.TestCase):
                 if source.is_file() and source.suffix in {".py", ".json"}:
                     shutil.copy2(source, bundle / source.name)
             wheel = bundle / WHEEL
-            if mode == "corrupt":
+            if mode == "absent":
+                pass
+            elif mode == "corrupt":
                 wheel.write_bytes(b"invalid-present-wheel")
             elif mode == "broken_symlink":
                 wheel.symlink_to(root / "absent-wheel")
@@ -163,3 +165,6 @@ class IsolatedDependencyTests(unittest.TestCase):
 
     def test_foreign_cached_host_module_is_rejected(self) -> None:
         self.check_mode("host_collision")
+
+    def test_missing_adjacent_wheel_never_uses_an_ambient_distribution(self) -> None:
+        self.check_mode("absent")

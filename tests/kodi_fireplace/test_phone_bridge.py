@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
+from phone_endpoint_fixture import Endpoints
 from phone_installation_fixture import install_dependencies
 from test_phone_coordinator import Native, Power
 
@@ -56,10 +57,10 @@ class PhoneBridgeTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.native, self.power, self.controller = Native(), Power(), Controller()
         self.legacy = Mock(return_value={"state": "pending"})
+        self.endpoints = Endpoints(self.native.rpc, lambda: self.controller)
         self.host = {
             "CONFIG_DIR": self.directory,
-            "_fireplace_rpc": self.native.rpc,
-            "_fireplace_controller": lambda: self.controller,
+            "_fireplace_endpoints": self.endpoints,
             "kodi_fireplace": self.legacy,
             "ROUTES": {("POST", "/kodi/fireplace"): self.legacy},
             "BODY_ROUTES": {("POST", "/kodi/fireplace")},
@@ -140,7 +141,7 @@ class PhoneBridgeTests(unittest.TestCase):
         self.binding.fireplace({"action": "start", "request_id": "fireplace-current"})
         self.binding.action({"action": "start", "request": asdict(self.request)})
         with self.assertRaises(cast.CastRejected):
-            self.host["_fireplace_rpc"](
+            self.endpoints.media_rpc(
                 "Player.Open", {"item": {"file": "old-fireplace"}}, time.monotonic() + 5
             )
         self.assertEqual(self.native.actors(), [])

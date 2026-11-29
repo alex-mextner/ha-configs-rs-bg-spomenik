@@ -15,6 +15,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import struct
 import subprocess
 import sys
@@ -30,18 +31,37 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+
 # Load trusted sibling modules without relying on cwd, PYTHONPATH, or user-site.
-runpy.run_path(str(Path(__file__).resolve().with_name("ha_host_bundle.py")))["load"](
-    __file__,
-    (
-        "ha_host_dnsmasq",
-        "ha_host_fireplace",
-        "ha_host_media",
-        "ha_host_audit",
-        "ha_host_http",
-        "ha_youtube_cast_bridge",
-    ),
-)
+def _bootstrap_host_modules() -> None:
+    """Check the installed code directory and bootstrap before executing it."""
+    root = Path(__file__).resolve().parent
+    bootstrap = root / "ha_host_bundle.py"
+    for source, kind in ((root, stat.S_IFDIR), (bootstrap, stat.S_IFREG)):
+        metadata = source.lstat()
+        if (
+            stat.S_IFMT(metadata.st_mode) != kind
+            or metadata.st_uid not in {0, os.getuid()}
+            or metadata.st_mode & 0o022
+        ):
+            message = "untrusted_bundle_bootstrap"
+            raise ImportError(message)
+    runpy.run_path(str(Path(__file__).resolve().with_name("ha_host_bundle.py")))[
+        "load"
+    ](
+        __file__,
+        (
+            "ha_host_dnsmasq",
+            "ha_host_fireplace",
+            "ha_host_media",
+            "ha_host_audit",
+            "ha_host_http",
+            "ha_youtube_cast_bridge",
+        ),
+    )
+
+
+_bootstrap_host_modules()
 
 import ha_host_dnsmasq as _dhcp  # noqa: E402 - verified isolated bundle
 import ha_host_fireplace as _fireplace_http  # noqa: E402 - verified isolated bundle

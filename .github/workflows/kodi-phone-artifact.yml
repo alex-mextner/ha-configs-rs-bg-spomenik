@@ -51,7 +51,7 @@ jobs:
               "tests/kodi_fireplace", pattern="test_phone_isolated*.py"
           )
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if result.testsRun != 7 or result.failures or result.errors or result.skipped:
+          if result.testsRun != 8 or result.failures or result.errors or result.skipped:
               raise SystemExit("Isolated runtime contract failed")
           print(json.dumps({"tests": result.testsRun, "failures": len(result.failures),
                             "errors": len(result.errors), "skips": len(result.skipped)}))

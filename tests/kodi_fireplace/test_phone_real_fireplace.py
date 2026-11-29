@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import asdict, replace
 from typing import Any
 from uuid import uuid4
@@ -16,7 +17,9 @@ import ha_youtube_cast_bridge as bridge
 import test_phone_coordinator as shared_fixture
 import test_rotation as rotation_fixture
 from ha_youtube_cast_runtime import write_private_json
+from phone_endpoint_fixture import Endpoints
 from phone_installation_fixture import install_dependencies
+from source_fixtures import reviewed
 
 
 class Kodi(rotation_fixture.Kodi):
@@ -59,12 +62,13 @@ class RealFireplacePhoneTests(rotation_fixture.FixtureBase):
                     "title": path.name,
                 }
             )
+        self.sources = [reviewed(source) for source in self.sources]
         self.current_controller = None
+        self.endpoints = Endpoints(self.kodi.rpc, self.fireplace)
         self.host = {
             "CONFIG_DIR": self.root,
             "FireplaceError": rotation_fixture.fireplace.FireplaceError,
-            "_fireplace_rpc": self.kodi.rpc,
-            "_fireplace_controller": self.fireplace,
+            "_fireplace_endpoints": self.endpoints,
             "kodi_fireplace": self.fireplace_action,
             "ROUTES": {},
             "BODY_ROUTES": set(),
@@ -97,7 +101,7 @@ class RealFireplacePhoneTests(rotation_fixture.FixtureBase):
     def fireplace(self) -> Any:
         if self.current_controller is None:
             self.current_controller = rotation_fixture.fireplace.FireplaceController(
-                self.host["_fireplace_rpc"],
+                self.endpoints.media_rpc,
                 self.root / "owner.json",
                 sources=self.sources,
                 auto_monitor=False,
@@ -115,6 +119,58 @@ class RealFireplacePhoneTests(rotation_fixture.FixtureBase):
     def start_fireplace(self, identity: str) -> dict:
         return self.binding.fireplace({"action": "start", "request_id": identity})
 
+    def native_event(self, controller, kind: str) -> dict[str, Any]:
+        active = controller._active
+        return {
+            "event": kind,
+            "event_id": str(uuid4()),
+            "attempt_id": active["attempt_id"],
+            "file_hash": active["file_hash"],
+            "occurred_at": time.time(),
+            "duration_seconds": 3154,
+        }
+
+    def deliver_event(self, controller, payload) -> None:
+        controller.native_event(payload)
+        controller._drain_events()
+
+    def test_real_natural_advance_retains_intent_and_settles_exact_generation(
+        self,
+    ) -> None:
+        self.start_fireplace("human-intent")
+        controller = self.fireplace()
+        self.deliver_event(controller, self.native_event(controller, "started"))
+        previous = controller._active["request_id"]
+        ended = self.native_event(controller, "ended")
+        self.kodi.file, self.kodi.speed = None, 0
+        self.deliver_event(controller, ended)
+        self.assertEqual(controller.status()["source_id"], "local-1")
+        journal = self.binding.coordinator.record["deliveries"]
+        self.assertEqual(len(journal), 1)
+        self.assertEqual(journal[0]["request"]["intent_id"], "human-intent")
+        self.assertNotEqual(journal[0]["request"]["request_id"], previous)
+        self.assertEqual(
+            sum(method == "Player.Open" for method, _ in self.kodi.calls), 2
+        )
+        self.assertFalse(any(method == "Player.Stop" for method, _ in self.kodi.calls))
+
+    def test_phone_admission_prevents_late_fireplace_natural_advance(self) -> None:
+        self.start_fireplace("human-intent")
+        controller = self.fireplace()
+        self.deliver_event(controller, self.native_event(controller, "started"))
+        ended = self.native_event(controller, "ended")
+        self.binding.action({"action": "start", "request": asdict(self.request)})
+        self.kodi.calls.clear()
+        self.kodi.file, self.kodi.speed = None, 0
+        self.deliver_event(controller, ended)
+        self.assertEqual(self.binding.coordinator.record["owner"], "cast")
+        self.assertFalse(
+            any(
+                method in {"Player.Open", "Player.Stop"}
+                for method, _ in self.kodi.calls
+            )
+        )
+
     def test_phone_prepare_failure_preserves_real_fireplace_repeat_and_file(
         self,
     ) -> None:
@@ -130,7 +186,7 @@ class RealFireplacePhoneTests(rotation_fixture.FixtureBase):
         self.binding.action({"action": "start", "request": asdict(self.request)})
         self.jobs.pop()()
         self.assertEqual(self.kodi.file, before)
-        self.assertEqual(self.kodi.repeat, "one")
+        self.assertEqual(self.kodi.repeat, "off")
         self.assertFalse(
             any(
                 name in {"Player.Open", "Player.Stop", "Player.SetRepeat"}

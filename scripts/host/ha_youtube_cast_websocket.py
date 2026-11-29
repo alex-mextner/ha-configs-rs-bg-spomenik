@@ -4,9 +4,7 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import importlib.machinery
-import importlib.metadata
 import importlib.util
 import os
 import stat
@@ -25,7 +23,11 @@ WRITABLE_BY_OTHERS = 0o022
 
 
 def _verified_wheel(path: Path) -> None:
-    metadata = path.lstat()
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        message = "websocket_wheel_missing"
+        raise ImportError(message) from error
     if (
         not stat.S_ISREG(metadata.st_mode)
         or metadata.st_uid not in {0, os.getuid()}
@@ -67,27 +69,10 @@ def _module_from_wheel(wheel: Path) -> ModuleType:
     return module
 
 
-def _installed_module() -> ModuleType:
-    """Permit an exact managed environment when no adjacent wheel is present."""
-    distribution = importlib.metadata.distribution("websocket-client")
-    if distribution.version != VERSION:
-        message = "websocket_version_mismatch"
-        raise ImportError(message)
-    module = importlib.import_module("websocket")
-    expected = Path(distribution.locate_file("websocket/__init__.py")).resolve()
-    if Path(module.__file__).resolve() != expected:
-        message = "websocket_module_conflict"
-        raise ImportError(message)
-    return module
-
-
 def load() -> ModuleType:
-    """Use the same verified loader for readiness and connection creation."""
+    """Require the same verified adjacent wheel for readiness and connection."""
     wheel = Path(__file__).resolve().with_name(WHEEL_NAME)
-    # lexists includes broken symlinks: a present invalid wheel must fail closed.
-    module = (
-        _module_from_wheel(wheel) if os.path.lexists(wheel) else _installed_module()
-    )
+    module = _module_from_wheel(wheel)
     if getattr(module, "__version__", None) != VERSION:
         message = "websocket_version_mismatch"
         raise ImportError(message)

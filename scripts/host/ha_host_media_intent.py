@@ -12,6 +12,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from ha_host_airplay_intent import AirplayIntent, airplay_request
 from ha_youtube_cast import DIGEST, CastRejected, CastRequest, reject
 from ha_youtube_cast_backend import (
     adapter_url,
@@ -31,7 +32,8 @@ if TYPE_CHECKING:
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:+-]{1,96}")
 PRIVATE_DIRECTORY = 0o700
 MAX_IDENTITIES = 2
-STATE_VERSION = 2
+STATE_VERSION = 3
+DELIVERY_STATE_VERSION = 2
 MAX_DELIVERIES = 8
 POWER_READY_TIMEOUT = 120.0
 READ_METHODS = frozenset(
@@ -52,8 +54,10 @@ FIREPLACE_ACTORS = frozenset(
 )
 
 
-class MediaIntentCoordinator:
+class MediaIntentCoordinator(AirplayIntent):
     """Serialize bridge actors and persist supersession across process restarts."""
+
+    state_version = STATE_VERSION
 
     def __init__(  # noqa: PLR0913 - independent public power/media boundaries
         self,
@@ -73,6 +77,7 @@ class MediaIntentCoordinator:
         self.fireplace_delivery = fireplace_delivery
         self.lock = threading.RLock()
         self.record = None
+        self._airplay_admissions = {}
         self.valid = True
         try:
             parent = path.parent.lstat()
@@ -111,9 +116,10 @@ class MediaIntentCoordinator:
             reject("media_state_invalid")
         canonical_uuid(value["lease"])
         revision(value["revision"])
-        if value["owner"] not in {"cast", "fireplace", "none"}:
+        if value["owner"] not in {"cast", "fireplace", "airplay", "none"}:
             reject("media_state_invalid")
         if value["phase"] not in {
+            "reserved",
             "claimed",
             "ready",
             "opening",
@@ -133,30 +139,52 @@ class MediaIntentCoordinator:
         ):
             reject("media_state_invalid")
         MediaIntentCoordinator._validate_deliveries(value["deliveries"])
-        request = value["request"]
-        if value["owner"] == "cast":
+        MediaIntentCoordinator._validate_admission_request(
+            value["owner"], value["request"]
+        )
+
+    @staticmethod
+    def _validate_admission_request(owner: str, request: dict[str, Any]) -> None:
+        """Validate the request belonging to this one durable admission owner."""
+        if owner == "cast":
             validate_request(CastRequest(**request))
-        elif value["owner"] == "fireplace" and (
+        elif owner == "airplay":
+            airplay_request(**request)
+        elif owner == "fireplace" and (
             set(request) != {"request_id"}
             or not REQUEST_ID.fullmatch(request["request_id"])
         ):
             reject("media_state_invalid")
 
     def _upgrade(self) -> None:
-        """Retain an older dispatched cast while upgrading its admission record."""
-        if self.record.get("version") != 1 or "deliveries" in self.record:
-            return
+        """Preserve dispatched ownership while adding explicit fireplace lineage."""
         old = self.record
-        deliveries = []
-        if old.get("owner") == "cast" and old.get("phase") == "opening":
-            deliveries.append(
-                {
-                    key: old[key]
-                    for key in ("owner", "request", "lease", "revision", "hashes")
-                }
-                | {"phase": "opening", "matched": False}
-            )
-        old.update(version=2, deliveries=deliveries)
+        if type(old.get("version")) is not int:
+            return
+        if old["version"] == 1 and "deliveries" not in old:
+            deliveries = []
+            if old.get("owner") == "cast" and old.get("phase") == "opening":
+                deliveries.append(
+                    {
+                        key: old[key]
+                        for key in ("owner", "request", "lease", "revision", "hashes")
+                    }
+                    | {"phase": "opening", "matched": False}
+                )
+            old.update(version=DELIVERY_STATE_VERSION, deliveries=deliveries)
+        if old["version"] == DELIVERY_STATE_VERSION:
+            self._upgrade_fireplace_deliveries(old.get("deliveries", []))
+            old["version"] = STATE_VERSION
+
+    @staticmethod
+    def _upgrade_fireplace_deliveries(rows: list[dict[str, Any]]) -> None:
+        """Old fireplace deliveries represent their own explicit intent."""
+        for row in rows:
+            if not isinstance(row, dict) or row.get("owner") != "fireplace":
+                continue
+            request = row.get("request")
+            if isinstance(request, dict):
+                request.setdefault("intent_id", request.get("request_id"))
 
     @staticmethod
     def _validate_deliveries(rows: Any) -> None:
@@ -171,12 +199,16 @@ class MediaIntentCoordinator:
 
     @staticmethod
     def _validate_delivery_request(row: dict[str, Any]) -> None:
-        """Require the persisted request schema for its actual owner."""
+        """Require generation and explicit intent identity for fireplace deliveries."""
         if row["owner"] == "cast":
             validate_request(CastRequest(**row["request"]))
+        elif row["owner"] == "airplay":
+            airplay_request(**row["request"])
         elif row["owner"] == "fireplace":
-            if set(row["request"]) != {"request_id"} or not REQUEST_ID.fullmatch(
-                row["request"]["request_id"]
+            request = row["request"]
+            if set(request) != {"request_id", "intent_id"} or any(
+                not isinstance(value, str) or not REQUEST_ID.fullmatch(value)
+                for value in request.values()
             ):
                 reject("media_state_invalid")
         else:
@@ -199,7 +231,7 @@ class MediaIntentCoordinator:
         revision(row["revision"])
         MediaIntentCoordinator._validate_delivery_request(row)
         if (
-            row["phase"] not in {"opening", "observed", "stopping", "stopped"}
+            row["phase"] not in {"opening", "observed", "stopping", "stopped", "ended"}
             or type(row["matched"]) is not bool
             or not isinstance(row["hashes"], list)
             or not 0 < len(row["hashes"]) <= MAX_IDENTITIES
@@ -224,7 +256,7 @@ class MediaIntentCoordinator:
         rows = [
             row
             for row in self._deliveries()
-            if row["lease"] != lease and row["phase"] != "stopped"
+            if row["lease"] != lease and row["phase"] not in {"stopped", "ended"}
         ]
         if len(rows) >= MAX_DELIVERIES:
             reject("unsettled_delivery_limit")
@@ -415,7 +447,7 @@ class MediaIntentCoordinator:
             self._queue_continuity(request, power, baseline)
             deliveries = self._deliveries()
             self.record = {
-                "version": 2,
+                "version": STATE_VERSION,
                 "owner": "cast",
                 "lease": str(uuid4()),
                 "request": asdict(request),
@@ -563,7 +595,7 @@ class MediaIntentCoordinator:
                 previous = CastRequest(**self.record["request"])
             deliveries = self._deliveries()
             self.record = {
-                "version": 2,
+                "version": STATE_VERSION,
                 "owner": "fireplace",
                 "lease": str(uuid4()),
                 "request": {"request_id": request_id},
@@ -587,8 +619,9 @@ class MediaIntentCoordinator:
         with self.lock:
             if not self.ready():
                 reject("backend_not_ready")
-            if self.record and self.record["owner"] == "cast":
-                previous = CastRequest(**self.record["request"])
+            if self.record and self.record["owner"] in {"cast", "airplay"}:
+                if self.record["owner"] == "cast":
+                    previous = CastRequest(**self.record["request"])
                 self.record.update(owner="none", phase="cancelled", ended_hash=None)
                 self._save()
         if previous is not None and self.cancel_cast is not None:
@@ -609,6 +642,7 @@ class MediaIntentCoordinator:
             if method == "Player.Open":
                 return self._fireplace_open(identities, params, deadline)
             actual = self._native_hash(deadline)
+            self._settle_fireplace_ends(identities, actual)
             row = next(
                 (
                     item
@@ -638,35 +672,56 @@ class MediaIntentCoordinator:
         actual: str | None,
         method: str,
     ) -> bool:
-        """Correlate cleanup with an existing native delivery before any actor."""
+        """Correlate cleanup with the exact generation and its admitted lineage."""
         if item["owner"] != "fireplace":
             return False
         if actual not in item["hashes"] and not (
             actual is None
-            and item["phase"] == "stopped"
+            and item["phase"] in {"stopped", "ended"}
             and method == "Player.SetRepeat"
         ):
             return False
         return any(
             source.get("request_id") == item["request"]["request_id"]
+            and source.get("intent_id") == item["request"]["intent_id"]
             and source.get("file_hash") in item["hashes"]
+            and (item["phase"] != "ended" or source.get("phase") == "ended")
             for source in identities
         )
 
-    def _fireplace_open(
-        self, identities: list[dict[str, Any]], params: dict[str, Any], deadline: float
-    ) -> Any:
-        if self.record["owner"] != "fireplace":
-            reject("media_intent_changed")
-        power = self._power(deadline)
-        if not power.ready:
-            reject("power_not_ready")
+    def _settle_fireplace_ends(
+        self, identities: list[dict[str, Any]], actual: str | None
+    ) -> None:
+        """Persist a trusted correlated EOF before idle repeat cleanup or advance."""
+        if actual is not None:
+            return
+        changed = False
+        for row in self._deliveries():
+            if row["owner"] != "fireplace" or row["phase"] == "ended":
+                continue
+            matched = any(
+                source.get("phase") == "ended"
+                and source.get("request_id") == row["request"]["request_id"]
+                and source.get("intent_id") == row["request"]["intent_id"]
+                and source.get("file_hash") in row["hashes"]
+                for source in identities
+            )
+            if matched:
+                row.update(phase="ended", matched=True)
+                changed = True
+        if changed:
+            self._save()
+
+    @staticmethod
+    def _fireplace_open_source(
+        identities: list[dict[str, Any]], intent_id: str, params: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[str]]:
+        """Match the new generation to its explicit admitted intent and native URL."""
         source = next(
             (
                 row
                 for row in identities
-                if row.get("phase") == "opening"
-                and row.get("request_id") == self.record["request"]["request_id"]
+                if row.get("phase") == "opening" and row.get("intent_id") == intent_id
             ),
             None,
         )
@@ -684,14 +739,51 @@ class MediaIntentCoordinator:
         )
         if not isinstance(file, str) or digest(file.split("|", 1)[0]) not in hashes:
             reject("native_owner_changed")
+        return source, hashes
+
+    def _require_fireplace_continuation(
+        self, source: dict[str, Any], intent_id: str, actual: str | None
+    ) -> None:
+        """Automatic children cannot replace an unowned native human selection."""
+        if source["request_id"] == intent_id or actual is None:
+            return
+        if not any(
+            row["owner"] == "fireplace"
+            and row["request"]["intent_id"] == intent_id
+            and actual in row["hashes"]
+            for row in self._deliveries()
+        ):
+            reject("native_owner_changed")
+
+    def _fireplace_open(
+        self, identities: list[dict[str, Any]], params: dict[str, Any], deadline: float
+    ) -> Any:
+        if self.record["owner"] != "fireplace":
+            reject("media_intent_changed")
+        power = self._power(deadline)
+        if not power.ready:
+            reject("power_not_ready")
+        intent_id = self.record["request"]["request_id"]
+        source, hashes = self._fireplace_open_source(identities, intent_id, params)
+        actual = self._native_hash(deadline)
+        self._settle_fireplace_ends(identities, actual)
+        self._require_fireplace_continuation(source, intent_id, actual)
         self._remember_delivery(
             "fireplace",
-            self.record["request"],
-            self.record["lease"],
+            {"request_id": source["request_id"], "intent_id": intent_id},
+            str(uuid4()),
             power.revision,
             hashes,
         )
         return self.raw_rpc("Player.Open", params, deadline)
+
+    def cancel_media_for_power(self) -> None:
+        """Revoke pending admission locally before an existing power action proceeds."""
+        with self.lock:
+            if self.record is not None:
+                self.record.update(owner="none", phase="cancelled", ended_hash=None)
+                self._save()
+            self._airplay_admissions = {}
 
     def native_event(self, event: dict[str, Any], deadline: float) -> None:
         """Accept a correlated Kodi natural-end callback, never absence alone."""
