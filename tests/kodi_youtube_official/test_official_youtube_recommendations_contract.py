@@ -73,11 +73,23 @@ class FixtureMedia:
     def get_name(self) -> str:
         return self.title
 
+    def get_duration(self) -> int:
+        return 0
+
     def __getattr__(self, name: str) -> Any:
         """Return absent optional metadata, without altering identity fields."""
         if name.startswith("get_"):
             return lambda *_args, **_kwargs: None
         raise AttributeError(name)
+
+
+class FixtureVideoInfoTag:
+    """Kodi stores the title separately from the ListItem properties."""
+
+    title = None
+
+    def setTitle(self, title: str) -> None:  # noqa: N802 - exact Kodi API spelling.
+        self.title = title
 
 
 class FixtureListItem:
@@ -87,9 +99,10 @@ class FixtureListItem:
         self.arguments = kwargs
         self.properties: dict[str, object] = {}
         self.art: dict[str, object] = {}
+        self.video_info = FixtureVideoInfoTag()
 
-    def getVideoInfoTag(self) -> SimpleNamespace:  # noqa: N802 - exact external Kodi API spelling.
-        return SimpleNamespace()
+    def getVideoInfoTag(self) -> FixtureVideoInfoTag:  # noqa: N802 - exact external Kodi API spelling.
+        return self.video_info
 
     def setArt(self, art: dict[str, object]) -> None:  # noqa: N802 - exact external Kodi API spelling.
         self.art = art
