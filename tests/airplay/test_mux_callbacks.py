@@ -135,10 +135,71 @@ def fixture_events(
     return events
 
 
+def video_parameters(mode: str) -> str:
+    """Select a long single-IDR or actual open-GOP encoder boundary."""
+    keyint = 120 if mode in {"late_audio", "late_eld", "repeat_codec"} else 30
+    bframes = 2 if mode == "non_idr_intra" else 0
+    parameters = (
+        f"aud=1:keyint={keyint}:min-keyint={keyint}:bframes={bframes}:scenecut=0"
+    )
+    return parameters + (":open-gop=1" if mode == "non_idr_intra" else "")
+
+
+def verify_non_idr_source(folder: Path, mode: str, video: bytes) -> None:
+    """Require an encoded later I-frame with only one IDR in the complete input."""
+    if mode != "non_idr_intra":
+        return
+    source = folder / "open-gop.h264"
+    source.write_bytes(video)
+    frames = json.loads(
+        checked(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-threads",
+                "2",
+                "-show_frames",
+                "-show_entries",
+                "frame=pict_type",
+                "-of",
+                "json",
+                str(source),
+            ]
+        )
+    )["frames"]
+    intra = sum(frame["pict_type"] == "I" for frame in frames)
+    idrs = sum(
+        any(
+            unit[match.end()] & 31 == 5
+            for match in re.finditer(rb"\x00\x00(?:\x00)?\x01", unit)
+            if match.end() < len(unit)
+        )
+        for unit in access_units(video)
+    )
+    if intra < 2 or idrs != 1:
+        message = (
+            f"The encoded open-GOP control needs >=2 I frames and 1 IDR: {intra}/{idrs}"
+        )
+        raise AssertionError(message)
+
+
+def video_random_access(packet: bytes) -> bool:
+    """Count video PES starts marked RAP, independently of the relay parser."""
+    if not packet[1] & 0x40 or packet[3] & 0x30 != 0x30 or packet[4] < 1:
+        return False
+    offset = 5 + packet[4]
+    return bool(
+        packet[5] & 0x40
+        and offset + 4 <= len(packet)
+        and packet[offset : offset + 3] == b"\x00\x00\x01"
+        and packet[offset + 3] & 0xF0 == 0xE0
+    )
+
+
 def make_fixture(folder: Path, mode: str = "mirror") -> Path:
     """Generate our own moving video and audible tone for the actual codecs."""
     duration = "6" if mode in {"delayed_join", "repeated_pipeline_error"} else "2"
-    keyint = 120 if mode in {"late_audio", "late_eld", "repeat_codec"} else 30
     video = checked(
         [
             "ffmpeg",
@@ -160,7 +221,7 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
             "-preset",
             "ultrafast",
             "-x264-params",
-            f"aud=1:keyint={keyint}:min-keyint={keyint}:bframes=0:scenecut=0",
+            video_parameters(mode),
             "-f",
             "h264",
             "pipe:1",
@@ -191,6 +252,7 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
             "pipe:1",
         ]
     )
+    verify_non_idr_source(folder, mode, video)
     units = access_units(video)
     if mode == "noidr":
         units = [without_idr(unit) for unit in units]
@@ -369,6 +431,22 @@ class CallbackMediaTests(unittest.TestCase):
         self.assertEqual(len(starts), 3, events)
         self.assertEqual(len(ends), 3, events)
         self.assertEqual(len({event["session"] for event in starts}), 3)
+
+    def test_non_idr_intra_frame_cannot_be_a_fresh_http_join(self) -> None:
+        """Only actual IDR access units may be advertised as decodable TS starts."""
+        events, transport = self.capture("non_idr_intra")
+        self.assertEqual(
+            len([event for event in events if event["event"] == "start"]), 1
+        )
+        random_accesses = sum(
+            video_random_access(transport[offset : offset + 188])
+            for offset in range(0, len(transport), 188)
+        )
+        self.assertEqual(
+            random_accesses, 1, "A later non-IDR I-frame is not a join point"
+        )
+        streams = self.probe_transport(transport)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 50)
 
     def test_audio_only_does_not_start_a_video_session(self) -> None:
         """Audio negotiation and packets must never acquire the projector."""
