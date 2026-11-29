@@ -51,12 +51,10 @@ class RemoteModeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.clock = Clock()
         self.targets = []
-        self.wakes = []
         self.mode = module.RemoteMode(
             clock=lambda: self.clock.now,
             schedule=self.clock.schedule,
             changed=lambda: self.targets.append(self.mode.target),
-            wake=lambda pair, revision: self.wakes.append((pair, revision)),
         )
         self.observe(tv=False, projector=False)
 
@@ -102,7 +100,6 @@ class RemoteModeTests(unittest.TestCase):
         self.clock.advance(1.011)
         self.assertEqual(self.mode.target, "kodi")
         self.assertFalse(self.mode.native)
-        self.assertEqual(self.wakes, [])
 
     def test_double_uses_original_pair_including_inclusive_1000ms(self) -> None:
         for gap in (0.150, 0.999, 1.000):
@@ -111,7 +108,6 @@ class RemoteModeTests(unittest.TestCase):
             self.assertEqual(self.mode.target, "tv")
             self.clock.advance(1.1)
             self.assertEqual(self.mode.target, "tv")
-            self.assertEqual(self.wakes, [])
 
     def test_projector_double_toggles_back_to_kodi(self) -> None:
         self.observe(tv=False, projector=True)
@@ -147,17 +143,84 @@ class RemoteModeTests(unittest.TestCase):
         self.clock.advance(1.011)
         self.assertAlmostEqual(self.mode.expires_at, first + 60)
 
-    def test_single_wake_keeps_exact_60_seconds(self) -> None:
+    def test_input_selecting_tv_from_running_projector_never_wakes_tv(self) -> None:
+        self.observe(tv=False, projector=True)
+        self.input()
+        self.clock.advance(1.011)
+        self.assertEqual(self.mode.target, "chromecast")
+        self.double()
+        self.assertEqual(self.mode.target, "tv")
+
+    def test_single_selection_keeps_exact_60_seconds(self) -> None:
         self.observe(
             tv=True, projector=False, revisions={"tv": "t:1", "projector": "p:1"}
         )
         first = self.clock.now
         self.input()
         self.clock.advance(1.011)
-        self.assertEqual(self.wakes, [("projector", "p:1")])
         self.assertAlmostEqual(self.mode.expires_at, first + 60)
         self.clock.advance(60 - 1.011)
         self.assertEqual(self.mode.target, "chromecast")
+
+    def check_single_input_after_audio_expiry(
+        self, *, observed: bool, from_projector: bool
+    ) -> None:
+        self.observe(
+            tv=not from_projector,
+            projector=from_projector,
+            revisions={"tv": "t:1", "projector": "p:1"},
+        )
+        self.mode.set_audio(active=True, at=self.clock.now - 59.5)
+        received = self.clock.now
+        self.input()
+        self.assertTrue(self.mode.audio)
+        self.assertIsNotNone(self.mode.pending)
+
+        if observed:
+            # Refresh may observe expiry before the scheduled audio timer runs.
+            self.clock.now += 0.501
+            self.observe(tv=not from_projector, projector=from_projector, audio=True)
+        else:
+            self.clock.advance(0.501)
+        self.assertFalse(self.mode.audio)
+        self.assertIsNotNone(self.mode.pending)
+
+        self.clock.advance(0.510)
+        self.assertIsNone(self.mode.pending)
+        self.assertEqual(
+            (
+                self.mode.pair,
+                self.mode.target,
+                self.mode.native,
+                self.mode.expires_at,
+            ),
+            (
+                "tv" if from_projector else "projector",
+                "chromecast" if from_projector else "kodi",
+                False,
+                received + 60,
+            ),
+        )
+
+    def test_single_input_after_audio_timer_expiry_selects_off_projector(
+        self,
+    ) -> None:
+        self.check_single_input_after_audio_expiry(observed=False, from_projector=False)
+
+    def test_single_input_after_observed_audio_expiry_selects_off_projector(
+        self,
+    ) -> None:
+        self.check_single_input_after_audio_expiry(observed=True, from_projector=False)
+
+    def test_single_input_after_audio_timer_expiry_selects_off_tv_without_wake(
+        self,
+    ) -> None:
+        self.check_single_input_after_audio_expiry(observed=False, from_projector=True)
+
+    def test_single_input_after_observed_audio_expiry_selects_off_tv_without_wake(
+        self,
+    ) -> None:
+        self.check_single_input_after_audio_expiry(observed=True, from_projector=True)
 
     def test_native_expires_proactively_at_fractional_deadline(self) -> None:
         self.observe(tv=False, projector=True)
@@ -169,6 +232,7 @@ class RemoteModeTests(unittest.TestCase):
         self.assertFalse(self.mode.native)
 
     def test_old_timer_cannot_expire_a_refreshed_lease(self) -> None:
+        self.observe(tv=True, projector=True)
         self.mode.select("projector", native=True)
         old_callback = self.clock.tasks[-1][1]
         self.clock.advance(30)
@@ -180,12 +244,14 @@ class RemoteModeTests(unittest.TestCase):
         self.assertEqual(self.mode.expires_at, last + 60)
 
     def test_every_accepted_universal_key_renews_current_mode(self) -> None:
+        self.observe(tv=True, projector=True)
         self.mode.select("projector", native=True)
         self.clock.advance(30)
         self.mode.press("channel_up", self.clock.now)
         self.assertEqual(self.mode.expires_at, self.clock.now + 60)
 
     def test_action_captured_before_expiry_renews_when_processing_is_late(self) -> None:
+        self.observe(tv=True, projector=True)
         self.mode.select("projector", native=True)
         deadline = self.mode.expires_at
         self.clock.now = deadline + 0.2
@@ -220,7 +286,6 @@ class RemoteModeTests(unittest.TestCase):
         )
         self.clock.advance(1.1)
         self.assertEqual(self.mode.target, "chromecast")
-        self.assertEqual(self.wakes, [])
 
     def test_shutdown_forces_tv_and_blocks_manual_and_stale_route(self) -> None:
         self.observe(tv=False, projector=True)
@@ -240,7 +305,6 @@ class RemoteModeTests(unittest.TestCase):
         self.observe(tv=False, projector=True, shutdown=True)
         self.clock.advance(1.1)
         self.assertEqual(self.mode.target, "chromecast")
-        self.assertEqual(self.wakes, [])
 
     def test_fresh_tv_double_still_works_while_projector_shuts_down(self) -> None:
         self.observe(tv=True, projector=True, shutdown=True)
@@ -252,7 +316,6 @@ class RemoteModeTests(unittest.TestCase):
         self.input()
         self.clock.advance(1.011)
         self.assertEqual(self.mode.target, "chromecast")
-        self.assertEqual(self.wakes, [])
 
     def test_atomic_target_has_no_intermediate_projector_on_single(self) -> None:
         self.mode.select("tv", native=True)
@@ -270,6 +333,7 @@ class RemoteModeTests(unittest.TestCase):
     def test_following_key_flushes_single_and_renews_from_that_physical_action(
         self,
     ) -> None:
+        self.observe(tv=True, projector=True)
         self.input()
         self.clock.advance(0.2)
         result = self.mode.press("up", self.clock.now)

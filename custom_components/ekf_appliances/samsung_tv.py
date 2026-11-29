@@ -315,6 +315,15 @@ class SamsungTvMediaPlayer(
         self.async_write_ha_state()
 
     @callback
+    def async_write_power_state(self) -> None:
+        """Publish a power change with fresh media attributes."""
+        # Power-pair listeners are registered before this entity's own
+        # coordinator/backend listeners, so they run first; refresh the media
+        # cache before publishing or the on-event carries stale attributes.
+        self._copy_native_attributes()
+        self.async_write_ha_state()
+
+    @callback
     def _async_backend_registry_changed(self, _event: Event) -> None:
         self._subscribe_backend()
         data = self.runtime.entry.data
@@ -510,7 +519,7 @@ class SamsungTvMediaPlayer(
             error_message = "The television is off"
             raise HomeAssistantError(error_message)
         required = _NATIVE_SERVICES[service]
-        candidates = self.media_routing.command_candidates(self._backend_state)
+        candidates = self.media_routing.command_candidates(self._backend_state, service)
         if service == "play_media" and data.get("media_content_type") == "app":
             android = self.media_routing.state(CONF_TV_ANDROIDTV_ENTITY_ID)
             if self.media_routing.source == "chromecast" and self.media_routing.ready(

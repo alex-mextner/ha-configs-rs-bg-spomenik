@@ -7,7 +7,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Mapping
 
-    from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse
+    from homeassistant.core import (
+        Event,
+        HomeAssistant,
+        ServiceCall,
+        ServiceResponse,
+        State,
+    )
 
     from .remote_mode import RemoteRoute
     from .runtime import ApplianceRuntime
@@ -16,6 +22,7 @@ import asyncio
 import logging
 import time
 from contextvars import ContextVar
+from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL
@@ -25,8 +32,8 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import DOMAIN
-from .remote_mode import PowerObservations, RemoteMode
-from .runtime import UNIVERSAL_PROJECTOR_COMMAND
+from .remote_mode import INTERNAL_KEYS, PowerObservations, RemoteMode
+from .runtime import PROJECTOR_SHUTDOWN_TIMEOUT, UNIVERSAL_PROJECTOR_COMMAND
 
 _LOGGER = logging.getLogger(__name__)
 TV = "media_player.ue48j5500_ue48j5500"
@@ -36,7 +43,86 @@ _ON = {"on", "playing", "paused", "idle", "buffering"}
 _SERVICE_CONTEXT = ContextVar("universal_remote_service_context", default=None)
 
 
+_LIGHT_COLORS = {
+    "red": [255, 0, 0, 0],
+    "green": [0, 255, 0, 0],
+    "yellow": [255, 255, 0, 0],
+}
 _CAPTURED_ROUTE_LIMIT = 256
+_AUDIO_DOUBLE_SECONDS = 0.8
+_SPEAKER_CONTROLS = {
+    "left",
+    "prev",
+    "right",
+    "next",
+    "play",
+    "mute",
+    "ok",
+    "volume_up",
+    "up",
+    "volume_down",
+    "down",
+    "info",
+    "apple_tv",
+    *map(str, range(10)),
+}
+_POWER_CAPTURE_TIMEOUT = 5.0
+_POWER_OPERATION_TIMEOUT = (
+    150.0  # Longer than the paired/native confirmation deadlines.
+)
+_MEDIA_BUTTONS = {
+    "up",
+    "down",
+    "left",
+    "right",
+    "ok",
+    "ok_hold",
+    "back",
+    "menu",
+    "exit",
+    "home",
+    "info",
+    "guide",
+    "volume_up",
+    "volume_down",
+    "mute",
+    "play",
+    "prev",
+    "next",
+    "dash",
+    *map(str, range(10)),
+}
+
+
+class PowerConfirmationTimeoutError(HomeAssistantError):
+    """A bounded owned operation timed out and already emitted its rejection."""
+
+
+def _station_can_start_wave(state: State | None) -> bool:
+    """Recheck the music script's local empty-Station decision before replacement."""
+    if state is None:
+        return False
+    attrs = state.attributes
+    alice = attrs.get("alice_state")
+    return (
+        (
+            state.state in {"idle", "paused", "standby", "off"}
+            or (state.state == "playing" and alice in ("SPEAKING", "NONE"))
+        )
+        and alice not in (None, "", "unknown", "unavailable")
+        and not any(
+            attrs.get(key)
+            for key in (
+                "assumed_state",
+                "restored",
+                "media_content_id",
+                "media_title",
+                "media_content_type",
+                "media_playlist",
+                "media_duration",
+            )
+        )
+    )
 
 
 def _with_service_context(
@@ -65,15 +151,20 @@ class RemoteController:
         self._tasks = set()
         self._projector_dispatches = set()
         self._captured_routes = {}
+        self._captured_press_ids: dict[tuple[str, float], str] = {}
+        self._context_press_ids: dict[str, str] = {}
+        self._settled_projector_shutdown_at: float | None = None
+        self._pending_power: tuple[str, str, float] | None = None
+        self._power_operations: dict[str, object] = {}
         self._mirror_lock = asyncio.Lock()
         self._closed = False
-        self._clear_audio = False
+        self._audio_mirror: bool | None = None
+        self._pending_audio: tuple[str, float] | None = None
         self._unsubscribe = None
         self.mode = RemoteMode(
             clock=time.time,
             schedule=self._schedule,
             changed=self._changed,
-            wake=self._wake,
         )
         self.mode.shutting_down = runtime.projector_shutting_down
 
@@ -98,8 +189,10 @@ class RemoteController:
 
     def _changed(self) -> None:
         audio = self.hass.states.get("input_boolean.audio_mode")
-        if not self.mode.audio and audio is not None and audio.state == "on":
-            self._clear_audio = True
+        if self._audio_mirror is not None or (
+            audio is not None and (audio.state == "on") != self.mode.audio
+        ):
+            self._audio_mirror = self.mode.audio
         for listener in tuple(self.listeners):
             listener()
         self._spawn(self.async_mirror())
@@ -189,10 +282,9 @@ class RemoteController:
 
     def _audio_mode_active(self) -> bool:
         audio = self.hass.states.get("input_boolean.audio_mode")
-        audio_on = audio is not None and audio.state == "on"
-        if not audio_on:
-            self._clear_audio = False
-        return audio_on and not self._clear_audio
+        if self._audio_mirror is not None:
+            return self._audio_mirror
+        return audio is not None and audio.state == "on"
 
     async def async_start(self, _hass: HomeAssistant | None = None) -> None:
         """Subscribe to HA observations and publish the initialized target."""
@@ -203,6 +295,7 @@ class RemoteController:
                 PROJECTOR,
                 self.runtime.projector_power_entity_id,
                 "input_boolean.audio_mode",
+                "input_text.audio_last_press_ms",
             ],
             self._state_changed,
         )
@@ -213,8 +306,15 @@ class RemoteController:
             listener()
 
     @callback
-    def _state_changed(self, _event: Event) -> None:
+    def _state_changed(self, event: Event) -> None:
         self.refresh()
+        if (
+            event.data["entity_id"] == "input_text.audio_last_press_ms"
+            and self.mode.audio
+        ):
+            # Standalone script callers have no receiver timestamp. Physical
+            # dispatch does not write this compatibility activity pulse.
+            self.mode.set_audio(active=True, at=self.mode.clock())
 
     async def async_mirror(self) -> None:
         """Update legacy helpers from the complete committed controller state."""
@@ -253,8 +353,11 @@ class RemoteController:
                     "value",
                 ),
             ]
-            if self._clear_audio:
-                values.append(("input_boolean.audio_mode", "off", None, None))
+            audio = self._audio_mirror
+            if audio is not None:
+                values.append(
+                    ("input_boolean.audio_mode", "on" if audio else "off", None, None)
+                )
             for entity_id, wanted, service, field in values:
                 state = self.hass.states.get(entity_id)
                 if state is None or state.state == wanted:
@@ -270,34 +373,48 @@ class RemoteController:
                         context=_SERVICE_CONTEXT.get(),
                     )
 
-    def _wake(self, pair: str, revision: str) -> None:
-        async def wake() -> None:
-            self.refresh()
-            if pair == "projector" and self.runtime.projector_shutting_down:
-                return
-            try:
-                await self.hass.services.async_call(
-                    DOMAIN,
-                    "wake_if_current",
-                    {
-                        "entity_id": PROJECTOR if pair == "projector" else TV,
-                        "expected_revision": revision,
-                    },
-                    blocking=True,
-                    context=_SERVICE_CONTEXT.get(),
-                )
-            except HomeAssistantError as err:
-                _LOGGER.warning("Remote single INPUT wake was not accepted: %s", err)
-            finally:
-                self.refresh()
-
-        self._spawn(wake())
+            # Earlier helper writes can complete after the opposite physical
+            # capture. Only acknowledge the value that is still requested.
+            if audio is not None and self._audio_mirror == audio:
+                state = self.hass.states.get("input_boolean.audio_mode")
+                if state is not None and state.state == ("on" if audio else "off"):
+                    self._audio_mirror = None
 
     @staticmethod
     def _capture_key(button: str, received_ms: float) -> tuple[str, float]:
         return button, round(received_ms, 3)
 
-    def physical_press(self, name: str, received_at: float) -> None:
+    def _capture_speaker(
+        self, button: str, at: float, key: tuple[str, float], route: RemoteRoute
+    ) -> RemoteRoute:
+        if button == "audio":
+            previous = self._pending_audio
+            self._pending_audio = None
+            if self.mode.audio:
+                self.mode.set_audio(active=False, at=at)
+                return {**route, "speaker": True, "audio_action": "handled"}
+            if (
+                previous is not None
+                and self._captured_routes.get(previous, {}).get("audio_action")
+                == "pending"
+                and 0 < key[1] - previous[1] < _AUDIO_DOUBLE_SECONDS * 1000
+            ):
+                self._captured_routes[previous]["audio_action"] = "handled"
+                self.mode.set_audio(active=True, at=at)
+            else:
+                self._pending_audio = key
+                return {**route, "audio_action": "pending"}
+            return {**route, "audio_action": "handled"}
+        if self.mode.audio and button in {"back", "exit"}:
+            self.mode.set_audio(active=False, at=at)
+            return {**route, "speaker": True, "audio_action": "handled"}
+        if self.mode.audio and button in _SPEAKER_CONTROLS:
+            self.mode.set_audio(active=True, at=at)
+        return route
+
+    def physical_press(
+        self, name: str, received_at: float, *, press_id: str | None = None
+    ) -> None:
         """Commit trusted receiver timing before asynchronous YAML dispatch."""
         # A service may drain an already-ready receiver frame. That physical
         # action belongs to the receiver, not to the unrelated service caller.
@@ -312,37 +429,270 @@ class RemoteController:
             if key in self._captured_routes:
                 return
             self.refresh(physical_at=received_at)
-            self._captured_routes[key] = self.mode.press(button, received_at)
+            route = self.mode.press(button, received_at)
+            if not self._projector_key_blocked(button, route):
+                route = self._capture_speaker(button, received_at, key, route)
+            if button == "ok_hold" and press_id is not None:
+                # Both events from one physical OK share the first event's owner
+                # even if focus changes between separate receiver frames.
+                for previous, identity in reversed(self._captured_press_ids.items()):
+                    if previous[0] == "ok" and identity == press_id:
+                        route = self._captured_routes[previous]
+                        break
+            if button != "power" and button not in INTERNAL_KEYS:
+                # Bind the speaker owner only for captured keys. Power callers
+                # forward the routing response to a service with its own schema.
+                route = {**route, "speaker": route.get("speaker", self.mode.audio)}
+            self._captured_routes[key] = self._prepare_press(button, route=route)
+            self._captured_press_ids[key] = press_id or f"{key[0]}:{key[1]:.3f}"
             if len(self._captured_routes) > _CAPTURED_ROUTE_LIMIT:
-                del self._captured_routes[next(iter(self._captured_routes))]
+                expired = next(iter(self._captured_routes))
+                del self._captured_routes[expired]
+                self._captured_press_ids.pop(expired, None)
         finally:
             _SERVICE_CONTEXT.reset(token)
 
-    async def async_prepare(self, data: Mapping[str, Any]) -> RemoteRoute:
+    async def async_prepare(
+        self, data: Mapping[str, Any], *, mirror: bool = True
+    ) -> RemoteRoute:
         """Return the route captured for a physical press without replaying it."""
         received = data.get("received_ms")
         if received is None:
             # Explicit compatibility calls have no physical timestamp to trust.
             self.refresh()
-            route = self.mode.press(data["button"])
+            captured = self.mode.press(data["button"])
+            if data["button"] == "power":
+                await self._async_check_control(
+                    PROJECTOR if captured["pair"] == "projector" else TV
+                )
+                self.refresh()
+            route = self._prepare_press(
+                data["button"], route=captured, reserve_power=False
+            )
         else:
             # A replay, an evicted event or a caller-supplied timestamp must
             # never become another physical press or backdate a lease.
-            route = self._captured_routes.get(
-                self._capture_key(data["button"], received)
-            )
+            key = self._capture_key(data["button"], received)
+            route = self._captured_routes.get(key)
+            context_id = getattr(_SERVICE_CONTEXT.get(), "id", None)
+            identity = self._captured_press_ids.get(key)
+            if route is not None and context_id is not None and identity is not None:
+                # HA keeps this automation Context through nested named scripts.
+                self._context_press_ids[context_id] = identity
+                if len(self._context_press_ids) > _CAPTURED_ROUTE_LIMIT:
+                    del self._context_press_ids[next(iter(self._context_press_ids))]
+            if (
+                route is not None
+                and route.get("audio_action") == "pending"
+                and self.mode.clock() >= received / 1000 + _AUDIO_DOUBLE_SECONDS
+            ):
+                # Drain any already-received second tap before committing a single.
+                self.refresh()
+                if route.get("audio_action") == "pending":
+                    route["audio_action"] = "play_pause"
             if route is None:
-                route = self.resolve({})
-        await self.async_mirror()
+                reason = (
+                    "expired_power_press"
+                    if data["button"] == "power"
+                    else "expired_remote_press"
+                )
+                route = {**self.resolve({}), "blocked": reason}
+        if mirror:
+            await self.async_mirror()
+        if (
+            data["button"] != "power"
+            and not route.get("blocked")
+            and route.get("audio_action") != "handled"
+        ):
+            # Mirroring can wait for helper service calls. Keep the captured
+            # owner and recheck its power after the last suspension point.
+            self.refresh()
+            route = self._prepare_press(
+                data["button"], route=route, reserve_power=False
+            )
+        if reason := route.get("blocked"):
+            press_id = None
+            if received is not None:
+                key = self._capture_key(data["button"], received)
+                press_id = self._captured_press_ids.get(key, f"{key[0]}:{key[1]:.3f}")
+            await self.async_reject(reason, press_id=press_id)
         return route
 
+    def _pending_power_request(self) -> tuple[str, str, float] | None:
+        pending = self._pending_power
+        if pending and pending[2] <= asyncio.get_running_loop().time():
+            self._pending_power = None
+        return self._pending_power
+
+    def _pair_transition(self, pair: str) -> str | None:
+        if pair == "projector" and self.runtime.projector_shutting_down:
+            return "projector_shutting_down"
+        return self._active_transition(pair)
+
+    def _active_transition(self, pair: str) -> str | None:
+        pending = self._pending_power_request()
+        if (
+            pair in self._power_operations
+            or self.mode.targets[pair] is not None
+            or (pending is not None and pending[1] == pair)
+        ):
+            return f"{pair}_power_transition"
+        return None
+
+    def _power_transition(self) -> str | None:
+        if reason := self._active_transition("projector") or self._active_transition(
+            "tv"
+        ):
+            return reason
+        # Runtime records this timestamp and RemoteMode measures age in wall time.
+        requested_at = self.runtime.shutdown.requested_at
+        if (
+            self.runtime.projector_shutting_down
+            and requested_at != self._settled_projector_shutdown_at
+            and 0 <= self.mode.clock() - requested_at < PROJECTOR_SHUTDOWN_TIMEOUT
+        ):
+            # OEM/script-only OFF has no paired target. Its recent window is
+            # transient; an old persistent safety latch still guards only projector.
+            return "projector_shutting_down"
+        return None
+
+    def _ordinary_command_blocked(self, pair: str) -> str | None:
+        if reason := self._pair_transition(pair):
+            return reason
+        observed = (
+            self.runtime.projector_power_state
+            if pair == "projector"
+            else self._tv_power_state()
+        )
+        if observed is None:
+            return f"{pair}_power_unknown"
+        return f"{pair}_off" if observed is False else None
+
+    def _projector_key_blocked(self, button: str, route: RemoteRoute) -> str | None:
+        if (
+            route["pair"] == "projector"
+            and not route.get("speaker", self.mode.audio)
+            and button not in {"input", "power"}
+            and button not in INTERNAL_KEYS
+            and not button.startswith("samsung_ir_")
+            and self.runtime.projector_power_state is not True
+        ):
+            return self._ordinary_command_blocked("projector")
+        return None
+
+    def _prepare_press(
+        self,
+        button: str,
+        at: float | None = None,
+        *,
+        route: RemoteRoute | None = None,
+        reserve_power: bool = True,
+    ) -> RemoteRoute:
+        route = self.mode.press(button, at) if route is None else route
+        speaker = route.get("speaker", self.mode.audio)
+        reason = None
+        if button == "power":
+            reason = self._power_transition() or self._pair_transition(route["pair"])
+            if reason is None and reserve_power:
+                request_id = uuid4().hex
+                self._pending_power = (
+                    request_id,
+                    route["pair"],
+                    asyncio.get_running_loop().time() + _POWER_CAPTURE_TIMEOUT,
+                )
+                return {**route, "power_request_id": request_id}
+        elif reason := self._projector_key_blocked(button, route):
+            return {**route, "blocked": reason}
+        elif button in _MEDIA_BUTTONS and not speaker:
+            reason = self._ordinary_command_blocked(route["pair"])
+        elif button in {"netflix", "youtube", "apple_tv"} and not speaker:
+            reason = self._ordinary_command_blocked("tv")
+        elif button in {"disney", "disney_hold"}:
+            reason = self._ordinary_command_blocked("projector")
+        return {**route, "blocked": reason} if reason else route
+
+    async def async_reject(
+        self, reason: str, *, press_id: str | None = None
+    ) -> dict[str, Any]:
+        """Signal one rejected logical command without forwarding its device action."""
+        context = _SERVICE_CONTEXT.get()
+        context_id = getattr(context, "id", None)
+        identity = press_id or self._context_press_ids.get(context_id) or context_id
+        if self.hass.services.has_service("remote_announcements", "reject"):
+            try:
+                await self.hass.services.async_call(
+                    "remote_announcements",
+                    "reject",
+                    {"reason": reason, **({"press_id": identity} if identity else {})},
+                    blocking=True,
+                    context=context,
+                )
+            except HomeAssistantError as err:
+                _LOGGER.warning("Remote rejection cue unavailable: %s", err)
+        return {"sent": False, "blocked": reason}
+
+    async def _async_owned_power(
+        self,
+        pair: str,
+        action: Coroutine[Any, Any, Any],
+        *,
+        owns_shutdown: bool = False,
+    ) -> Any:
+        """Reserve synchronously, then retain admission through caller cancellation."""
+        owner = object()
+        self._power_operations[pair] = owner
+        started = False
+
+        def release() -> None:
+            if self._power_operations.get(pair) is owner:
+                del self._power_operations[pair]
+                if owns_shutdown:
+                    # A finished/failed owned OFF must not become a new native
+                    # busy window merely because its persistent latch remains.
+                    self._settled_projector_shutdown_at = (
+                        self.runtime.shutdown.requested_at
+                    )
+
+        async def run() -> Any:
+            nonlocal started
+            started = True
+            try:
+                async with asyncio.timeout(_POWER_OPERATION_TIMEOUT):
+                    return await action
+            except TimeoutError as err:
+                await self.async_reject("power_confirmation_timeout")
+                message = "Remote power confirmation timed out"
+                raise PowerConfirmationTimeoutError(message) from err
+            finally:
+                release()
+
+        def finished(done: asyncio.Task[Any]) -> None:
+            self._tasks.discard(done)
+            # A shutdown can cancel the task before run() reaches its finally.
+            if not started:
+                action.close()
+                release()
+            if not done.cancelled():
+                done.exception()
+
+        task = self.hass.async_create_task(run())
+        self._tasks.add(task)
+        task.add_done_callback(finished)
+        return await asyncio.shield(task)
+
     async def async_select(self, data: Mapping[str, Any]) -> RemoteRoute:
-        """Commit an explicit route selection and update compatibility helpers."""
+        """Commit a route selection at its physical reception, when supplied."""
+        received = data.get("received_ms")
+        if received is not None and not 0 < received <= self.mode.clock() * 1000:
+            error_message = "Invalid remote selection timestamp"
+            raise HomeAssistantError(error_message)
         self.refresh()
         route = self.mode.select(
             data["pair"],
             native=data.get("native", False),
             explicit=data.get("explicit", True),
+            at=received / 1000 if received is not None else None,
+            received=received is not None and data.get("explicit", True),
         )
         await self.async_mirror()
         return route
@@ -374,10 +724,18 @@ class RemoteController:
         pair = data.get("pair", route["pair"])
         entity = PROJECTOR if pair == "projector" else TV
         await self._async_check_control(entity)
+        self.refresh()
+        request_id = data.get("power_request_id")
+        if request_id is not None:
+            pending = self._pending_power_request()
+            if pending is None or pending[:2] != (request_id, pair):
+                return await self.async_reject(
+                    "expired_power_press", press_id=request_id
+                )
+            self._pending_power = None
+        if reason := (self._power_transition() or self._pair_transition(pair)):
+            return await self.async_reject(reason, press_id=request_id)
         if pair == "projector":
-            self.refresh()
-            if self.runtime.projector_shutting_down:
-                return {"sent": False, "blocked": "projector_shutting_down"}
             observed = self.runtime.projector_power_state
             if observed is True:
                 self.runtime.note_projector_off_requested()
@@ -388,18 +746,135 @@ class RemoteController:
             )
         else:
             service = "toggle"
-        token = UNIVERSAL_PROJECTOR_COMMAND.set(False)
-        try:
-            await self.hass.services.async_call(
-                "media_player",
-                service,
-                {"entity_id": entity},
+        return await self._async_owned_power(
+            pair,
+            self._async_service(
+                {
+                    "domain": "media_player",
+                    "service": service,
+                    "service_data": {"entity_id": entity},
+                },
+                projector_action=pair == "projector" and service != "turn_off",
+                power_lifecycle=True,
+            ),
+            owns_shutdown=pair == "projector" and service == "turn_off",
+        )
+
+    async def async_start_projector_for_playback(self) -> dict[str, bool]:
+        """Authorize, select and confirm the projector pair for requested playback."""
+        await self._async_check_control(PROJECTOR)
+        self.refresh()
+        pair = self.runtime.projector_power_pair
+        if self._closed or pair is None or self.runtime.projector_shutting_down:
+            return {"ready": False}
+        if pair.target is not True and self._pair_transition("projector"):
+            return {"ready": False}
+        shutdown_at = self.runtime.shutdown.requested_at
+        self.mode.select("projector")
+        if pair.target is True:
+            if not await pair.wait_for_start():
+                return {"ready": False}
+        elif not pair.confirmed_on:
+            await self._async_owned_power(
+                "projector",
+                self._async_service(
+                    {
+                        "domain": "media_player",
+                        "service": "turn_on",
+                        "service_data": {"entity_id": PROJECTOR},
+                    },
+                    projector_action=True,
+                    power_lifecycle=True,
+                ),
+            )
+        self.refresh()
+        return {
+            "ready": (
+                not self._closed
+                and self.runtime.projector_power_pair is pair
+                and not self.runtime.projector_shutting_down
+                and self.runtime.shutdown.requested_at == shutdown_at
+                and self.runtime.projector_power_state is True
+                and pair.confirmed_on
+            )
+        }
+
+    async def async_captured_action(self, data: Mapping[str, Any]) -> dict[str, Any]:
+        """Authorize a fixed physical key action before forwarding to its target."""
+        button = data["button"]
+        payload: dict[str, Any] = {}
+        if button == "smart":
+            domain, service, entity = (
+                "light",
+                "toggle",
+                "light.gostinaia_globus_socket_1",
+            )
+        elif button in _LIGHT_COLORS:
+            domain, service, entity = "light", "turn_on", "light.rgbw_lamp_rgbw"
+            payload = {"rgbw_color": _LIGHT_COLORS[button], "brightness": 255}
+        elif button in {"channel_up", "channel_down"}:
+            domain, service, entity = "climate", "set_temperature", "climate.kondei_1"
+            payload = {"temperature": data["temperature"]}
+        elif button == "prime":
+            domain, entity = "climate", "climate.kondei_1"
+            service = "turn_off" if data["hvac_mode"] == "off" else "set_hvac_mode"
+            if service == "set_hvac_mode":
+                payload = {"hvac_mode": data["hvac_mode"]}
+        else:
+            domain, entity = "media_player", data["entity_id"]
+            service = {
+                "play": "media_play",
+                "pause": "media_pause",
+                "wave": "play_media",
+            }[data["playback"]]
+
+        await self._async_check_control(entity)
+        if button == "audio":
+            # Mirror before resolving the owner. Only synchronous capture checks
+            # remain between a successful owner response and native submission.
+            await self.async_mirror()
+            owner = await self.hass.services.async_call(
+                "script",
+                "music_remote_resolve",
                 blocking=True,
+                return_response=True,
                 context=_SERVICE_CONTEXT.get(),
             )
-        finally:
-            UNIVERSAL_PROJECTOR_COMMAND.reset(token)
-        return {"sent": True}
+            if not owner or owner.get("entity_id") != entity:
+                return {"sent": False}
+            if service == "play_media":
+                if (
+                    owner.get("speaker_entity_id") != entity
+                    or owner.get("owner") != "speaker"
+                    or owner.get("speaker_backend") != "yandex"
+                ):
+                    return {"sent": False}
+                payload = {
+                    "media_content_type": "command",
+                    "media_content_id": "Включи мою волну",
+                }
+
+        # Keep validation and submission in the same task. A separate YAML
+        # service response can resume after newer physical power feedback.
+        route = await self.async_prepare(
+            {"button": button, "received_ms": data["received_ms"]},
+            mirror=button != "audio",
+        )
+        if reason := route.get("blocked"):
+            return {"sent": False, "blocked": reason}
+        if button == "audio" and (
+            route.get("audio_action") != "play_pause"
+            or (
+                service == "play_media"
+                and not _station_can_start_wave(self.hass.states.get(entity))
+            )
+        ):
+            return {"sent": False}
+        payload["entity_id"] = entity if button == "audio" else [entity]
+        return await self._async_service(
+            {"domain": domain, "service": service, "service_data": payload},
+            projector_action=False,
+        )
 
     async def async_dispatch(self, data: Mapping[str, Any]) -> dict[str, Any]:
         """Forward a native service with caller context and final shutdown checks."""
@@ -417,29 +892,68 @@ class RemoteController:
                 for entity in entities
             )
         )
+        pair = "projector" if projector_action else data.get("pair")
+        tv_entities = {
+            TV,
+            TV + "_network",
+            "media_player.televizor",
+            "remote.televizor",
+            "remote.ue48j5500_ue48j5500",
+            self.runtime.entry.data.get("tv_entity_id"),
+            self.runtime.entry.data.get("tv_androidtv_entity_id"),
+        }
+        if pair is None and any(entity in tv_entities for entity in entities):
+            pair = "tv"
+        for entity in entities:
+            await self._async_check_control(entity)
         self.refresh()
-        if projector_action and self.runtime.projector_shutting_down:
-            self.mode.resolve("projector", native=False)
-            return {"sent": False, "blocked": "projector_shutting_down"}
-        if (
-            data.get("pair") == "tv"
-            and domain in {"remote", "androidtv_remote", "media_player"}
-            and service
-            not in {"turn_on", "turn_off", "toggle", "select_source", "play_media"}
-            and (
-                self.mode.targets["tv"] is False
-                or (
-                    self._tv_power_state() is False
-                    and self.mode.targets["tv"] is not True
-                )
+        # Android TV accepts an app activity through remote.turn_on. It is an
+        # ordinary app command and may run only while the display is confirmed on.
+        power_action = (
+            pair is not None
+            and domain in {"media_player", "remote"}
+            and service in {"turn_on", "turn_off", "toggle"}
+            and not (
+                domain == "remote" and service == "turn_on" and "activity" in payload
             )
-        ):
-            # Ordinary keys can wake Chromecast through HDMI-CEC. Only an
-            # explicit power/source/app action may wake a stopped TV pair.
-            return {"sent": False, "blocked": "tv_off"}
+        )
+        if pair is not None:
+            reason = (
+                self._pair_transition(pair)
+                if power_action
+                else self._ordinary_command_blocked(pair)
+            )
+            if reason:
+                return await self.async_reject(reason)
+        operation = self._async_service(
+            data,
+            projector_action=projector_action
+            and not (power_action and service == "turn_off"),
+            power_lifecycle=power_action,
+        )
+        if power_action:
+            return await self._async_owned_power(
+                pair,
+                operation,
+                owns_shutdown=pair == "projector" and service == "turn_off",
+            )
+        return await operation
+
+    async def _async_service(
+        self,
+        data: Mapping[str, Any],
+        *,
+        projector_action: bool,
+        power_lifecycle: bool = False,
+    ) -> dict[str, Any]:
+        domain, service = data["domain"], data["service"]
+        payload = dict(data.get("service_data", {}))
         token = UNIVERSAL_PROJECTOR_COMMAND.set(projector_action)
         task = asyncio.current_task()
-        if projector_action:
+        # An admitted lifecycle owns its wait, while ON/unknown still carries
+        # the final transmit guard against a genuine later native shutdown.
+        cancellable_dispatch = projector_action and not power_lifecycle
+        if cancellable_dispatch:
             self._projector_dispatches.add(task)
         try:
             result = await self.hass.services.async_call(
@@ -451,8 +965,14 @@ class RemoteController:
                 context=_SERVICE_CONTEXT.get(),
             )
         except asyncio.CancelledError:
-            if projector_action and self.runtime.projector_shutting_down:
-                return {"sent": False, "blocked": "projector_shutting_down"}
+            if cancellable_dispatch and self.runtime.projector_shutting_down:
+                # The hardware action has been discarded. A later refresh must
+                # not cancel its single rejection or the structured response.
+                self._projector_dispatches.discard(task)
+                return await self.async_reject("projector_shutting_down")
+            raise
+        except HomeAssistantError:
+            await self.async_reject("command_failed")
             raise
         finally:
             self._projector_dispatches.discard(task)
@@ -463,6 +983,9 @@ class RemoteController:
         """Cancel controller observers, deadlines and queued dispatch tasks."""
         self._closed = True
         self._captured_routes.clear()
+        self._captured_press_ids.clear()
+        self._context_press_ids.clear()
+        self._pending_power = None
         self.mode.close()
         if self._unsubscribe is not None:
             self._unsubscribe()
@@ -493,14 +1016,63 @@ def async_register_remote_services(hass: HomeAssistant) -> None:
     async def dispatch(call: ServiceCall) -> ServiceResponse:
         return await controller().async_dispatch(call.data)
 
+    async def captured(call: ServiceCall) -> ServiceResponse:
+        return await controller().async_captured_action(call.data)
+
+    async def playback(_call: ServiceCall) -> ServiceResponse:
+        return await controller().async_start_projector_for_playback()
+
     async def power(call: ServiceCall) -> ServiceResponse:
         return await controller().async_power(call.data)
+
+    async def reject(call: ServiceCall) -> ServiceResponse:
+        return await controller().async_reject(
+            call.data["reason"], press_id=call.data.get("press_id")
+        )
 
     pair = {
         vol.Optional("pair"): vol.In(["tv", "projector"]),
         vol.Optional("native"): cv.boolean,
     }
+    received = {
+        vol.Required("received_ms"): vol.All(
+            vol.Coerce(float),
+            vol.Range(min=0, max=float("inf"), min_included=False, max_included=False),
+        )
+    }
     services = {
+        "remote_captured_action": (
+            captured,
+            vol.Any(
+                {**received, vol.Required("button"): vol.In(["smart", *_LIGHT_COLORS])},
+                {
+                    **received,
+                    vol.Required("button"): vol.In(["channel_up", "channel_down"]),
+                    # HA accepts its displayed unit, converts to the native
+                    # Haier unit and validates that device's setpoint limits.
+                    vol.Required("temperature"): vol.All(
+                        vol.Coerce(float),
+                        vol.Range(
+                            min=float("-inf"),
+                            max=float("inf"),
+                            min_included=False,
+                            max_included=False,
+                        ),
+                    ),
+                },
+                {
+                    **received,
+                    vol.Required("button"): "prime",
+                    vol.Required("hvac_mode"): vol.In(["off", "heat", "cool"]),
+                },
+                {
+                    **received,
+                    vol.Required("button"): "audio",
+                    vol.Required("entity_id"): cv.entity_domain("media_player"),
+                    vol.Required("playback"): vol.In(["play", "pause", "wave"]),
+                },
+            ),
+        ),
         "remote_prepare": (
             prepare,
             {
@@ -516,10 +1088,16 @@ def async_register_remote_services(hass: HomeAssistant) -> None:
                 vol.Required("pair"): vol.In(["tv", "projector"]),
                 vol.Optional("native", default=False): cv.boolean,
                 vol.Optional("explicit", default=True): cv.boolean,
+                vol.Optional("received_ms"): vol.Any(None, vol.Coerce(float)),
             },
         ),
         "remote_resolve": (resolve, pair),
-        "remote_power": (power, pair),
+        "projector_start_for_playback": (playback, {}),
+        "remote_power": (power, {**pair, vol.Optional("power_request_id"): cv.string}),
+        "remote_reject": (
+            reject,
+            {vol.Required("reason"): cv.string, vol.Optional("press_id"): cv.string},
+        ),
         "remote_dispatch": (
             dispatch,
             {
