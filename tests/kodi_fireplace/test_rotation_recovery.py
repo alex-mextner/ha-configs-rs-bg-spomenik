@@ -381,7 +381,7 @@ class RecoveryCases(fixtures.FixtureBase):
         proof = controller.observe()
         self.assertTrue(proof["owned"])
         self.assertEqual(proof["state"], "unknown")
-        self.assertEqual(self.kodi.repeat, "one")
+        self.assertEqual(self.kodi.repeat, "off")
         self.assertFalse(
             [call for call in self.kodi.calls if call[0] == "Player.SetRepeat"]
         )
@@ -463,6 +463,7 @@ class RecoveryCases(fixtures.FixtureBase):
         self.assertIsNone(self.selection()["pending"])
 
     def test_crash_after_arming_stops_exact_candidate_after_lease_release(self) -> None:
+        self.kodi.repeat = "all"
         controller = self.multi()
         persist = controller._owner._persist
 

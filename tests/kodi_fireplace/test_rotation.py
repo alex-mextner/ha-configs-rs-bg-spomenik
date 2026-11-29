@@ -14,6 +14,8 @@ from typing import Any, Self
 from unittest.mock import Mock, patch
 from uuid import UUID
 
+from source_fixtures import reviewed
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location(
     "fireplace", ROOT / "scripts/host/ha_kodi_fireplace.py"
@@ -102,8 +104,17 @@ class FixtureBase(unittest.TestCase):
         controller = fireplace.FireplaceController(
             self.kodi.rpc,
             self.root / "owner.json",
-            media_path=self.media,
-            expected_sha256=self.sha,
+            sources=[
+                reviewed(
+                    {
+                        "id": "local-single",
+                        "kind": "local",
+                        "path": str(self.media),
+                        "sha256": self.sha,
+                        "title": self.media.name,
+                    }
+                )
+            ],
             auto_monitor=False,
             operation_timeout=3,
             poll_interval=0.01,
@@ -162,6 +173,7 @@ class RotationCases(FixtureBase):
             "chooser": lambda _items: None,
         }
         defaults.update(options)
+        defaults["sources"] = [reviewed(source) for source in defaults["sources"]]
         controller = fireplace.FireplaceController(
             self.kodi.rpc, self.root / "owner.json", **defaults
         )
@@ -172,13 +184,13 @@ class RotationCases(FixtureBase):
         controller = self.multi()
         proofs = [controller.start("request-" + str(index)) for index in range(3)]
         self.assertEqual(
-            [value["source_id"] for value in proofs], ["local-0", "local-1", "local-0"]
+            [value["source_id"] for value in proofs], ["local-0", "local-1", "local-2"]
         )
         for index, value in enumerate(proofs):
             self.assertEqual(value["request_id"], "request-" + str(index))
             self.assertTrue(value["progressing"])
             self.assertTrue(value["file_matches"])
-            self.assertEqual(value["repeat"], "one")
+            self.assertEqual(value["repeat"], "off")
             self.assertGreaterEqual(value["observed_at"], value["launch_started_at"])
 
     def test_stop_and_restart_preserve_selection_history_and_prior_repeat(self) -> None:
@@ -407,7 +419,7 @@ class RotationCases(FixtureBase):
         self.assertEqual(proof["source_id"], previous["source_id"])
         self.assertTrue(proof["owned"])
         self.assertEqual(self.kodi.file, old_file)
-        self.assertEqual(self.kodi.repeat, "one")
+        self.assertEqual(self.kodi.repeat, "off")
         self.assertFalse(
             [
                 call

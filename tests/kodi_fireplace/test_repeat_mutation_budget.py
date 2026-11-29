@@ -21,7 +21,7 @@ class RepeatMutationBudgetCases(base.NativeStartupBudgetCases):
     def jsonrpc(self, method, params, *, timeout: float) -> dict[str, Any]:
         if (
             method == "Player.SetRepeat"
-            and params["repeat"] == "one"
+            and self.repeat_sent is None
             and self.repeat_delay
         ):
             self.transports.append((method, timeout, self.clock.now))
@@ -122,7 +122,7 @@ class RepeatMutationBudgetCases(base.NativeStartupBudgetCases):
         self.assert_one_open()
         self.assertEqual(
             sum(
-                params.get("repeat") == "one"
+                params.get("repeat") == "off"
                 for method, params in self.kodi.calls
                 if method == "Player.SetRepeat"
             ),
