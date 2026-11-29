@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from types import ModuleType
     from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
@@ -640,16 +642,27 @@ def validate_input_files(items: list[dict[str, Any]], directory: Path) -> list[P
     return paths
 
 
+def load_page_validator() -> ModuleType:
+    """Use the same fail-closed receipt contract at audit and confirmation."""
+    spec = importlib.util.spec_from_file_location(
+        "fireplace_page_contract", Path(__file__).with_name("merge_fireplace_pages.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def validated_prefix(span: Any) -> float:
     """Reject ambiguous JSON types before a declared prefix reaches file access."""
     valid_shape = isinstance(span, list) and len(span) == RANGE_ENDPOINTS
     if not valid_shape or not all(type(value) in (int, float) for value in span):
         message = "Only an explicit positive numeric prefix from time zero is supported"
         raise ValueError(message)
-    if span[0] != 0 or not math.isfinite(span[1]) or span[1] <= 0:
+    end = load_page_validator().finite_number(span[1], "source range endpoint")
+    if span[0] != 0 or end <= 0:
         message = "Only an explicit positive prefix from time zero is supported"
         raise ValueError(message)
-    return float(span[1])
+    return end
 
 
 def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -> Path:
@@ -789,7 +802,7 @@ def analyze(
     work.mkdir(parents=True)
     result = {
         "id": ident,
-        "url": candidate["url"],
+        "url": candidate.get("url"),
         "status": "candidate",
         "approved_for_catalog": False,
         "provenance": candidate,
@@ -835,13 +848,16 @@ def analyze(
             if any(has_short_repeat(r) for r in [video, audio])
             else "awaiting_manual_capture_and_room_review"
         )
-        if not all(
-            abs(r.get("full_timeline_seconds", 0) - duration) < DURATION_TOLERANCE
-            for r in [video, audio]
-        ):
+        result["proposal_coverage_complete"] = not any(
+            r.get("lag_search_limited") for r in [video, audio]
+        )
+        contract = load_page_validator()
+        try:
+            for scan in [video, audio]:
+                contract.validate_scan(scan, lag_page, duration)
+        except ValueError as exc:
             result["status"] = "incomplete_analysis"
-        elif any(r.get("lag_search_limited") for r in [video, audio]):
-            result["status"] = "awaiting_remaining_lag_pages"
+            result["analysis_contract_error"] = str(exc)
         try:
             review_matches(result, source, output, ident)
             result["manual_review_media_complete"] = True
@@ -850,7 +866,14 @@ def analyze(
             result["review_export_error_class"] = type(exc).__name__
             result["review_export_error"] = str(exc)
             result["manual_review_media_complete"] = False
-    except (OSError, RuntimeError, ValueError, KeyError) as exc:
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        OverflowError,
+    ) as exc:
         result["status"] = "blocked"
         result["error"] = str(exc)
     save(output / (ident + "-result.json"), result)
@@ -901,6 +924,9 @@ def main() -> int:
         "run_id": os.environ.get("GITHUB_RUN_ID"),
         "runner_environment": os.environ.get("RUNNER_ENVIRONMENT"),
         "script_sha256": sha256(__file__),
+        "validator_script_sha256": sha256(
+            Path(__file__).with_name("merge_fireplace_pages.py")
+        ),
         "manifest_sha256": sha256(args.manifest),
         "lag_page_index": args.lag_page,
         "limits": {"threads": 2, "work_bytes": MAX_BYTES, "script_wall_seconds": 1500},

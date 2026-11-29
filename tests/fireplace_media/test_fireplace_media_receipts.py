@@ -114,6 +114,9 @@ class ReceiptBoundaryControls(unittest.TestCase):
             "runner_environment": "github-hosted",
             "manifest_sha256": audit.sha256(self.manifest),
             "script_sha256": "0" * 64,
+            "validator_script_sha256": audit.sha256(
+                Path(audit.__file__).with_name("merge_fireplace_pages.py")
+            ),
             "results": [self.result],
         }
         path = self.directory / "stale-proposer.json"
@@ -135,6 +138,24 @@ class ReceiptBoundaryControls(unittest.TestCase):
         result = json.loads((output / "confirmation-receipt.json").read_text())
         self.assertEqual(result["results"][0]["status"], "blocked")
         self.assertIn("proposer", result["results"][0]["error"])
+
+    def test_current_proposer_from_another_run_is_rejected_before_decoding(
+        self,
+    ) -> None:
+        prior = {
+            "analysis_source_sha": os.environ.get(
+                "ANALYSIS_SOURCE_SHA", os.environ.get("GITHUB_SHA")
+            ),
+            "run_id": "different-ci-run",
+            "runner_environment": "github-hosted",
+            "manifest_sha256": audit.sha256(self.manifest),
+            "script_sha256": audit.sha256(audit.__file__),
+            "validator_script_sha256": audit.sha256(
+                Path(audit.__file__).with_name("merge_fireplace_pages.py")
+            ),
+        }
+        with self.assertRaisesRegex(ValueError, "Prior proposer"):
+            confirm.require_receipt_binding(audit, self.manifest, prior)
 
     def test_review_export_failure_preserves_diagnostic_and_blocks_completeness(
         self,
@@ -162,6 +183,9 @@ class ReceiptBoundaryControls(unittest.TestCase):
             "runner_environment": "github-hosted",
             "manifest_sha256": audit.sha256(self.manifest),
             "script_sha256": audit.sha256(audit.__file__),
+            "validator_script_sha256": audit.sha256(
+                Path(audit.__file__).with_name("merge_fireplace_pages.py")
+            ),
             "lag_page_index": 0,
             "limits": {
                 "threads": 2,
@@ -192,11 +216,11 @@ class ReceiptBoundaryControls(unittest.TestCase):
         finally:
             os.sched_setaffinity(0, affinity)
         overall = output / "confirmation-receipt.json"
-        individual = read_json = json.loads(
+        individual = json.loads(
             (output / (self.candidate["id"] + "-confirmation.json")).read_text()
         )
         self.assertTrue(individual.get("proposer_binding_verified"))
-        self.assertEqual(read_json, json.loads(overall.read_text())["results"][0])
+        self.assertEqual(individual, json.loads(overall.read_text())["results"][0])
         merger = confirm.load_page_validator()
         result = merger.merge_receipts([path], [overall])
         self.assertTrue(result["coverage_complete"])

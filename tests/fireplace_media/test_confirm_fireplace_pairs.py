@@ -90,12 +90,16 @@ class SustainedSequenceControls(unittest.TestCase):
 
     def test_permitted_long_repeat_is_not_mislabelled_short(self) -> None:
         result = confirm.confirmation_outcome(
-            [{"confirmed": True, "refined_lag_seconds": 5400}], 3600
+            [{"confirmed": True, "refined_lag_seconds": 5400}],
+            3600,
+            coverage_complete=True,
         )
         self.assertEqual(result["status"], "confirmed_long_repeat")
         self.assertIsNone(result["confirmed_prohibited_shortest_lag_seconds"])
         result = confirm.confirmation_outcome(
-            [{"confirmed": True, "refined_lag_seconds": 19.2}], 3600
+            [{"confirmed": True, "refined_lag_seconds": 19.2}],
+            3600,
+            coverage_complete=True,
         )
         self.assertEqual(result["status"], "confirmed_short_repeat")
 

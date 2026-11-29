@@ -52,7 +52,8 @@ def evidence(pages) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     for index, scan in enumerate(pages):
         coarse = {
             "analysis_source_sha": "b" * 40,
-            "script_sha256": "c" * 64,
+            "script_sha256": merge.script_digest("audit_fireplace_media.py"),
+            "validator_script_sha256": merge.script_digest("merge_fireplace_pages.py"),
             "manifest_sha256": "d" * 64,
             "run_id": "actual-run",
             "runner_environment": "github-hosted",
@@ -67,6 +68,7 @@ def evidence(pages) -> list[tuple[dict[str, Any], dict[str, Any]]]:
                 {
                     "id": "source",
                     "status": "requires_native_confirmation",
+                    "manual_review_media_complete": True,
                     "provenance": copy.deepcopy(provenance),
                     "source": {
                         "duration_seconds": 10800,
@@ -79,7 +81,9 @@ def evidence(pages) -> list[tuple[dict[str, Any], dict[str, Any]]]:
         }
         native = {
             "analysis_source_sha": coarse["analysis_source_sha"],
-            "script_sha256": "e" * 64,
+            "script_sha256": merge.script_digest("confirm_fireplace_pairs.py"),
+            "validator_script_sha256": merge.script_digest("merge_fireplace_pages.py"),
+            "runner_environment": "github-hosted",
             "input_manifest_sha256": coarse["manifest_sha256"],
             "input_files": copy.deepcopy(provenance["input_files"]),
             "run_id": coarse["run_id"],
@@ -90,6 +94,7 @@ def evidence(pages) -> list[tuple[dict[str, Any], dict[str, Any]]]:
                     "id": "source",
                     "status": "coarse_hits_not_confirmed",
                     "input_binding_verified": True,
+                    "proposer_binding_verified": True,
                     "tracks": {
                         name: {
                             "coarse_proposals": len(scan["matches"]),
@@ -266,6 +271,22 @@ class PageCoverageControls(unittest.TestCase):
                 paths, confirmations = write_evidence(Path(tmp), records)
                 with self.assertRaises(ValueError):
                     merge.merge_receipts(paths, confirmations)
+
+    def test_consistently_stale_scripts_cannot_merge_as_current_evidence(self) -> None:
+        pages = self.require_pager()
+        for receipt_kind, field in [
+            (0, "script_sha256"),
+            (0, "validator_script_sha256"),
+            (1, "script_sha256"),
+            (1, "validator_script_sha256"),
+        ]:
+            records = evidence(pages)
+            for pair in records:
+                pair[receipt_kind][field] = "0" * 64
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                paths, native = write_evidence(Path(tmp), records)
+                with self.assertRaisesRegex(ValueError, "Stale proposer or validator"):
+                    merge.merge_receipts(paths, native)
 
     def test_invalid_timestamps_fail_before_any_native_decode(self) -> None:
         scan = self.require_pager()[0]

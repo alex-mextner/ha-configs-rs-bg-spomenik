@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import math
 import os
 import time
 from pathlib import Path
@@ -27,7 +26,6 @@ AUDIO_RATE = 16000
 BLOCKS = 4
 AUDIO_SUBSAMPLES = 8
 AUDIO_BANDS = ((120, 1500), (1500, 7000))
-COARSE_LIMIT = 16
 ENERGY_FLOOR = 1e-12
 
 
@@ -458,8 +456,12 @@ def require_receipt_binding(
         "script_sha256": audit.sha256(audit.__file__),
         "manifest_sha256": audit.sha256(manifest),
         "runner_environment": "github-hosted",
+        "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "validator_script_sha256": audit.sha256(
+            Path(__file__).with_name("merge_fireplace_pages.py")
+        ),
     }
-    if not expected["analysis_source_sha"] or any(
+    if not all(expected.values()) or any(
         receipt.get(key) != value for key, value in expected.items()
     ):
         message = "Prior proposer, source revision, manifest or hosted origin differs"
@@ -477,40 +479,14 @@ def require_prior_binding(candidate: dict[str, Any], prior: dict[str, Any]) -> N
             "Prior receipt does not bind the same input bytes, ROI and source range"
         )
         raise ValueError(message)
-    allowed = {
-        "requires_native_confirmation",
-        "awaiting_manual_capture_and_room_review",
-        "awaiting_remaining_lag_pages",
-    }
-    if (
-        prior.get("status") not in allowed
-        or prior.get("manual_review_media_complete") is not True
-    ):
-        message = "Prior analysis or required review media is incomplete"
-        raise ValueError(message)
-    duration = prior.get("source", {}).get("duration_seconds")
-    if (
-        type(duration) not in (int, float)
-        or not math.isfinite(duration)
-        or duration <= 0
-    ):
-        message = "Prior source duration is incomplete"
-        raise ValueError(message)
-    pages = load_page_validator()
-    for track in ["video_analysis", "audio_analysis"]:
-        scan = prior.get(track, {})
-        index = scan.get("lag_page_index")
-        if type(index) is not int or index < 0:
-            message = "Prior bounded page index is missing or invalid"
-            raise ValueError(message)
-        pages.validate_scan(scan, index, duration)
+    load_page_validator().validate_source(prior)
 
 
 def confirmation_outcome(
     checks: list[dict[str, Any]],
     minimum_repeat: float,
     *,
-    coverage_complete: bool = True,
+    coverage_complete: bool,
 ) -> dict[str, Any]:
     """Keep observed allowed long repetitions distinct from prohibited short ones."""
     lags = [x["refined_lag_seconds"] for x in checks if x["confirmed"]]
@@ -529,7 +505,12 @@ def confirmation_outcome(
 
 
 def verify_source(
-    audit: ModuleType, candidate: dict[str, Any], prior: dict[str, Any], output: Path
+    audit: ModuleType,
+    candidate: dict[str, Any],
+    prior: dict[str, Any],
+    output: Path,
+    *,
+    proposer_binding_verified: bool = False,
 ) -> dict[str, Any]:
     """Confirm all stored proposals without treating coarse correlation as proof."""
     require_prior_binding(candidate, prior)
@@ -548,9 +529,7 @@ def verify_source(
         matches = prior[track].get("matches", [])
         result["tracks"][track] = {
             "coarse_proposals": len(matches),
-            "coarse_list_may_be_truncated": prior[track].get(
-                "matches_truncated", len(matches) == COARSE_LIMIT
-            ),
+            "coarse_list_may_be_truncated": prior[track]["matches_truncated"],
             "lag_search_limited": prior[track]["lag_search_limited"],
             "lag_page_index": prior[track]["lag_page_index"],
             "lag_page_count": prior[track]["lag_page_count"],
@@ -570,6 +549,7 @@ def verify_source(
         )
     )
     result["input_binding_verified"] = True
+    result["proposer_binding_verified"] = proposer_binding_verified
     audit.save(output / (candidate["id"] + "-confirmation.json"), result)
     audit.report(
         {
@@ -618,6 +598,10 @@ def main() -> int:
         ),
         "run_id": os.environ.get("GITHUB_RUN_ID"),
         "script_sha256": audit.sha256(__file__),
+        "validator_script_sha256": audit.sha256(
+            Path(__file__).with_name("merge_fireplace_pages.py")
+        ),
+        "runner_environment": os.environ.get("RUNNER_ENVIRONMENT"),
         "prior_receipt_sha256": audit.sha256(args.prior_receipt),
         "input_manifest_sha256": audit.sha256(args.manifest),
         "input_files": [f for item in candidates for f in item.get("input_files", [])],
@@ -633,9 +617,16 @@ def main() -> int:
                 candidate,
                 previous_result(previous, candidate["id"]),
                 args.output,
+                proposer_binding_verified=True,
             )
-            result["proposer_binding_verified"] = True
-        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            OverflowError,
+        ) as exc:
             result = {
                 "id": candidate["id"],
                 "status": "blocked",
