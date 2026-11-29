@@ -31,12 +31,30 @@ class PlaybackServer(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), PlaybackHandler)
         self.actions: list[dict[str, object]] = []
         self.transport = b""
+        self.reference_transport = b""
+        self.delay = 0.0
+        self.reference_finished = threading.Event()
         self.finished = threading.Event()
         self.failure: BaseException | None = None
+
+    def collect_reference(self, url: str) -> None:
+        """Retain an immediate subscription to the same exact native mux."""
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310 - same validated loopback capability
+                self.reference_transport = response.read(2 * 1024 * 1024)
+        except (OSError, ValueError) as error:
+            self.failure = error
+        finally:
+            self.reference_finished.set()
 
     def collect(self, url: str) -> None:
         """Read the real relay HTTP stream without accessing its internal buffers."""
         try:
+            if self.delay:
+                threading.Thread(
+                    target=self.collect_reference, args=(url,), daemon=True
+                ).start()
+                time.sleep(self.delay)
             with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310 - exact loopback URL validated by handler
                 self.transport = response.read(2 * 1024 * 1024)
         except (OSError, ValueError) as error:
@@ -114,6 +132,8 @@ class NativeRelayTests(unittest.TestCase):
                 probe.bind(("127.0.0.1", 0))
                 port = probe.getsockname()[1]
             host = PlaybackServer()
+            if mode == "delayed_join":
+                host.delay = 1.0
             threading.Thread(target=host.serve_forever, daemon=True).start()
             try:
                 return self._relay(folder, wrapper, host, port, mode)
@@ -171,6 +191,9 @@ class NativeRelayTests(unittest.TestCase):
                 self.assertEqual(
                     len([a for a in host.actions if a["operation"] == "start"]), 1
                 )
+                if host.delay:
+                    self.assertTrue(host.reference_finished.wait(5))
+                    self.reference_transport = host.reference_transport
                 return host.transport
             finally:
                 process.terminate()
@@ -187,6 +210,46 @@ class NativeRelayTests(unittest.TestCase):
     def test_real_aac_eld_callbacks_reach_http_with_audio(self) -> None:
         """Exercise the iPhone audio format through both actual production layers."""
         self._verify_audio_video(self.exercise("eld"))
+
+    def probe_transport(self, transport: bytes) -> dict[str, dict]:
+        """Use actual decoders to verify each independent HTTP subscription."""
+        with tempfile.TemporaryDirectory(prefix="airplay-join-") as name:
+            source = Path(name) / "subscription.ts"
+            source.write_bytes(transport)
+            probe = json.loads(
+                checked(
+                    [
+                        "ffprobe",
+                        "-v",
+                        "error",
+                        "-count_frames",
+                        "-show_streams",
+                        "-of",
+                        "json",
+                        str(source),
+                    ]
+                )
+            )
+            return {stream["codec_type"]: stream for stream in probe["streams"]}
+
+    def test_late_http_subscriber_joins_a_recent_decodable_gop(self) -> None:
+        """A late Kodi open must not replay the stream's old beginning or join mid-GOP."""
+        delayed = self.probe_transport(self.exercise("delayed_join"))
+        initial = self.probe_transport(self.reference_transport)
+        self.assertGreaterEqual(
+            float(delayed["video"]["start_time"])
+            - float(initial["video"]["start_time"]),
+            0.9,
+        )
+        self.assertGreaterEqual(int(delayed["video"]["nb_read_frames"]), 50)
+        self.assertGreaterEqual(int(delayed["audio"]["nb_read_frames"]), 50)
+        self.assertLess(
+            abs(
+                float(delayed["video"]["start_time"])
+                - float(delayed["audio"]["start_time"])
+            ),
+            0.15,
+        )
 
     def _verify_audio_video(self, transport: bytes) -> None:
         with tempfile.TemporaryDirectory(prefix="airplay-http-demux-") as name:

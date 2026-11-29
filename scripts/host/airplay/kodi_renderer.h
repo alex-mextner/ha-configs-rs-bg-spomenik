@@ -14,4 +14,7 @@ void kodi_renderer_pause();
 void kodi_renderer_resume();
 void kodi_renderer_flush();
 void kodi_renderer_end();
+#ifdef HA_KODI_FIXTURE
+void kodi_renderer_fixture_pipeline_error();
+#endif
 #endif

@@ -471,3 +471,16 @@ void kodi_renderer_destroy() {
     std::lock_guard<std::mutex> guard(transport_lock);
     close_transport();
 }
+
+#ifdef HA_KODI_FIXTURE
+// The test target posts a genuine bus error; this entry is absent from UxPlay.
+void kodi_renderer_fixture_pipeline_error() {
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (!media.pipeline) return;
+    GError *error = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED,
+                                      "Bounded codec fixture pipeline failure");
+    gst_element_post_message(media.pipeline,
+        gst_message_new_error(GST_OBJECT(media.pipeline), error, "fixture"));
+    g_error_free(error);
+}
+#endif

@@ -130,6 +130,7 @@ jobs:
               fixture_build.write('\nadd_executable(uxplay-kodi-fixture "' + str(fixture) + '" kodi_renderer.cpp)\n')
               fixture_build.write('target_include_directories(uxplay-kodi-fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")\n')
               fixture_build.write('target_link_libraries(uxplay-kodi-fixture renderers airplay)\n')
+              fixture_build.write('target_compile_definitions(uxplay-kodi-fixture PRIVATE HA_KODI_FIXTURE=1)\n')
               fixture_build.write('if(DBUS_FOUND)\n  target_link_libraries(uxplay-kodi-fixture ${DBUS_LIBRARY})\nendif()\n')
           (output / "source-manifest.json").write_bytes(manifest_path.read_bytes())
           receipt = {

@@ -106,8 +106,30 @@ def without_idr(access_unit: bytes) -> bytes:
     return b"".join(chunks)
 
 
+def fixture_events(
+    events: list[tuple[int, int, bytes]], mode: str
+) -> list[tuple[int, int, bytes]]:
+    """Place independently specified renegotiation/failure events on the input clock."""
+    if mode in {"late_audio", "late_eld"}:
+        events = [
+            event
+            for event in events
+            if event[1] != 2 or event[0] >= ANCHOR + 350_000_000
+        ]
+        events.append((ANCHOR + 349_000_000, 7, b""))
+    elif mode == "repeat_codec":
+        events.append((ANCHOR + 350_000_000, 8, b""))
+    elif mode == "pipeline_error":
+        events.append((ANCHOR + 350_000_000, 6, b""))
+    elif mode == "video_only":
+        events = [event for event in events if event[1] != 2]
+    return events
+
+
 def make_fixture(folder: Path, mode: str = "mirror") -> Path:
     """Generate our own moving video and audible tone for the actual codecs."""
+    duration = "6" if mode == "delayed_join" else "2"
+    keyint = 120 if mode in {"late_audio", "late_eld", "repeat_codec"} else 30
     video = checked(
         [
             "ffmpeg",
@@ -121,7 +143,7 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
             "-i",
             "testsrc2=size=320x180:rate=30",
             "-t",
-            "2",
+            duration,
             "-c:v",
             "libx264",
             "-threads",
@@ -129,7 +151,7 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
             "-preset",
             "ultrafast",
             "-x264-params",
-            "aud=1:keyint=30:min-keyint=30:bframes=0:scenecut=0",
+            f"aud=1:keyint={keyint}:min-keyint={keyint}:bframes=0:scenecut=0",
             "-f",
             "h264",
             "pipe:1",
@@ -148,7 +170,7 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
             "-i",
             "sine=frequency=997:sample_rate=44100",
             "-t",
-            "2",
+            duration,
             "-ac",
             "2",
             "-c:a",
@@ -172,8 +194,9 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
         for index, payload in enumerate(units)
         if payload
     ]
-    frames = eld_packets(folder) if mode == "eld" else audio_packets(audio)
-    samples = 480 if mode == "eld" else 1024
+    is_eld = mode in {"eld", "late_eld"}
+    frames = eld_packets(folder) if is_eld else audio_packets(audio)
+    samples = 480 if is_eld else 1024
     events.extend(
         (ANCHOR + index * samples * 1_000_000_000 // 44100, 2, payload)
         for index, payload in enumerate(frames)
@@ -186,6 +209,7 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
                 (ANCHOR + 1_400_000_000, 5, b""),
             ]
         )
+    events = fixture_events(events, mode)
     result = folder / "media.packets"
     with result.open("wb") as output:
         for pts, kind, payload in sorted(events, key=lambda value: value[0]):
@@ -212,11 +236,13 @@ class CallbackMediaTests(unittest.TestCase):
                 all(packet[offset] == 0x47 for offset in range(9, len(packet), 188))
             )
             chunks.append(packet[9:])
+            self.session_chunks.setdefault(packet[1:9].hex(), []).append(packet[9:])
         else:
             self.fail("Unrecognized private output packet")
 
     def capture(self, mode: str) -> tuple[list[dict[str, object]], bytes]:
         """Collect bounded typed output from the compiled callback driver."""
+        self.session_chunks: dict[str, list[bytes]] = {}
         with tempfile.TemporaryDirectory(prefix="uxplay-codec-") as folder_name:
             folder = Path(folder_name)
             fixture = make_fixture(folder, mode)
@@ -257,6 +283,74 @@ class CallbackMediaTests(unittest.TestCase):
                             process.kill()
                         with contextlib.suppress(subprocess.TimeoutExpired):
                             process.wait(timeout=5)
+
+    def probe_transport(self, transport: bytes) -> dict[str, dict]:
+        """Decode the exact native output with an independent demuxer."""
+        with tempfile.TemporaryDirectory(prefix="uxplay-recovery-") as name:
+            source = Path(name) / "actual.ts"
+            source.write_bytes(transport)
+            result = json.loads(
+                checked(
+                    [
+                        "ffprobe",
+                        "-v",
+                        "error",
+                        "-count_frames",
+                        "-show_streams",
+                        "-of",
+                        "json",
+                        str(source),
+                    ]
+                )
+            )
+            return {stream["codec_type"]: stream for stream in result["streams"]}
+
+    def test_repeated_h264_negotiation_preserves_a_long_gop(self) -> None:
+        """Repeating the same codec must not discard the only IDR or remaining frames."""
+        events, transport = self.capture("repeat_codec")
+        self.assertEqual(len([e for e in events if e["event"] == "start"]), 1, events)
+        streams = self.probe_transport(transport)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 50)
+
+    def assert_late_audio(self, mode: str) -> None:
+        """Late audio negotiation must preserve the established video timeline."""
+        events, transport = self.capture(mode)
+        self.assertEqual(len([e for e in events if e["event"] == "start"]), 1, events)
+        streams = self.probe_transport(transport)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 50)
+        self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 50)
+        difference = float(streams["audio"]["start_time"]) - float(
+            streams["video"]["start_time"]
+        )
+        self.assertAlmostEqual(difference, 0.35, delta=0.12)
+
+    def test_late_lc_audio_does_not_destroy_the_only_video_keyframe(self) -> None:
+        """An initially silent mirror may announce AAC-LC after its first GOP begins."""
+        self.assert_late_audio("late_audio")
+
+    def test_late_eld_audio_does_not_destroy_the_only_video_keyframe(self) -> None:
+        """The same late format boundary must work for real 480-sample AAC-ELD."""
+        self.assert_late_audio("late_eld")
+
+    def test_video_only_remains_decodable_without_audio_negotiation(self) -> None:
+        """Waiting for audio may not stall a video-only sender."""
+        events, transport = self.capture("video_only")
+        self.assertEqual(len([e for e in events if e["event"] == "start"]), 1, events)
+        streams = self.probe_transport(transport)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 50)
+
+    def test_genuine_pipeline_error_recovers_on_the_next_keyframe(self) -> None:
+        """A bus ERROR must not leave the connected sender permanently dropping frames."""
+        events, _ = self.capture("pipeline_error")
+        starts = [e for e in events if e["event"] == "start"]
+        ends = [e for e in events if e["event"] == "end"]
+        self.assertEqual(len(starts), 2, events)
+        self.assertEqual(len(ends), 2, events)
+        self.assertNotEqual(starts[0]["session"], starts[1]["session"])
+        recovered = b"".join(self.session_chunks[str(starts[1]["session"])])
+        streams = self.probe_transport(recovered)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 25)
+        self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 30)
 
     def test_audio_only_does_not_start_a_video_session(self) -> None:
         """Audio negotiation and packets must never acquire the projector."""

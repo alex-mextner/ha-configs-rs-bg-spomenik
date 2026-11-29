@@ -8,6 +8,7 @@
 #include <vector>
 
 static unsigned char fixture_audio_ct = 4;
+static unsigned long fixture_delay_us = 3000;
 
 static uint64_t fixture_uint(const unsigned char *bytes, size_t count) {
     uint64_t value = 0;
@@ -40,6 +41,17 @@ static void fixture_push(unsigned char kind, uint64_t pts,
         video_resume(nullptr);
     } else if (kind == 5) {
         video_flush(nullptr);
+    } else if (kind == 6) {
+        g_usleep(200000);
+        kodi_renderer_fixture_pipeline_error();
+    } else if (kind == 7) {
+        unsigned char compression = fixture_audio_ct;
+        unsigned short samples = compression == 8 ? 480 : 1024;
+        bool screen = true, media = false;
+        uint64_t format = 0;
+        audio_get_format(nullptr, &compression, &samples, &screen, &media, &format);
+    } else if (kind == 8) {
+        video_set_codec(nullptr, VIDEO_CODEC_H264);
     }
 }
 
@@ -53,7 +65,7 @@ static int fixture_replay(const char *path, bool only_audio) {
         if (!input.read(reinterpret_cast<char *>(payload.data()), length)) return 6;
         if (!(only_audio && header[0] != 2))
             fixture_push(header[0], fixture_uint(header + 1, 8), payload);
-        g_usleep(1000);
+        g_usleep(fixture_delay_us);
     }
     return 0;
 }
@@ -65,12 +77,14 @@ int main(int argc, char **argv) {
     use_video = false;
     if (kodi_renderer_init(argv[1]) != 0) return 3;
     const std::string mode(argv[3]);
-    fixture_audio_ct = mode == "eld" ? 8 : 4;
+    fixture_audio_ct = (mode == "eld" || mode == "late_eld") ? 8 : 4;
+    if (mode == "delayed_join") fixture_delay_us = 5000;
     unsigned char compression = fixture_audio_ct;
     unsigned short samples_per_frame = compression == 8 ? 480 : 1024;
     bool screen = true, media = false;
     uint64_t format = 0;
-    audio_get_format(nullptr, &compression, &samples_per_frame, &screen, &media, &format);
+    if (mode != "late_audio" && mode != "late_eld" && mode != "video_only")
+        audio_get_format(nullptr, &compression, &samples_per_frame, &screen, &media, &format);
     const bool only_audio = mode == "audio";
     if (!only_audio && video_set_codec(nullptr, VIDEO_CODEC_H264) != 0) return 4;
     const int replay = fixture_replay(argv[2], only_audio);
