@@ -101,12 +101,17 @@ class ReceiverProcessTests(unittest.TestCase):
         self.control_path = self.base / "control.sock"
         runtime = self.base / "runtime"
         runtime.mkdir(mode=0o700)
+        # Install the exact tracked peer like a trusted executable. Container
+        # checkout archive permissions are not an installation contract.
+        self.fixture = self.base / "receiver-fixture"
+        self.fixture.write_bytes(FIXTURE.read_bytes())
+        self.fixture.chmod(0o700)
         self.config = self.base / "config.json"
         self.config.write_text(
             json.dumps(
                 {
                     "runtime_directory": str(runtime),
-                    "receiver": str(FIXTURE),
+                    "receiver": str(self.fixture),
                     "receiver_arguments": ["--control", str(self.control_path)],
                     "host_url": f"http://127.0.0.1:{self.host.server_port}/kodi/airplay",
                     "token": "fixture-only-token",
@@ -128,6 +133,21 @@ class ReceiverProcessTests(unittest.TestCase):
         )
         self.addCleanup(self._stop_process)
         self._connect_control()
+
+    def test_untrusted_receiver_mode_is_rejected_before_any_host_action(self) -> None:
+        self._stop_process()
+        self.fixture.chmod(0o777)
+        before = list(self.host.actions)
+        result = subprocess.run(  # noqa: S603 - fixed tracked entry and private fixture
+            [sys.executable, "-I", "-S", str(ENTRY), "--config", str(self.config)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("error_class=ValueError", result.stderr)
+        self.assertEqual(self.host.actions, before)
 
     def _stop_process(self) -> None:
         if self.process.poll() is None:
