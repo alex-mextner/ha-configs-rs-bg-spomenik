@@ -52,18 +52,18 @@ def fireplace_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Validate before any admission, preserving the existing request ID format."""
     if (
         set(payload) not in ({"action"}, {"action", "request_id"})
-        or payload.get("action") not in ("start", "stop")
+        or payload.get("action") not in ("start", "next", "stop")
         or (
             "request_id" in payload
             and (
-                payload["action"] != "start"
+                payload["action"] not in ("start", "next")
                 or not isinstance(payload["request_id"], str)
                 or not REQUEST_ID.fullmatch(payload["request_id"])
             )
         )
     ):
         reject("invalid_fireplace_action")
-    if payload["action"] == "start" and "request_id" not in payload:
+    if payload["action"] in ("start", "next") and "request_id" not in payload:
         return {**payload, "request_id": str(uuid4())}
     return payload
 
@@ -82,7 +82,8 @@ class PhoneBridge:
         """Retain existing callbacks without any native or HA access."""
         self.host = host
         self.directory = Path(host["CONFIG_DIR"])
-        self.raw_rpc = host["_fireplace_rpc"]
+        self.endpoints = host["_fireplace_endpoints"]
+        self.raw_rpc = self.endpoints.rpc
         error_type = host.get("FireplaceError")
         self.transport_errors = (
             (error_type,)
@@ -133,7 +134,7 @@ class PhoneBridge:
             return self.instance
 
     def _bind(self) -> None:
-        controller = self.host["_fireplace_controller"]()
+        controller = self.endpoints.controller()
         identity = getattr(controller, "preparation_identity", None)
         cancel = getattr(controller, "cancel_preparation", None)
         delivery = getattr(controller, "delivery_identities", None)
@@ -192,11 +193,14 @@ class PhoneBridge:
 
     def fireplace(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Admit an explicit fireplace start before its existing controller runs."""
-        if not self.coordinated():
+        if (
+            payload.get("action") not in {"start", "next", "stop"}
+            or not self.coordinated()
+        ):
             return self.original_fireplace(payload)
         payload = fireplace_payload(payload)
-        self.backend(require_dependencies=payload["action"] == "start")
-        if payload["action"] == "start":
+        self.backend(require_dependencies=payload["action"] in ("start", "next"))
+        if payload["action"] in ("start", "next"):
             self.coordinator.admit_fireplace(
                 payload["request_id"], time.monotonic() + BINDING_TIMEOUT
             )
@@ -237,7 +241,7 @@ def install_routes(
         dependency_manifest=dependency_manifest,
     )
     host["CastRejected"] = CastRejected
-    host["_fireplace_rpc"] = binding.fireplace_rpc
+    binding.endpoints.bind_media_rpc(binding.fireplace_rpc)
     host["kodi_fireplace"] = binding.fireplace
     host["ROUTES"].update(
         {

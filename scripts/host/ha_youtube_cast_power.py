@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
 import time
@@ -13,6 +12,8 @@ from urllib.request import Request, build_opener
 
 from ha_youtube_cast import CastRejected, reject
 from ha_youtube_cast_backend import NoRedirect
+from ha_youtube_cast_websocket import available
+from ha_youtube_cast_websocket import load as load_websocket
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -111,9 +112,7 @@ def parse_snapshot(value: Any) -> PowerSnapshot:
 
 
 def _connect(timeout: float) -> Any:
-    import websocket  # noqa: PLC0415 - no websocket work during idle discovery
-
-    return websocket.create_connection(
+    return load_websocket().create_connection(
         HA_WEBSOCKET,
         timeout=timeout,
         enable_multithread=False,
@@ -228,9 +227,7 @@ class PowerGate:
         self._read = http or self._read_snapshot
         self._connect = connect or _connect
         self._refresh = refresh or self._refresh_entities
-        self.available = (
-            connect is not None or importlib.util.find_spec("websocket") is not None
-        )
+        self.available = connect is not None or available()
         self.opener = build_opener(NoRedirect())
 
     def ready(self) -> bool:

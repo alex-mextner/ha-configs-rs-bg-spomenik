@@ -7,7 +7,7 @@ StartLimitBurst=3
 [Service]
 Type=simple
 WorkingDirectory=%h/homeassistant/scripts/host
-ExecStart=/usr/bin/python3 %h/homeassistant/scripts/host/ha_youtube_cast_service.py --config %h/.config/ha-youtube-cast/config.json
+ExecStart=/usr/bin/python3 -I %h/homeassistant/scripts/host/ha_youtube_cast_service.py --config %h/.config/ha-youtube-cast/config.json
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=15

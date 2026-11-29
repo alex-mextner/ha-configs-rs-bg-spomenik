@@ -11,7 +11,11 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
-CAST_BODY_ROUTES = {("POST", "/kodi/cast"), ("POST", "/kodi/cast/event")}
+CAST_BODY_ROUTES = {
+    ("POST", "/kodi/cast"),
+    ("POST", "/kodi/cast/event"),
+    ("POST", "/kodi/airplay"),
+}
 CAST_BODY_LIMIT = 32 * 1024
 CAST_READ_TIMEOUT = 3
 
@@ -57,7 +61,7 @@ def _send_result(handler: Any, route_key: tuple[str, str], result: Any) -> None:
 
 
 def _unexpected_payload(path: str, error: Exception) -> tuple[int, dict[str, Any]]:
-    if path.startswith("/kodi/cast"):
+    if path.startswith(("/kodi/cast", "/kodi/airplay")):
         return 503, {"ok": False, "protocol": 1, "error": "cast_unavailable"}
     return 500, {"ok": False, "error": repr(error)}
 
@@ -78,6 +82,31 @@ def _log_request(handler: Any, fmt: str, args: tuple[Any, ...]) -> None:
         path,
         status,
     )
+
+
+def _dispatch(
+    handler: Any,
+    host: dict[str, Any],
+    route_key: tuple[str, str],
+    route: Any,
+    query: str,
+) -> tuple[int, str | None]:
+    """Preserve core route responses and bound only the new media protocols."""
+    response = host.get("_route_response")
+    if response is not None and not route_key[1].startswith(
+        ("/kodi/cast", "/kodi/airplay")
+    ):
+        return response.send(handler, route_key, route, query)
+    if route_key in CAST_BODY_ROUTES:
+        result = route(handler.read_cast_body())
+    elif route_key in host["BODY_ROUTES"]:
+        result = route(handler.read_json_body())
+    elif route_key in host["QUERY_ROUTES"]:
+        result = route(urllib.parse.parse_qs(query))
+    else:
+        result = route()
+    _send_result(handler, route_key, result)
+    return 200, None
 
 
 def make_handler(host: dict[str, Any]) -> type[BaseHTTPRequestHandler]:
@@ -129,17 +158,11 @@ def make_handler(host: dict[str, Any]) -> type[BaseHTTPRequestHandler]:
             """Read the bounded phone-only body contract."""
             return _read_cast_body(self, host["CastRejected"])
 
-        def dispatch(self, route_key: tuple[str, str], route: Any, query: str) -> None:
-            """Invoke an authorized route and keep manifest bytes outside JSON."""
-            if route_key in CAST_BODY_ROUTES:
-                result = route(self.read_cast_body())
-            elif route_key in host["BODY_ROUTES"]:
-                result = route(self.read_json_body())
-            elif route_key in host["QUERY_ROUTES"]:
-                result = route(urllib.parse.parse_qs(query))
-            else:
-                result = route()
-            _send_result(self, route_key, result)
+        def dispatch(
+            self, route_key: tuple[str, str], route: Any, query: str
+        ) -> tuple[int, str | None]:
+            """Dispatch through the established or bounded phone response path."""
+            return _dispatch(self, host, route_key, route, query)
 
         def handle_route(self) -> None:
             """Authorize, dispatch and audit with the established error statuses."""
@@ -159,7 +182,7 @@ def make_handler(host: dict[str, Any]) -> type[BaseHTTPRequestHandler]:
                     self.send_json(status, {"ok": False, "error": "forbidden"})
                     return
                 status = 200
-                self.dispatch(route_key, route, url.query)
+                status, error_class = self.dispatch(route_key, route, url.query)
             except host.get("CastRejected", ()) as exc:
                 status, error_class = 409, type(exc).__name__
                 self.send_json(status, {"ok": False, "protocol": 1, "error": str(exc)})
@@ -168,10 +191,10 @@ def make_handler(host: dict[str, Any]) -> type[BaseHTTPRequestHandler]:
                 self.send_json(status, {"ok": False, "error": str(exc)})
             except host["FireplaceError"] as exc:
                 status, error_class = 503, type(exc).__name__
-                controller = host["_FIREPLACE"]
+                endpoints = host.get("_fireplace_endpoints")
                 proof = (
-                    controller.status()
-                    if controller is not None
+                    endpoints.failure_status()
+                    if endpoints is not None
                     else {"state": "error"}
                 )
                 self.send_json(status, {**proof, "ok": False, "error": str(exc)})

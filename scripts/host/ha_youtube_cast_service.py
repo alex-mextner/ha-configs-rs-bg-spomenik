@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import runpy
 import signal
 import stat
 import sys
@@ -22,9 +23,29 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from ha_youtube_cast import CastRejected, reject
-from ha_youtube_cast_runtime import ReceiverRuntime, process_start, write_private_json
-from ha_youtube_cast_upstream import load_upstream
+# Bootstrap the complete local closure before isolated imports or lazy backend use.
+runpy.run_path(str(Path(__file__).resolve().with_name("ha_host_bundle.py")))["load"](
+    __file__,
+    (
+        "ha_youtube_cast_runtime",
+        "ha_youtube_cast_upstream",
+        "ha_youtube_cast_backend",
+        "ha_youtube_cast_prepare",
+    ),
+)
+
+from ha_youtube_cast import (  # noqa: E402 - verified isolated bundle
+    CastRejected,
+    reject,
+)
+from ha_youtube_cast_runtime import (  # noqa: E402 - verified isolated bundle
+    ReceiverRuntime,
+    process_start,
+    write_private_json,
+)
+from ha_youtube_cast_upstream import (  # noqa: E402 - verified isolated bundle
+    load_upstream,
+)
 
 IPV4_VERSION = 4
 MIN_LAN_PREFIX = 16

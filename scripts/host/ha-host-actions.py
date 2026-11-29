@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 alex-mextner
 """Small local HTTP bridge for Home Assistant host actions."""
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import runpy
 import shutil
 import signal
 import socket
@@ -23,16 +25,35 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import ha_host_dnsmasq as _dhcp
-import ha_host_fireplace as _fireplace_http
-import ha_host_media as _media
-from ha_host_audit import _AUDIT, _audit, _start_audit
-from ha_host_media import (
+# Load trusted sibling modules without relying on cwd, PYTHONPATH, or user-site.
+runpy.run_path(str(Path(__file__).resolve().with_name("ha_host_bundle.py")))["load"](
+    __file__,
+    (
+        "ha_host_dnsmasq",
+        "ha_host_fireplace",
+        "ha_host_media",
+        "ha_host_audit",
+        "ha_host_http",
+        "ha_youtube_cast_bridge",
+    ),
+)
+
+import ha_host_dnsmasq as _dhcp  # noqa: E402 - verified isolated bundle
+import ha_host_fireplace as _fireplace_http  # noqa: E402 - verified isolated bundle
+import ha_host_http as _http  # noqa: E402 - verified isolated bundle
+import ha_host_media as _media  # noqa: E402 - verified isolated bundle
+import ha_youtube_cast_bridge as _phone_bridge  # noqa: E402 - verified isolated bundle
+from ha_host_audit import (  # noqa: E402 - verified isolated bundle
+    _AUDIT,
+    _audit,
+    _start_audit,
+)
+from ha_host_media import (  # noqa: E402 - verified isolated bundle
     choose_video_file_from_candidates,
     clean_media_title,
     completed_video_files,
@@ -45,9 +66,12 @@ from ha_host_media import (
     torrent_root_path,
     trailing_slash,
 )
-from ha_host_media import (
+from ha_host_media import (  # noqa: E402 - verified isolated bundle
     video_candidates as _video_candidates,
 )
+
+FireplaceError = _fireplace_http.FireplaceError
+ManifestError = _fireplace_http.ManifestError
 
 # Retain helper names exposed by the original standalone bridge.
 episode_match = _media.episode_match
@@ -2264,95 +2288,8 @@ _route_response = _fireplace_http.RouteResponse(
 )
 
 
-class Handler(BaseHTTPRequestHandler):
-    """Serve the existing authenticated host routes with bounded audit records."""
-
-    token = read_secret(TOKEN_FILE)
-
-    def log_message(self, _fmt: str, *_args: Any) -> None:
-        # BaseHTTPRequestHandler logs the raw request target, including query
-        # strings. handle_route emits a sanitized record instead.
-        """Suppress the standard raw-request log in favor of sanitized records."""
-        return
-
-    def authorized(self) -> bool:
-        """Compare the supplied host token with the configured credential."""
-        supplied = self.headers.get("X-HA-Host-Token", "")
-        if not self.token:
-            return False
-        return hmac.compare_digest(supplied, self.token)
-
-    def send_json(self, status: int, payload: dict[str, Any]) -> None:
-        """Write the existing UTF-8 JSON response and exact content length."""
-        body = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def read_json_body(self) -> dict[str, Any]:
-        """Decode an optional JSON object using the existing error contract."""
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0:
-            return {}
-        raw = self.rfile.read(length)
-        if not raw:
-            return {}
-        parsed = json.loads(raw.decode("utf-8"))
-        if not isinstance(parsed, dict):
-            error_message = "JSON body must be an object"
-            # Preserve the existing ValueError JSON response and emitted audit class.
-            raise ValueError(error_message)  # noqa: TRY004
-        return parsed
-
-    def handle_route(self) -> None:
-        """Authorize and dispatch a registered route with sanitized audit metadata."""
-        started = time.monotonic()
-        url = urllib.parse.urlsplit(self.path)
-        route_key = (self.command, url.path)
-        route = ROUTES.get(route_key)
-        label = url.path if route is not None else "unknown"
-        status, error_class = 500, None
-        try:
-            if route is None:
-                status = 404
-                self.send_json(status, {"ok": False, "error": "not_found"})
-                return
-            if not self.authorized():
-                status = 403
-                self.send_json(status, {"ok": False, "error": "forbidden"})
-                return
-            status, error_class = _route_response.send(
-                self, route_key, route, url.query
-            )
-        except KeyboardFailure as exc:
-            status = 422 if exc.code == "invalid_input" else 409
-            error_class = type(exc).__name__
-            self.send_json(status, {"ok": False, "error": exc.code})
-        except InvalidInput as exc:
-            status, error_class = 400, type(exc).__name__
-            self.send_json(status, {"ok": False, "error": str(exc)})
-        except Exception as exc:  # noqa: BLE001 - keep bridge alive and report error to HA.
-            status, error_class = 500, type(exc).__name__
-            self.send_json(status, {"ok": False, "error": repr(exc)})
-        finally:
-            _audit(
-                "request",
-                route=label,
-                method=self.command,
-                status=status,
-                error_class=error_class,
-                elapsed_ms=round((time.monotonic() - started) * 1000),
-            )
-
-    def do_GET(self) -> None:
-        """Dispatch a GET request through the shared authenticated route boundary."""
-        self.handle_route()
-
-    def do_POST(self) -> None:
-        """Dispatch a POST request through the shared authenticated route boundary."""
-        self.handle_route()
+_PHONE = _phone_bridge.install_routes(globals())
+Handler = _http.make_handler(globals())
 
 
 def main() -> None:
@@ -2382,6 +2319,7 @@ def main() -> None:
             outcome, error_class = "failed", type(exc).__name__
         raise
     finally:
+        _PHONE.close()
         _fireplace_endpoints.close()
         if server is not None:
             server.server_close()
