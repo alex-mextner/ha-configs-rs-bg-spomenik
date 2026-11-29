@@ -188,7 +188,11 @@ class PersonalResourceContract(unittest.TestCase):
 
         def identifier(*, identifier: str) -> str:
             identifiers.append(identifier)
-            return "UCfixture"
+            return (
+                "UCfixture"
+                if identifier == "mine" or identifier.startswith("@")
+                else identifier
+            )
 
         client.get_channel_by_identifier = identifier
 
