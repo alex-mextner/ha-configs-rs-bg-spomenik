@@ -131,7 +131,7 @@ class NativeStartReconciliationTests(fixtures.FixtureBase):
 
         controller, evidence = self.begin(replaced)
         self.assertTrue(evidence["observed"].wait(2))
-        self.observe_after(controller, evidence)
+        self.assertFalse(controller.status()["owned"])
         self.assertFalse((controller._active or {}).get("autoplay_armed", False))
         self.assertEqual((self.kodi.file, self.kodi.repeat), (foreign, "all"))
         self.assertEqual(self.mutations(), ["Player.Open", "Player.SetRepeat"])
@@ -167,14 +167,73 @@ class NativeStartReconciliationTests(fixtures.FixtureBase):
     ) -> None:
         controller, _evidence = self.begin()
         controller.close()
-        before = len(self.kodi.calls)
+        current_file = self.kodi.file
         mutations = list(self.mutations())
         restored = self.multi(auto_monitor=True)
-        self.wait_for(
-            lambda: any(
-                method == "Player.GetProperties"
-                for method, _params in self.kodi.calls[before:]
-            )
-        )
+        # A restart clears the old callback permission before a public read;
+        # it need not poll a retired generation or receive another callback.
+        restored.observe()
         self.assertFalse((restored._active or {}).get("autoplay_armed", False))
+        self.assertFalse((restored._active or {}).get("native_start_pending", False))
+        self.assertEqual(self.kodi.file, current_file)
         self.assertEqual(self.mutations(), mutations)
+
+    def persistent_outage(self) -> tuple[threading.Event, Any]:
+        """Keep the RPC boundary unavailable after the single real start fault."""
+        unavailable = threading.Event()
+        unavailable.set()
+        native = self.kodi.rpc
+
+        def failing_read(method, params, deadline) -> Any:
+            if method == "Player.GetProperties" and unavailable.is_set():
+                message = "fixture persistent native properties read outage"
+                raise ValueError(message)
+            return native(method, params, deadline)
+
+        def retain_outage(controller, _identity) -> None:
+            controller._rpc.side_effect = failing_read
+
+        return unavailable, retain_outage
+
+    def test_persistent_read_outage_stops_polling_at_the_bounded_window(self) -> None:
+        events = fixtures.fireplace._rotation._events
+        _unavailable, fault = self.persistent_outage()
+        with (
+            patch.object(events, "PENDING_OBSERVATION_WINDOW", 0.12),
+            patch.object(events, "PENDING_OBSERVATION_INTERVAL", 0.02),
+        ):
+            controller, evidence = self.begin(fault)
+            self.assertTrue(evidence["observed"].wait(2))
+            threading.Event().wait(0.22)
+            settled = evidence["observations"]
+            native_calls = len(self.kodi.calls)
+            threading.Event().wait(0.10)
+            self.assertEqual(evidence["observations"], settled)
+            self.assertEqual(len(self.kodi.calls), native_calls)
+            self.assertFalse((controller._active or {}).get("autoplay_armed", False))
+            self.assertEqual(self.mutations(), ["Player.Open", "Player.SetRepeat"])
+
+    def test_explicit_stop_revokes_pending_arming_and_stops_reconciliation(
+        self,
+    ) -> None:
+        events = fixtures.fireplace._rotation._events
+        unavailable, fault = self.persistent_outage()
+        with (
+            patch.object(events, "PENDING_OBSERVATION_WINDOW", 0.40),
+            patch.object(events, "PENDING_OBSERVATION_INTERVAL", 0.02),
+        ):
+            controller, evidence = self.begin(fault)
+            self.assertTrue(evidence["observed"].wait(2))
+            unavailable.clear()
+            stopped = controller.stop()
+            self.assertFalse(stopped["owned"])
+            self.assertIsNone(self.kodi.file)
+            controller.native_event(event(evidence["identity"], "started"))
+            threading.Event().wait(0.10)
+            settled = evidence["observations"]
+            threading.Event().wait(0.08)
+            self.assertEqual(evidence["observations"], settled)
+            self.assertFalse((controller._active or {}).get("autoplay_armed", False))
+            self.assertEqual(
+                self.mutations(), ["Player.Open", "Player.SetRepeat", "Player.Stop"]
+            )

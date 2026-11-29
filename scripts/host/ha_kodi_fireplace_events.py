@@ -417,6 +417,7 @@ class FireplaceEvents:
         identity["latest_control_at"] = event["occurred_at"]
         if kind in MANUAL_EVENTS:
             identity.update(manual_intervened=True, autoplay_armed=False)
+            identity.pop("deferred_started", None)
         elif kind == "paused":
             identity["autoplay_paused"] = True
         elif not identity.get("manual_intervened") and identity.get("autoplay_armed"):
@@ -530,14 +531,48 @@ class FireplaceEvents:
             delay = ACTIVE_PROGRESS_CHECK_SECONDS
         self._schedule_watchdog(identity, delay)
 
+    @staticmethod
+    def _started_diagnostic(
+        identity: dict[str, Any],
+        event: dict[str, Any],
+        outcome: str,
+        reason: str,
+    ) -> None:
+        # Fixed metadata only: no native response, media URL, token or exception.
+        _LOGGER.warning(
+            "Fireplace native start %s",
+            json.dumps(
+                {
+                    "outcome": outcome,
+                    "reason": reason,
+                    "request_id": identity.get("request_id"),
+                    "attempt_id": event["attempt_id"],
+                    "event_id": event["event_id"],
+                    "duration_seconds": event["duration_seconds"],
+                    "expected_duration_seconds": identity["duration_seconds"],
+                },
+                sort_keys=True,
+            ),
+        )
+
+    def _start_event_current(
+        self, identity: dict[str, Any], event: dict[str, Any]
+    ) -> bool:
+        return (
+            identity.get("native_start_pending")
+            and not identity.get("manual_intervened")
+            and not self._power_fenced
+            and self._event_generation_current(identity)
+            and -EVENT_FUTURE_TOLERANCE
+            <= time.time() - event["occurred_at"]
+            <= EVENT_MAX_AGE
+        )
+
     def _arm_started(
         self, identity: dict[str, Any], event: dict[str, Any], proof: dict[str, Any]
     ) -> None:
-        if (
-            identity is not self._active
-            or not identity.get("native_start_pending")
-            or identity.get("manual_intervened")
-            or not self._event_generation_current(identity)
+        if identity is not self._active or not self._start_event_current(
+            identity, event
         ):
             return
         identity.update(
@@ -550,47 +585,64 @@ class FireplaceEvents:
         )
         identity.pop("deferred_started", None)
         self._store()
+        self._started_diagnostic(identity, event, "armed", "owned_native_start")
         self._cancel_watchdog()
         self._schedule_watchdog(identity)
 
     def _arm_deferred_start(self, proof: dict[str, Any]) -> None:
         identity = self._active
-        if (
-            identity is not None
-            and identity.get("deferred_started")
-            and proof["owned"]
+        event = (identity or {}).get("deferred_started")
+        if not event:
+            return
+        if not self._start_event_current(identity, event):
+            identity.pop("deferred_started", None)
+            self._store()
+            self._started_diagnostic(
+                identity, event, "ignored", "start_no_longer_current"
+            )
+        elif (
+            proof["owned"]
             and proof["file_matches"]
             and self._matched is identity
             and proof.get("repeat") == "off"
             and proof.get("progressing")
         ):
-            self._arm_started(identity, identity["deferred_started"], proof)
+            self._arm_started(identity, event, proof)
 
     def _started_event(self, identity: dict[str, Any], event: dict[str, Any]) -> None:
-        if not identity.get("native_start_pending") or identity.get(
-            "manual_intervened"
-        ):
+        if not self._start_event_current(identity, event):
+            self._started_diagnostic(
+                identity, event, "ignored", "start_no_longer_current"
+            )
             return
-        proof = self._owner.observe()
         duration = event["duration_seconds"]
+        if duration <= 0 or abs(duration - identity["duration_seconds"]) > max(
+            5, duration * 0.01
+        ):
+            self._started_diagnostic(identity, event, "ignored", "duration_unconfirmed")
+            return
+        # Persist the already received, exact native callback before observing.
+        # A transient read must not consume the only AVStart notification. Only
+        # this event can authorize bounded reconciliation; reads never invent it.
+        identity["deferred_started"] = dict(event)
+        self._store()
+        proof = self._owner.observe()
         if not (
             proof["owned"]
             and proof["file_matches"]
             and self._matched is identity
             and proof.get("repeat") == "off"
-            and duration > 0
-            and abs(duration - identity["duration_seconds"]) <= max(5, duration * 0.01)
         ):
+            self._started_diagnostic(
+                identity, event, "deferred", "native_proof_unavailable"
+            )
             return
-        if (
-            identity is self._pending
-            and not self._cancelled.is_set()
-            and not self._stop_requested
-        ):
+        if identity is self._pending:
             # A callback may prove native start before the second progress sample.
-            # Retain that exact event, but arm only after current lease promotion.
-            identity["deferred_started"] = dict(event)
-            self._store()
+            # Arm only after this current lease has been promoted.
+            self._started_diagnostic(
+                identity, event, "deferred", "awaiting_lease_promotion"
+            )
         else:
             self._arm_started(identity, event, proof)
 
@@ -676,10 +728,13 @@ class FireplaceEvents:
         if self._launch_admitted or self._power_fenced or proof["state"] == "paused":
             return None
         pending = self._pending or {}
-        if pending.get("phase") == "opening" or (
-            proof["owned"] and proof["state"] in {"recovering", "cleanup_pending"}
+        identity = self._pending or self._active or {}
+        event = identity.get("deferred_started")
+        if (
+            pending.get("phase") == "opening"
+            or (proof["owned"] and proof["state"] in {"recovering", "cleanup_pending"})
+            or (event and self._start_event_current(identity, event))
         ):
-            identity = self._pending or self._active or {}
             return self._intent_seq, identity.get("attempt_id")
         return None
 
