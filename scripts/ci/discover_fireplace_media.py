@@ -7,13 +7,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import html
+import http.client
 import json
 import os
 import re
 import sys
-import urllib.error
+import tempfile
 import urllib.parse
 import urllib.request
+from collections import Counter, deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,8 +26,40 @@ if TYPE_CHECKING:
 
 PAGE_BYTES = 4 * 1024**2
 TOTAL_BYTES = 64 * 1024**2
+QUEUE_BYTES = 2 * 1024**2
 MAX_NEW = 6
+MAX_RETRIES = 3
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+METADATA_ERRORS = (
+    OSError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    http.client.HTTPException,
+)
+PROOF_FIELDS = (
+    "real_recording",
+    "room_visible",
+    "video_loop_seconds",
+    "audio_loop_seconds",
+)
+RETRY_REASONS = {"watch_metadata_unavailable", "ai_disclosure_unchecked"}
+METADATA_REASONS = RETRY_REASONS | {
+    "capture_unverified",
+    "room_unverified",
+    "video_repeat_unverified",
+    "audio_repeat_unverified",
+    "creator_ai_disclosure",
+}
+REFRESH_FIELDS = (
+    "title",
+    "uploader",
+    "channel_id",
+    "duration_seconds",
+    "published_at",
+    "metadata_checked_at",
+    "source_description_sha256",
+)
 QUERIES = (
     "real fireplace room no loop camera recording",
     "English pub fireplace real fire no music",
@@ -34,11 +68,16 @@ QUERIES = (
 CHANNELS = ("UC_kH6nzXJ-RKasBZ4pBc7SA", "UCQW6ArcP19LC8FvncUjB61Q")
 
 
+def mapping(value: Any) -> dict[str, Any]:
+    """Treat unrecognized public page containers as absent metadata."""
+    return value if isinstance(value, dict) else {}
+
+
 def objects(value: Any) -> Iterator[dict[str, Any]]:
-    """Visit JSON objects without evaluating any page-provided code."""
-    pending = [value]
+    """Visit objects in the provider's order without evaluating page code."""
+    pending = deque([value])
     while pending:
-        item = pending.pop()
+        item = pending.popleft()
         if isinstance(item, dict):
             yield item
             pending.extend(item.values())
@@ -52,25 +91,52 @@ def embedded(page: str, marker: str) -> dict[str, Any]:
     if position < 0:
         return {}
     value, _ = json.JSONDecoder().raw_decode(page[position + len(marker) :])
-    return value if isinstance(value, dict) else {}
+    return mapping(value)
 
 
 def creator_discloses_ai(initial: dict[str, Any]) -> bool:
-    """Detect the creator's explicit YouTube AI disclosure, independent of titles."""
+    """Detect explicit disclosure panels, independently of promotional titles."""
     for obj in objects(initial):
-        section = obj.get("howThisWasMadeSectionViewModel", {})
-        header = section.get("bodyHeader", {}).get("content", "")
-        if header.casefold() == "made with ai":
+        section = mapping(obj.get("howThisWasMadeSectionViewModel"))
+        header = mapping(section.get("bodyHeader")).get("content", "")
+        if isinstance(header, str) and header.casefold() in {
+            "made with ai",
+            "altered or synthetic content",
+        }:
             return True
     return False
+
+
+def disclosure_metadata_present(initial: dict[str, Any]) -> bool:
+    """Distinguish a parsed watch root from missing or partial panel metadata."""
+    contents = mapping(initial.get("contents"))
+    return any(
+        isinstance(contents.get(name), dict)
+        for name in ("twoColumnWatchNextResults", "singleColumnWatchNextResults")
+    )
+
+
+def duration_seconds(details: dict[str, Any]) -> int:
+    """Reject changed metadata types rather than silently treating them as zero."""
+    raw = details.get("lengthSeconds")
+    if raw is None or raw == "":
+        return 0
+    if type(raw) not in {str, int}:
+        message = "Unexpected duration metadata type"
+        raise ValueError(message)
+    duration = int(raw)
+    if duration < 0:
+        message = "Negative duration metadata"
+        raise ValueError(message)
+    return duration
 
 
 def candidate_from_metadata(
     ident: str, player: dict[str, Any], initial: dict[str, Any], origin: str
 ) -> dict[str, Any]:
     """Keep realness, room framing, and both repetition periods unverified."""
-    details = player.get("videoDetails", {})
-    micro = player.get("microformat", {}).get("playerMicroformatRenderer", {})
+    details = mapping(player.get("videoDetails"))
+    micro = mapping(mapping(player.get("microformat")).get("playerMicroformatRenderer"))
     disclosed = creator_discloses_ai(initial)
     checked = datetime.now(UTC).isoformat()
     reasons = [
@@ -81,6 +147,8 @@ def candidate_from_metadata(
     ]
     if disclosed:
         reasons.append("creator_ai_disclosure")
+    elif not disclosure_metadata_present(initial):
+        reasons.append("ai_disclosure_unchecked")
     return {
         "youtube_id": ident,
         "id": "youtube-" + ident,
@@ -89,7 +157,7 @@ def candidate_from_metadata(
         "title": details.get("title") or ident,
         "uploader": details.get("author"),
         "channel_id": details.get("channelId"),
-        "duration_seconds": int(details.get("lengthSeconds") or 0),
+        "duration_seconds": duration_seconds(details),
         "published_at": micro.get("publishDate"),
         "first_seen_at": checked,
         "metadata_checked_at": checked,
@@ -111,25 +179,93 @@ def candidate_from_metadata(
     }
 
 
+def youtube_identity(item: dict[str, Any]) -> str | None:
+    """Recognize historical ID-only rows without deleting other source schemas."""
+    if item.get("kind") not in {None, "youtube"}:
+        return None
+    value = item.get("youtube_id") or item.get("id")
+    if not isinstance(value, str):
+        return None
+    value = value.removeprefix("youtube-")
+    return value if VIDEO_ID.fullmatch(value) else None
+
+
+def history_rows(previous: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fail clearly on unsupported history instead of silently dropping rows."""
+    rows = previous.get("candidates", [])
+    if previous.get("version", 1) != 1 or not isinstance(rows, list):
+        message = "Unsupported candidate queue schema"
+        raise ValueError(message)
+    if any(not isinstance(row, dict) for row in rows):
+        message = "Candidate history contains a non-object row"
+        raise ValueError(message)
+    return rows
+
+
+def retryable(item: dict[str, Any]) -> bool:
+    """Refresh only unreviewed machine metadata, never an operator decision."""
+    ident = youtube_identity(item)
+    proof = mapping(item.get("verification"))
+    expected = {"status", "reviewed_at", "evidence", *PROOF_FIELDS}
+    if not ident or set(proof) != expected:
+        return False
+    unreviewed = proof.get("status") == "candidate" and proof.get("reviewed_at") is None
+    unchanged_proof = all(proof.get(key) is None for key in PROOF_FIELDS)
+    incomplete = bool(RETRY_REASONS.intersection(item.get("reasons", [])))
+    return bool(
+        unreviewed
+        and unchanged_proof
+        and incomplete
+        and item.get("selectable") is False
+        and item.get("kind") == "youtube"
+        and item.get("youtube_id") == ident
+        and item.get("id") == "youtube-" + ident
+        and item.get("url") == "https://www.youtube.com/watch?v=" + ident
+        and proof.get("evidence") == [item["url"]]
+        and isinstance(item.get("first_seen_at"), str)
+        and isinstance(item.get("metadata_checked_at"), str)
+    )
+
+
+def refresh_metadata(old: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any]:
+    """Retain first-seen identity, notes and all nonmetadata review fields."""
+    updated = dict(old)
+    updated.update({key: fresh[key] for key in REFRESH_FIELDS})
+    updated["reasons"] = [
+        reason for reason in old.get("reasons", []) if reason not in METADATA_REASONS
+    ] + fresh["reasons"]
+    updated["verification"] = {
+        **old["verification"],
+        "status": fresh["verification"]["status"],
+    }
+    return updated
+
+
 def merge_candidates(
     previous: dict[str, Any], found: list[dict[str, Any]], known: set[str]
 ) -> dict[str, Any]:
-    """Preserve review history and remove IDs already present in the main catalog."""
-    items = {
-        item["youtube_id"]: item
-        for item in previous.get("candidates", [])
-        if item.get("youtube_id") and item["youtube_id"] not in known
-    }
+    """Preserve every history row; catalog membership only prevents new additions."""
+    rows = list(history_rows(previous))
+    positions: dict[str | None, list[int]] = {}
+    for index, row in enumerate(rows):
+        positions.setdefault(youtube_identity(row), []).append(index)
     for item in found:
-        ident = item["youtube_id"]
-        if ident not in known:
-            items.setdefault(ident, item)
-    return {
-        "version": 1,
-        "candidates": list(items.values()),
-        "policy": "Candidate queue only. No metadata-based playback admission.",
-        "updated_at": datetime.now(UTC).isoformat(),
-    }
+        ident = youtube_identity(item)
+        if ident is None or ident in known:
+            continue
+        existing = positions.get(ident, [])
+        if not existing:
+            positions[ident] = [len(rows)]
+            rows.append(item)
+        elif len(existing) == 1 and retryable(rows[existing[0]]):
+            rows[existing[0]] = refresh_metadata(rows[existing[0]], item)
+    queue = dict(previous)
+    queue.setdefault("version", 1)
+    queue.setdefault(
+        "policy", "Candidate queue only. No metadata-based playback admission."
+    )
+    queue.update(candidates=rows, updated_at=datetime.now(UTC).isoformat())
+    return queue
 
 
 class PublicMetadata:
@@ -163,17 +299,18 @@ def result_items(initial: dict[str, Any], origin: str) -> list[dict[str, str]]:
     """Extract bounded public search records in both current page layouts."""
     found = {}
     for obj in objects(initial):
-        video = obj.get("videoRenderer", {})
-        lockup = obj.get("lockupViewModel", {})
+        video = mapping(obj.get("videoRenderer"))
+        lockup = mapping(obj.get("lockupViewModel"))
         ident = video.get("videoId") or lockup.get("contentId") or ""
-        if not VIDEO_ID.fullmatch(ident):
+        if not isinstance(ident, str) or not VIDEO_ID.fullmatch(ident):
             continue
         title = "".join(
-            run.get("text", "") for run in video.get("title", {}).get("runs", [])
+            run.get("text", "") for run in mapping(video.get("title")).get("runs", [])
         )
-        title = title or lockup.get("metadata", {}).get(
-            "lockupMetadataViewModel", {}
-        ).get("title", {}).get("content", ident)
+        metadata = mapping(
+            mapping(lockup.get("metadata")).get("lockupMetadataViewModel")
+        )
+        title = title or mapping(metadata.get("title")).get("content", ident)
         found.setdefault(ident, {"id": ident, "title": title, "origin": origin})
     return list(found.values())[:12]
 
@@ -213,55 +350,78 @@ def scan_index(body: str, url: str) -> list[dict[str, str]]:
 def inspect_candidate(
     client: PublicMetadata, item: dict[str, str], errors: list[dict[str, str]]
 ) -> dict[str, Any]:
-    """Collect a fresh creator disclosure when the ordinary watch page is readable."""
+    """Keep network, JSON and changed-field failures local to one recording."""
     ident = item["id"]
-    player, initial = {}, {}
     try:
         page = client.get("https://www.youtube.com/watch?v=" + ident + "&hl=en")
         player = embedded(page, "ytInitialPlayerResponse = ")
         initial = embedded(page, "ytInitialData = ")
-    except (OSError, ValueError, urllib.error.URLError) as exc:
-        errors.append({"id": ident, "error": str(exc)})
-    candidate = candidate_from_metadata(ident, player, initial, item["origin"])
-    if not player.get("videoDetails"):
-        candidate["title"] = item["title"]
+        candidate = candidate_from_metadata(ident, player, initial, item["origin"])
+        if not mapping(player.get("videoDetails")):
+            candidate["reasons"].append("watch_metadata_unavailable")
+    except METADATA_ERRORS as exc:
+        errors.append({"id": ident, "error_class": type(exc).__name__})
+        candidate = candidate_from_metadata(ident, {}, {}, item["origin"])
         candidate["reasons"].append("watch_metadata_unavailable")
+    if "watch_metadata_unavailable" in candidate["reasons"]:
+        candidate["title"] = item["title"]
     return candidate
 
 
+def retry_items(rows: list[dict[str, Any]], known: set[str]) -> list[dict[str, str]]:
+    """Revisit the oldest incomplete metadata within a separate small budget."""
+    counts = Counter(youtube_identity(row) for row in rows)
+    eligible = [
+        row
+        for row in rows
+        if retryable(row)
+        and counts[youtube_identity(row)] == 1
+        and youtube_identity(row) not in known
+    ]
+    eligible.sort(key=lambda row: row["metadata_checked_at"])
+    return [
+        {
+            "id": row["youtube_id"],
+            "title": row["title"],
+            "origin": row["discovery_origin"],
+        }
+        for row in eligible[:MAX_RETRIES]
+    ]
+
+
 def discover(previous: dict[str, Any], known: set[str]) -> dict[str, Any]:
-    """Inspect at most six new recordings and retain every unresolved review."""
+    """Inspect six new recordings plus three oldest incomplete metadata records."""
     client = PublicMetadata()
-    existing = {
-        item["youtube_id"]
-        for item in previous.get("candidates", [])
-        if item.get("youtube_id")
-    }
+    rows = history_rows(previous)
+    existing = {youtube_identity(item) for item in rows}
     indexed, errors = {}, []
     for url in index_sources():
         try:
             for item in scan_index(client.get(url), url):
                 indexed.setdefault(item["id"], item)
-        except (OSError, ValueError, urllib.error.URLError) as exc:
-            errors.append({"url": url, "error": str(exc)})
+        except METADATA_ERRORS as exc:
+            errors.append({"url": url, "error_class": type(exc).__name__})
     unseen = [item for ident, item in indexed.items() if ident not in existing | known]
+    retry = retry_items(rows, known)
     found = [inspect_candidate(client, item, errors) for item in unseen[:MAX_NEW]]
-    queue = merge_candidates(previous, found, known)
+    refreshed = [inspect_candidate(client, item, errors) for item in retry]
+    queue = merge_candidates(previous, found + refreshed, known)
     queue["last_run"] = {
         "source_sha": os.environ.get("GITHUB_SHA"),
         "run_id": os.environ.get("GITHUB_RUN_ID"),
         "indexed": len(indexed),
         "new_candidates": len(found),
+        "metadata_retries": len(refreshed),
         "bytes_downloaded": client.bytes,
         "full_media_downloaded": False,
-        "status": "completed" if indexed else "blocked",
+        "status": "completed" if indexed or retry else "blocked",
         "errors": errors,
     }
     return queue
 
 
 def main() -> int:
-    """Refresh the persistent queue without writing the playback catalog."""
+    """Refresh the queue and retain a bounded private autolog, without actors."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous", type=Path, required=True)
     parser.add_argument("--catalog", type=Path, required=True)
@@ -271,9 +431,19 @@ def main() -> int:
     catalog = json.loads(args.catalog.read_text())
     known = {obj["youtube_id"] for obj in objects(catalog) if obj.get("youtube_id")}
     queue = discover(previous, known)
+    raw = json.dumps(queue, ensure_ascii=False, indent=2) + "\n"
+    if len(raw.encode()) > QUEUE_BYTES:
+        message = "Candidate history exceeds 2 MiB; retain it unchanged"
+        raise ValueError(message)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(queue, ensure_ascii=False, indent=2) + "\n")
-    sys.stdout.write(json.dumps(queue["last_run"]) + "\n")
+    args.output.write_text(raw)
+    args.output.chmod(0o600)
+    descriptor, log_path = tempfile.mkstemp(
+        prefix="discovery-", suffix=".log", dir=args.output.parent
+    )
+    with os.fdopen(descriptor, "w") as stream:
+        stream.write(json.dumps(queue["last_run"]) + "\n")
+    sys.stdout.write(json.dumps({**queue["last_run"], "autolog": log_path}) + "\n")
     return int(queue["last_run"]["status"] == "blocked")
 
 

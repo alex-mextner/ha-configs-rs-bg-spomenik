@@ -289,6 +289,34 @@ class DiscoveryFailureBoundaries(unittest.TestCase):
         self.assertEqual(queue["last_run"]["status"], "completed")
         self.assertEqual(len(queue["last_run"]["errors"]), 1)
 
+    def test_id_only_history_does_not_become_a_duplicate_watch_request(self) -> None:
+        old = {"id": self.first, "notes": "Already under operator review"}
+        queue, client = self.run_discovery(
+            {self.index: search_page(self.first)}, {"candidates": [old]}
+        )
+        self.assertEqual(queue["candidates"], [old])
+        self.assertEqual(client.requested, [self.index])
+
+    def test_retry_budget_keeps_the_oldest_three_and_preserves_every_other_row(
+        self,
+    ) -> None:
+        identifiers = [f"source{i:05d}" for i in range(5)]
+        previous = []
+        responses = {self.index: search_page()}
+        for index, ident in enumerate(identifiers):
+            item = discovery.candidate_from_metadata(ident, {}, {}, "operator")
+            item["reasons"].append("watch_metadata_unavailable")
+            item["metadata_checked_at"] = f"2026-10-{index + 1:02d}T00:00:00+00:00"
+            previous.append(item)
+            if index < 3:
+                responses[self.watch(ident)] = OSError("ordinary public failure")
+        queue, client = self.run_discovery(responses, {"candidates": previous})
+        self.assertEqual(client.requested[1:], [self.watch(i) for i in identifiers[:3]])
+        self.assertEqual(queue["last_run"]["metadata_retries"], 3)
+        self.assertEqual(queue["last_run"]["new_candidates"], 0)
+        self.assertEqual(queue["candidates"][3:], previous[3:])
+        self.assertEqual(len(queue["candidates"]), len(previous))
+
     def test_documented_altered_content_label_is_not_a_clean_result(self) -> None:
         panel = {
             "howThisWasMadeSectionViewModel": {
@@ -494,6 +522,59 @@ class ActualWorkflowQueueBoundary(unittest.TestCase):
         ):
             self.execute("Read the existing review queue", fixture, Path(temp))
         self.assertEqual(fixture.writes, [])
+
+    def test_real_metadata_retry_publishes_without_losing_human_annotations(
+        self,
+    ) -> None:
+        item = discovery.candidate_from_metadata("nHLrPFCkhN4", {}, {}, "operator")
+        item["reasons"].append("watch_metadata_unavailable")
+        item["notes"] = "Keep my camera provenance question"
+        item["first_seen_at"] = "2026-10-01T00:00:00+00:00"
+        previous = {
+            "candidates": [item],
+            "operator_notes": "Do not discard this history",
+        }
+        index = "https://www.youtube.com/results?search_query=fireplace"
+        panel = complete_initial()
+        panel["engagementPanels"] = [
+            {
+                "howThisWasMadeSectionViewModel": {
+                    "bodyHeader": {"content": "Made with AI"}
+                }
+            }
+        ]
+        client = FixtureMetadata(
+            {
+                index: search_page("nHLrPFCkhN4"),
+                "https://www.youtube.com/watch?v=nHLrPFCkhN4&hl=en": watch_page(
+                    "nHLrPFCkhN4", initial=panel
+                ),
+            }
+        )
+        with (
+            patch.object(discovery, "PublicMetadata", return_value=client),
+            patch.object(discovery, "index_sources", return_value=[index]),
+            patch.dict(os.environ, {"GITHUB_SHA": "9" * 40, "GITHUB_RUN_ID": "123"}),
+        ):
+            result = discovery.discover(previous, set())
+        self.assertEqual(result["candidates"][0]["verification"]["status"], "rejected")
+        self.assertEqual(result["candidates"][0]["notes"], item["notes"])
+        fixture = GitHubQueueFixture(previous)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            self.prepare(folder, result["candidates"])
+            (folder / "queue/fireplace-candidates.json").write_text(json.dumps(result))
+            self.execute(
+                "Append reviewed-history-preserving queue on its own branch",
+                fixture,
+                folder,
+            )
+        self.assertEqual(len(fixture.writes), 4)
+        published = json.loads(fixture.writes[0][1]["content"])
+        self.assertEqual(published["operator_notes"], previous["operator_notes"])
+        self.assertEqual(
+            published["candidates"][0]["first_seen_at"], item["first_seen_at"]
+        )
 
     def test_discovery_cannot_publish_new_claimed_verification(self) -> None:
         item = self.fresh()
