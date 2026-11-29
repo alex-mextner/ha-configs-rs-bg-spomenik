@@ -15,13 +15,17 @@ The fixed spoken labels match the requested remote names:
 | Effective target | Spoken text |
 |---|---|
 | `chromecast` | `chrome cast.` |
-| `tv` | `TV.` |
+| `tv` | `ти-ви.` |
 | `projector` | `проектор.` |
-| `kodi` | `kodi.` |
+| `kodi` | `Ко́ди.` |
 | `speaker` | `Колонка.` |
 
-The text is part of the cache key. A label change prepares only that missing clip;
-unchanged labels retain their existing audio.
+The text is part of the cache key. These two pronunciation corrections prepare
+new TV and Kodi clips; Chromecast, projector and speaker clips retain their
+existing keys and audio. Previous clip files remain available. The combining
+accent in `Ко́ди` requests stress on the first syllable. Confirm the generated
+Fish/Bracho audio during speech acceptance; text and cache checks alone do not
+establish the audible pronunciation.
 
 The exact installed voice is **Брачо**, Fish reference
 `5cd1ffa5dbb4419cb5766435139c6d92`, entity `tts.bracho_bracho`. Missing or corrupt
