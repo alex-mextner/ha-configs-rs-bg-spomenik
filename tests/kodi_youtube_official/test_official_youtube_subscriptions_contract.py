@@ -30,6 +30,7 @@ repair = fixture.repair
 SPECIALS = fixture.PREFIX + "youtube/helper/yt_specials.py"
 SPECIALS_HASHES = {
     "b98a3622b79c469918c18d249e0c51842b07913389cf5f790991c29749569e56",
+    "60d2ef1c156fd810abbfa1bd61802ca9631d5a312ba2432ca9650d99fa384558",
 }
 
 

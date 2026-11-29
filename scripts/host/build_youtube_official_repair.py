@@ -1,5 +1,5 @@
 # Copyright (C) 2026 alex-mextner
-"""Build the pinned official YouTube playback and recommendation repairs in CI."""
+"""Build the pinned official YouTube playback and personal-section repairs in CI."""
 
 from __future__ import annotations
 
@@ -53,6 +53,95 @@ PARSER_AFTER = (
 )
 
 
+SPECIALS_TARGET = (
+    "plugin.video.youtube/resources/lib/youtube_plugin/youtube/helper/yt_specials.py"
+)
+SPECIALS_BEFORE_SHA256 = (
+    "b98a3622b79c469918c18d249e0c51842b07913389cf5f790991c29749569e56"
+)
+SPECIALS_AFTER_SHA256 = (
+    "60d2ef1c156fd810abbfa1bd61802ca9631d5a312ba2432ca9650d99fa384558"
+)
+SPECIALS_NOTICE = (
+    "    Local modifications 2026-11-29: read ordinary subscripti"
+    "ons from the\n"
+    "    authenticated TV feed when no personal Data API key is c"
+    "onfigured.\n"
+)
+SPECIALS_PATCHES = (
+    (
+        ("def _process_recommendations(provider, context, client):\n"),
+        (
+            "def _process_recommendations(provider, context, client,\n"
+            "                             browse_id='FEwhat_to_watch',\n"
+            "                             browse_paths=None):\n"
+        ),
+    ),
+    (
+        (
+            "    browse_id = 'FEwhat_to_watch'\n"
+            "    browse_client = 'tv'\n"
+            "    browse_paths = client.JSON_PATHS['tv_shelf_horizontal']\n"
+        ),
+        (
+            "    browse_client = 'tv'\n"
+            "    if browse_paths is None:\n"
+            "        browse_paths = client.JSON_PATHS['tv_shelf_horizonta"
+            "l']\n"
+        ),
+    ),
+    (
+        (
+            "    if feed_type not in _feed_types:\n"
+            "        feed_type = 'videos'\n"
+            "\n"
+            "    with context.get_ui().create_progress_dialog(\n"
+        ),
+        (
+            "    if feed_type not in _feed_types:\n"
+            "        feed_type = 'videos'\n"
+            "\n"
+            "    if (client.logged_in and not client.v3_api_available()\n"
+            "            and not filtered and feed_type == 'videos'):\n"
+            "        browse_paths = dict(client.JSON_PATHS['tv_shelf_hori"
+            "zontal'])\n"
+            "        secondary_nav = (\n"
+            "            'contents', 'tvBrowseRenderer', 'content',\n"
+            "            'tvSecondaryNavRenderer', 'sections', slice(None"
+            "), None,\n"
+            "            'tvSecondaryNavSectionRenderer', 'tabs', slice(N"
+            "one), None,\n"
+            "            'tabRenderer', 'content',\n"
+            "        )\n"
+            "        for name in ('items', 'continuation'):\n"
+            "            original_path = browse_paths[name]\n"
+            "            browse_paths[name] = ((\n"
+            "                original_path,\n"
+            "                secondary_nav + original_path[3:],\n"
+            "            ),)\n"
+            "        return _process_recommendations(\n"
+            "            provider, context, client,\n"
+            "            browse_id='FEsubscriptions',\n"
+            "            browse_paths=browse_paths,\n"
+            "        )\n"
+            "\n"
+            "    with context.get_ui().create_progress_dialog(\n"
+        ),
+    ),
+    (
+        ("    See LICENSES/GPL-2.0-only for more information.\n"),
+        (
+            "    See LICENSES/GPL-2.0-only for more information.\n"
+            "\n"
+            "    Local modifications 2026-11-29: read ordinary subscripti"
+            "ons from the\n"
+            "    authenticated TV feed when no personal Data API key is c"
+            "onfigured.\n"
+        ),
+    ),
+)
+
+
 def digest(data: bytes) -> str:
     """Return a content identifier for public upstream source or artifacts."""
     return hashlib.sha256(data).hexdigest()
@@ -86,8 +175,26 @@ def repaired_source(data: bytes) -> bytes:
     return result
 
 
-def build(source_zip: Path, output_directory: Path) -> dict[str, str]:
-    """Preserve all members and license bytes except the two fixes and notice."""
+def repaired_specials_source(data: bytes) -> bytes:
+    """Require exact subscription routing changes and the dated GPL notice."""
+    if digest(data) != SPECIALS_BEFORE_SHA256:
+        message = "Subscriptions helper is not the pinned 7.4.4 release"
+        raise ValueError(message)
+    source = data.decode("utf-8")
+    for before, after in SPECIALS_PATCHES:
+        if source.count(before) != 1:
+            message = "A subscription routing source anchor is not unique"
+            raise ValueError(message)
+        source = source.replace(before, after, 1)
+    result = source.encode("utf-8")
+    if digest(result) != SPECIALS_AFTER_SHA256:
+        message = "Subscriptions helper differs from the reviewed repair"
+        raise ValueError(message)
+    return result
+
+
+def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
+    """Preserve every other archive member and all upstream license bytes."""
     original_bytes = source_zip.read_bytes()
     if digest(original_bytes) != UPSTREAM_SHA256:
         message = "Upstream release archive checksum mismatch"
@@ -105,12 +212,15 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, str]:
             message = "The release contains duplicate archive members"
             raise ValueError(message)
         original.read("plugin.video.youtube/LICENSES/GPL-2.0-only")
-        changed = repaired_source(original.read(TARGET))
+        changed = {
+            TARGET: repaired_source(original.read(TARGET)),
+            SPECIALS_TARGET: repaired_specials_source(original.read(SPECIALS_TARGET)),
+        }
         with zipfile.ZipFile(destination, "x") as repaired:
             repaired.comment = original.comment
             for entry in original.infolist():
                 repaired.writestr(
-                    entry, changed if entry.filename == TARGET else original.read(entry)
+                    entry, changed.get(entry.filename, original.read(entry))
                 )
     receipt = {
         "upstream_url": UPSTREAM_URL,
@@ -122,14 +232,19 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, str]:
         "local_change_notice": CHANGE_NOTICE.strip(),
         "python_version": sys.version,
         "zlib_runtime_version": zlib.ZLIB_RUNTIME_VERSION,
-        "changed_member": TARGET,
+        "changed_members": [name for name in names if name in changed],
+        "member_sha256s": {
+            TARGET: AFTER_SHA256,
+            SPECIALS_TARGET: SPECIALS_AFTER_SHA256,
+        },
+        "subscription_change_notice": SPECIALS_NOTICE.strip(),
         "before_sha256": BEFORE_SHA256,
         "after_sha256": AFTER_SHA256,
         "artifact_name": destination.name,
         "artifact_sha256": digest(destination.read_bytes()),
         "scope": (
             "Exclude Android VR DASH; preserve scalar first-match defaults "
-            "and authentication"
+            "and authentication; read ordinary subscriptions without a personal API key"
         ),
     }
     (output_directory / "repair-provenance.json").write_text(
