@@ -171,11 +171,13 @@ class ReceiverProcessTests(unittest.TestCase):
             return False
 
     def send(self, event: str, session: str = NONCE, **extra: object) -> None:
-        item = {"event": event, "session": session, **extra}
+        item = {"event": event, "protocol": 1, "session": session, **extra}
         self.control.sendall((json.dumps(item) + "\n").encode())
 
     def start(self, session: str = NONCE) -> None:
-        self.send("start", session, video_codec="h264", audio_codec=8)
+        self.send(
+            "start", session, video_codec="h264", audio_codec="aac", audio_input_ct=8
+        )
 
     def data(self, data: bytes = TS, session: str = NONCE) -> None:
         self.send("fixture-data", session, hex=data.hex())
