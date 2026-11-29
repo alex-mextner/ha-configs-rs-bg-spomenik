@@ -1,0 +1,286 @@
+# Copyright (C) 2026 alex-mextner
+"""Join the actual fireplace controller, shared bridge and phone backend in CI."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, replace
+from typing import Any
+from uuid import uuid4
+
+import ha_kodi_youtube_manifest as manifest
+import ha_youtube_cast as cast
+import ha_youtube_cast_backend as backend
+import ha_youtube_cast_bridge as bridge
+import test_phone_coordinator as shared_fixture
+import test_rotation as rotation_fixture
+from ha_youtube_cast_runtime import write_private_json
+from phone_installation_fixture import install_dependencies
+
+
+class Kodi(rotation_fixture.Kodi):
+    """Retain native RPC schemas while adding AV evidence to the old fixture."""
+
+    def rpc(self, method, params, deadline) -> Any:
+        if method == "Application.GetProperties":
+            return {"volume": 80, "muted": False}
+        if method == "Player.Open" and "repeat" in params.get("options", {}):
+            self.repeat = params["options"]["repeat"]
+        result = super().rpc(method, params, deadline)
+        if method == "Player.GetProperties":
+            result.update(
+                currentvideostream={"width": 1920, "height": 1080, "codec": "h264"},
+                currentaudiostream={"codec": "aac", "channels": 2},
+            )
+        return result
+
+
+class RealFireplacePhoneTests(rotation_fixture.FixtureBase):
+    """Prove ownership transitions through the real production components."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.kodi = Kodi()
+        self.power = shared_fixture.Power()
+        self.power.value = replace(
+            self.power.value, display_on=True, kodi_on=True, last_on=True
+        )
+        self.sources = []
+        for index in range(2):
+            path = self.root / f"source-{index}.webm"
+            path.write_bytes(f"source-{index}".encode())
+            self.sources.append(
+                {
+                    "id": f"local-{index}",
+                    "kind": "local",
+                    "path": str(path),
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "title": path.name,
+                }
+            )
+        self.current_controller = None
+        self.host = {
+            "CONFIG_DIR": self.root,
+            "FireplaceError": rotation_fixture.fireplace.FireplaceError,
+            "_fireplace_rpc": self.kodi.rpc,
+            "_fireplace_controller": self.fireplace,
+            "kodi_fireplace": self.fireplace_action,
+            "ROUTES": {},
+            "BODY_ROUTES": set(),
+            "QUERY_ROUTES": set(),
+        }
+        self.dependency_manifest = install_dependencies(self.root)
+        self.binding = bridge.install_routes(
+            self.host,
+            power_factory=lambda _token: self.power,
+            dependency_home=self.root,
+            dependency_manifest=self.dependency_manifest,
+        )
+        write_private_json(
+            self.root / "youtube-cast-host.json", {"version": 1, "enabled": True}
+        )
+        token = self.root / "ha-token"
+        token.write_text("synthetic-token")
+        token.chmod(0o600)
+        self.phone = self.binding.backend()
+        self.jobs = []
+        self.phone.launch = self.jobs.append
+        self.phone.prepare = lambda request, *_args: {
+            "file": backend.manifest_url(request.request_id),
+            "open_file": backend.adapter_url(request.request_id),
+        }
+        self.request = cast.CastRequest(
+            str(uuid4()), str(uuid4()), "f" * 64, "L_LUpnjgPso", 0.0
+        )
+
+    def fireplace(self) -> Any:
+        if self.current_controller is None:
+            self.current_controller = rotation_fixture.fireplace.FireplaceController(
+                self.host["_fireplace_rpc"],
+                self.root / "owner.json",
+                sources=self.sources,
+                auto_monitor=False,
+                operation_timeout=3,
+                poll_interval=0.01,
+                progress_interval=0.02,
+                chooser=lambda _rows: None,
+            )
+            self.controllers.append(self.current_controller)
+        return self.current_controller
+
+    def fireplace_action(self, payload) -> dict:
+        return self.fireplace().start(payload["request_id"])
+
+    def start_fireplace(self, identity: str) -> dict:
+        return self.binding.fireplace({"action": "start", "request_id": identity})
+
+    def test_phone_prepare_failure_preserves_real_fireplace_repeat_and_file(
+        self,
+    ) -> None:
+        self.assertEqual(self.start_fireplace("first")["state"], "playing")
+        before = self.kodi.file
+        self.kodi.calls.clear()
+
+        def failed_prepare(*_args: Any) -> None:
+            message = "fixture provider unavailable"
+            raise RuntimeError(message)
+
+        self.phone.prepare = failed_prepare
+        self.binding.action({"action": "start", "request": asdict(self.request)})
+        self.jobs.pop()()
+        self.assertEqual(self.kodi.file, before)
+        self.assertEqual(self.kodi.repeat, "one")
+        self.assertFalse(
+            any(
+                name in {"Player.Open", "Player.Stop", "Player.SetRepeat"}
+                for name, _ in self.kodi.calls
+            )
+        )
+        self.assertEqual(self.phone.observe(self.request).phase, "failed")
+
+    def test_real_fireplace_to_phone_preserves_source_proof_and_disables_old_loop(
+        self,
+    ) -> None:
+        self.start_fireplace("first")
+        self.binding.action({"action": "start", "request": asdict(self.request)})
+        self.jobs.pop()()
+        self.kodi.started -= 1
+        self.assertEqual(self.phone.observe(self.request).phase, "pending")
+        self.kodi.started -= 1
+        actual = self.phone.observe(self.request)
+        self.assertEqual(actual.phase, "playing")
+        self.assertEqual(actual.proof.request_id, self.request.request_id)
+        self.assertEqual(actual.proof.file_sha256, backend.digest(self.kodi.file))
+        self.assertEqual(self.kodi.repeat, "off")
+        self.kodi.calls.clear()
+        self.fireplace().observe()
+        self.assertEqual(self.kodi.repeat, "off")
+        self.assertFalse(
+            any(
+                name in {"Player.Stop", "Player.Open", "Player.SetRepeat"}
+                for name, _ in self.kodi.calls
+            )
+        )
+
+    def test_new_real_fireplace_start_fences_queued_phone_preparation(self) -> None:
+        self.start_fireplace("first")
+        self.binding.action({"action": "start", "request": asdict(self.request)})
+        proof = self.start_fireplace("newer-fireplace")
+        self.assertEqual(proof["state"], "playing")
+        native = self.kodi.file
+        self.kodi.calls.clear()
+        self.jobs.pop()()
+        self.assertEqual(self.phone.observe(self.request).phase, "failed")
+        self.assertEqual(self.kodi.file, native)
+        self.assertFalse(
+            any(
+                name in {"Player.Open", "Player.Stop", "Player.SetRepeat"}
+                for name, _ in self.kodi.calls
+            )
+        )
+
+    def prepared_manifest(self, source, _deadline) -> dict[str, str]:
+        state = self.root / "youtube"
+        attempt = json.loads((state / "current-request.json").read_text())["request_id"]
+        self.captured_preparation = self.fireplace().preparation_identity()
+        directory = state / "requests" / attempt
+        directory.mkdir(parents=True)
+        media = directory / "manifest.mpd"
+        payload = ("<MPD><!--" + source["id"] + "--></MPD>").encode()
+        media.write_bytes(payload)
+        write_private_json(
+            directory / "descriptor.json",
+            {
+                "version": 1,
+                "request_id": attempt,
+                "manifest_file": str(media),
+                "manifest_sha256": hashlib.sha256(payload).hexdigest(),
+            },
+        )
+        return {
+            "file": "http://172.20.0.1:8787/kodi/youtube/manifest?request_id="
+            + attempt,
+            "title": source["title"],
+        }
+
+    def assert_opening_manifest_available(self, expected) -> None:
+        state = self.root / "youtube"
+        self.assertEqual(
+            json.loads((state / "current-request.json").read_text()), expected
+        )
+        payload = manifest.read_manifest(
+            state, {"request_id": [expected["request_id"]]}
+        )
+        self.assertIn(b"local-1", payload)
+
+    def test_failed_phone_after_real_open_preserves_manifest_and_restart_identity(
+        self,
+    ) -> None:
+        class Crash(BaseException):
+            """Crash after native Open, before the fireplace promotes progress."""
+
+        controller = self.fireplace()
+        for source in self.sources:
+            source["kind"] = "youtube"
+        controller._resolver = self.prepared_manifest
+        self.start_fireplace("previous")
+        original = controller._rpc
+        opening = {}
+
+        def fail_phone(*_args: Any) -> None:
+            message = "fixture phone preparation failed"
+            raise RuntimeError(message)
+
+        self.phone.prepare = fail_phone
+
+        def after_open(method, params, deadline) -> Any:
+            result = original(method, params, deadline)
+            if method == "Player.Open":
+                generation = self.root / "youtube/current-request.json"
+                opening.update(json.loads(generation.read_text()))
+                native = self.kodi.file
+                self.assertIsNone(controller.preparation_identity())
+                self.assertFalse(
+                    controller.cancel_preparation(self.captured_preparation)
+                )
+                self.kodi.calls.clear()
+                self.binding.action(
+                    {"action": "start", "request": asdict(self.request)}
+                )
+                self.jobs.pop()()
+                self.assertEqual(self.phone.observe(self.request).phase, "failed")
+                self.assertEqual(self.kodi.file, native)
+                self.assert_opening_manifest_available(opening)
+                self.assertFalse(
+                    any(
+                        name in {"Player.Open", "Player.Stop", "Player.SetRepeat"}
+                        for name, _ in self.kodi.calls
+                    )
+                )
+                raise Crash
+            return result
+
+        controller._rpc = after_open
+        with self.assertRaises(Crash):
+            self.start_fireplace("opening-new")
+        controller.close()
+        selection = json.loads((self.root / "fireplace-selection.json").read_text())
+        self.assertEqual(selection["pending"]["request_id"], "opening-new")
+        self.assertEqual(selection["pending"]["phase"], "opening")
+        self.assert_opening_manifest_available(opening)
+        self.current_controller = None
+        recovered = self.fireplace()
+        recovered.observe()
+        self.kodi.started -= 1
+        proof = recovered.observe()
+        self.assertEqual(proof["request_id"], "opening-new")
+        self.assertEqual(proof["source_id"], "local-1")
+        self.assertTrue(proof["progressing"])
+        self.assert_opening_manifest_available(opening)
+        self.assertFalse(
+            any(
+                name in {"Player.Open", "Player.Stop", "Player.SetRepeat"}
+                for name, _ in self.kodi.calls
+            )
+        )

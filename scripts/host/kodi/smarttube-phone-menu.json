@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "task": "UB-209",
+  "upstream": "https://github.com/primez-x/plugin.video.smarttube",
+  "commit": "97520cdb1c37ad78a3c3346b867bfed68c12de2a",
+  "license": "GPL-2.0-only",
+  "path": "resources/lib/plugin.py",
+  "input_sha256": "ba44324879edcd40ff9448d341ab096e207a2767f6920d9bcb6c6e59a8b283dc",
+  "insert_after": "def _home(handle, base):\n",
+  "insert": "    if xbmc.getCondVisibility('System.HasAddon(plugin.video.hayoutube)'):\n        _add_folder(handle, 'plugin://plugin.video.hayoutube/?action=connect',\n                    'Подключить телефон', 'DefaultNetwork.png')\n    if xbmc.getCondVisibility('System.HasAddon(plugin.video.youtube)'):\n        _add_folder(handle, 'plugin://plugin.video.youtube/',\n                    'Аккаунт Google', 'DefaultActor.png')\n",
+  "output_sha256": "46b270dd55f2e4fd6ebb0eea2e1e4916d0dc3be1834fd7243d28956b8d94689a",
+  "install_only_after": [
+    "ready authenticated cast backend and tested adapter namespace",
+    "real receiver online",
+    "matching upstream package and preserved license"
+  ],
+  "google_account_entry": "opens the actual official YouTube addon only when installed; does not claim phone pairing is account login"
+}

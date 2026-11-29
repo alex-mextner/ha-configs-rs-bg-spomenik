@@ -1,0 +1,734 @@
+# Copyright (C) 2026 alex-mextner
+"""Coordinate explicit phone/fireplace intent without taking ownership from a title."""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+import threading
+import time
+from dataclasses import asdict
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from ha_youtube_cast import DIGEST, CastRejected, CastRequest, reject
+from ha_youtube_cast_backend import (
+    adapter_url,
+    canonical_uuid,
+    digest,
+    manifest_url,
+    private_json,
+    validate_request,
+)
+from ha_youtube_cast_power import remaining, revision
+from ha_youtube_cast_runtime import write_private_json
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+REQUEST_ID = re.compile(r"[A-Za-z0-9_.:+-]{1,96}")
+PRIVATE_DIRECTORY = 0o700
+MAX_IDENTITIES = 2
+STATE_VERSION = 2
+MAX_DELIVERIES = 8
+POWER_READY_TIMEOUT = 120.0
+READ_METHODS = frozenset(
+    {
+        "Player.GetActivePlayers",
+        "Player.GetItem",
+        "Player.GetProperties",
+        "Application.GetProperties",
+    }
+)
+FIREPLACE_ACTORS = frozenset(
+    {
+        "Player.Open",
+        "Player.Stop",
+        "Player.SetRepeat",
+        "Player.PlayPause",
+    }
+)
+
+
+class MediaIntentCoordinator:
+    """Serialize bridge actors and persist supersession across process restarts."""
+
+    def __init__(  # noqa: PLR0913 - independent public power/media boundaries
+        self,
+        path: Path,
+        power: Any,
+        rpc: Callable[..., Any],
+        *,
+        cancel_fireplace: Callable[[str], None] | None,
+        fireplace_identity: Callable[[], str] | None,
+        cancel_cast: Callable[[CastRequest], None] | None = None,
+        fireplace_delivery: Callable[[], list[dict[str, Any]]] | None = None,
+    ) -> None:
+        """Load private intent only; no power, native polling or actor calls."""
+        self.path, self.power, self.raw_rpc = path, power, rpc
+        self.cancel_fireplace, self.cancel_cast = cancel_fireplace, cancel_cast
+        self.fireplace_identity = fireplace_identity
+        self.fireplace_delivery = fireplace_delivery
+        self.lock = threading.RLock()
+        self.record = None
+        self.valid = True
+        try:
+            parent = path.parent.lstat()
+            if (
+                not stat.S_ISDIR(parent.st_mode)
+                or parent.st_uid != os.getuid()
+                or stat.S_IMODE(parent.st_mode) != PRIVATE_DIRECTORY
+            ):
+                reject("media_state_not_private")
+            if path.exists() or path.is_symlink():
+                self.record = private_json(path)
+                self._upgrade()
+                self._validate(self.record)
+        except (OSError, ValueError, TypeError, KeyError):
+            self.valid = False
+
+    @staticmethod
+    def _validate(value: dict[str, Any]) -> None:
+        fields = {
+            "version",
+            "owner",
+            "lease",
+            "request",
+            "revision",
+            "baseline",
+            "phase",
+            "hashes",
+            "ended_hash",
+            "deliveries",
+        }
+        if (
+            set(value) != fields
+            or type(value["version"]) is not int
+            or value["version"] != STATE_VERSION
+        ):
+            reject("media_state_invalid")
+        canonical_uuid(value["lease"])
+        revision(value["revision"])
+        if value["owner"] not in {"cast", "fireplace", "none"}:
+            reject("media_state_invalid")
+        if value["phase"] not in {
+            "claimed",
+            "ready",
+            "opening",
+            "ended",
+            "fireplace",
+            "cancelled",
+        }:
+            reject("media_state_invalid")
+        for key in ("baseline", "ended_hash"):
+            if value[key] is not None and not DIGEST.fullmatch(value[key]):
+                reject("media_state_invalid")
+        hashes = value["hashes"]
+        if (
+            not isinstance(hashes, list)
+            or len(hashes) > MAX_IDENTITIES
+            or any(not DIGEST.fullmatch(item) for item in hashes)
+        ):
+            reject("media_state_invalid")
+        MediaIntentCoordinator._validate_deliveries(value["deliveries"])
+        request = value["request"]
+        if value["owner"] == "cast":
+            validate_request(CastRequest(**request))
+        elif value["owner"] == "fireplace" and (
+            set(request) != {"request_id"}
+            or not REQUEST_ID.fullmatch(request["request_id"])
+        ):
+            reject("media_state_invalid")
+
+    def _upgrade(self) -> None:
+        """Retain an older dispatched cast while upgrading its admission record."""
+        if self.record.get("version") != 1 or "deliveries" in self.record:
+            return
+        old = self.record
+        deliveries = []
+        if old.get("owner") == "cast" and old.get("phase") == "opening":
+            deliveries.append(
+                {
+                    key: old[key]
+                    for key in ("owner", "request", "lease", "revision", "hashes")
+                }
+                | {"phase": "opening", "matched": False}
+            )
+        old.update(version=2, deliveries=deliveries)
+
+    @staticmethod
+    def _validate_deliveries(rows: Any) -> None:
+        if not isinstance(rows, list) or len(rows) > MAX_DELIVERIES:
+            reject("media_state_invalid")
+        seen = set()
+        for row in rows:
+            MediaIntentCoordinator._validate_delivery(row)
+            if row["lease"] in seen:
+                reject("media_state_invalid")
+            seen.add(row["lease"])
+
+    @staticmethod
+    def _validate_delivery_request(row: dict[str, Any]) -> None:
+        """Require the persisted request schema for its actual owner."""
+        if row["owner"] == "cast":
+            validate_request(CastRequest(**row["request"]))
+        elif row["owner"] == "fireplace":
+            if set(row["request"]) != {"request_id"} or not REQUEST_ID.fullmatch(
+                row["request"]["request_id"]
+            ):
+                reject("media_state_invalid")
+        else:
+            reject("media_state_invalid")
+
+    @staticmethod
+    def _validate_delivery(row: Any) -> None:
+        """Check one delivery before considering journal uniqueness."""
+        if not isinstance(row, dict) or set(row) != {
+            "owner",
+            "request",
+            "lease",
+            "revision",
+            "hashes",
+            "phase",
+            "matched",
+        }:
+            reject("media_state_invalid")
+        canonical_uuid(row["lease"])
+        revision(row["revision"])
+        MediaIntentCoordinator._validate_delivery_request(row)
+        if (
+            row["phase"] not in {"opening", "observed", "stopping", "stopped"}
+            or type(row["matched"]) is not bool
+            or not isinstance(row["hashes"], list)
+            or not 0 < len(row["hashes"]) <= MAX_IDENTITIES
+            or any(
+                not isinstance(item, str) or not DIGEST.fullmatch(item)
+                for item in row["hashes"]
+            )
+        ):
+            reject("media_state_invalid")
+
+    def _deliveries(self) -> list[dict[str, Any]]:
+        return self.record["deliveries"] if self.record else []
+
+    def _remember_delivery(
+        self,
+        owner: str,
+        request: dict[str, Any],
+        lease: str,
+        power_revision: str,
+        hashes: list[str],
+    ) -> None:
+        rows = [
+            row
+            for row in self._deliveries()
+            if row["lease"] != lease and row["phase"] != "stopped"
+        ]
+        if len(rows) >= MAX_DELIVERIES:
+            reject("unsettled_delivery_limit")
+        rows.append(
+            {
+                "owner": owner,
+                "request": request,
+                "lease": lease,
+                "revision": power_revision,
+                "hashes": list(dict.fromkeys(hashes)),
+                "phase": "opening",
+                "matched": False,
+            }
+        )
+        self.record["deliveries"] = rows
+        self._save()
+
+    def _delivery(self, request: CastRequest, lease: str) -> dict[str, Any] | None:
+        return next(
+            (
+                row
+                for row in self._deliveries()
+                if row["owner"] == "cast"
+                and row["lease"] == lease
+                and row["request"] == asdict(request)
+            ),
+            None,
+        )
+
+    def _delivery_power(self, row: dict[str, Any], deadline: float) -> Any:
+        power = self.power.snapshot(deadline)
+        if power.revision != row["revision"]:
+            reject("power_intent_changed")
+        if not power.ready:
+            reject("power_not_ready")
+        return power
+
+    def _retire_delivery(self, row: dict[str, Any]) -> None:
+        self.record["deliveries"] = [
+            item for item in self._deliveries() if item["lease"] != row["lease"]
+        ]
+        self._save()
+
+    def settle(self, request: CastRequest, lease: str, deadline: float) -> str:
+        """Stop only an exact dispatched delivery, independently of new admission."""
+        validate_request(request)
+        canonical_uuid(lease)
+        remaining(deadline)
+        with self.lock:
+            if not self.ready():
+                reject("backend_not_ready")
+            row = self._delivery(request, lease)
+            if row is None:
+                # No Open was admitted, or a prior confirmed cleanup retired it.
+                return "stopped"
+            power = self._delivery_power(row, deadline)
+            actual = self._native_hash(deadline, running=power.kodi_on)
+            if actual not in row["hashes"]:
+                if not row["matched"]:
+                    # An Open acknowledgement can precede the new native player.
+                    return "pending"
+                self._retire_delivery(row)
+                return "stopped" if actual is None else "superseded"
+            row.update(matched=True, phase="stopping")
+            self._save()
+            self._delivery_power(row, deadline)
+            if self._native_hash(deadline) not in row["hashes"]:
+                reject("native_owner_changed")
+            self.raw_rpc("Player.Stop", {"playerid": 1}, deadline)
+            actual = self._native_hash(deadline)
+            if actual in row["hashes"]:
+                return "pending"
+            self._retire_delivery(row)
+            return "stopped" if actual is None else "superseded"
+
+    def ready(self) -> bool:
+        """No idle power/native polling, and no enabled binding without cancellation."""
+        return (
+            self.valid
+            and callable(self.cancel_fireplace)
+            and callable(self.fireplace_identity)
+            and self.power.ready() is True
+        )
+
+    def _save(self) -> None:
+        self._validate(self.record)
+        write_private_json(self.path, self.record)
+
+    def _matches(self, request: CastRequest, lease: str) -> bool:
+        return bool(
+            self.record
+            and self.record["owner"] == "cast"
+            and self.record["phase"] != "cancelled"
+            and self.record["lease"] == lease
+            and self.record["request"] == asdict(request)
+        )
+
+    def _require(self, request: CastRequest, lease: str, deadline: float) -> None:
+        remaining(deadline)
+        if not self.ready() or not self._matches(request, lease):
+            reject("intent_changed")
+
+    def _power(self, deadline: float) -> Any:
+        value = self.power.snapshot(deadline)
+        if self.record and value.revision != self.record["revision"]:
+            reject("power_intent_changed")
+        if value.target is False or value.error is not None:
+            reject("power_not_ready")
+        return value
+
+    def _native_hash(self, deadline: float, *, running: bool = True) -> str | None:
+        if not running:
+            return None
+        players = self.raw_rpc("Player.GetActivePlayers", {}, deadline)
+        if players == []:
+            return None
+        if not isinstance(players, list) or len(players) != 1:
+            reject("native_owner_changed")
+        player = players[0]
+        if (
+            not isinstance(player, dict)
+            or type(player.get("playerid")) is not int
+            or player["playerid"] != 1
+            or player.get("type") != "video"
+            or player.get("playertype") != "internal"
+        ):
+            reject("native_owner_changed")
+        result = self.raw_rpc(
+            "Player.GetItem", {"playerid": 1, "properties": ["file"]}, deadline
+        )
+        item = result.get("item") if isinstance(result, dict) else None
+        file = item.get("file") if isinstance(item, dict) else None
+        if not isinstance(file, str) or not file:
+            reject("native_owner_changed")
+        return digest(file.split("|", 1)[0])
+
+    def _baseline(self, power: Any, deadline: float) -> None:
+        if (
+            self._native_hash(deadline, running=power.kodi_on)
+            != self.record["baseline"]
+        ):
+            reject("native_owner_changed")
+
+    def _explicit_snapshot(self, deadline: float) -> Any:
+        try:
+            return self.power.snapshot(deadline)
+        except CastRejected as error:
+            if str(error) != "power_revision_invalid":
+                raise
+        return self.power.refresh(deadline)
+
+    def _queue_continuity(
+        self, request: CastRequest, power: Any, baseline: str | None
+    ) -> None:
+        if request.parent_request_id is None:
+            return
+        row = self.record
+        if (
+            not row
+            or row["owner"] != "cast"
+            or row["phase"] != "ended"
+            or row["request"]["request_id"] != request.parent_request_id
+            or row["request"]["session_id"] != request.session_id
+            or row["revision"] != power.revision
+            or not power.ready
+            or baseline is not None
+        ):
+            reject("queue_parent_superseded")
+
+    def claim(self, request: CastRequest, deadline: float) -> str:
+        """Admit fresh phone intent and cancel only older fireplace preparation."""
+        validate_request(request)
+        remaining(deadline)
+        if not self.ready():
+            reject("backend_not_ready")
+        preparation = self.fireplace_identity()
+        with self.lock:
+            if not self.ready():
+                reject("backend_not_ready")
+            power = (
+                self._explicit_snapshot(deadline)
+                if request.parent_request_id is None
+                else self.power.snapshot(deadline)
+            )
+            if power.target is False or power.error is not None:
+                reject("power_not_ready")
+            baseline = self._native_hash(deadline, running=power.kodi_on)
+            self._queue_continuity(request, power, baseline)
+            deliveries = self._deliveries()
+            self.record = {
+                "version": 2,
+                "owner": "cast",
+                "lease": str(uuid4()),
+                "request": asdict(request),
+                "revision": power.revision,
+                "baseline": baseline,
+                "phase": "claimed",
+                "hashes": [],
+                "ended_hash": None,
+                "deliveries": deliveries,
+            }
+            self._save()
+            lease = self.record["lease"]
+        # Never invert the controller lock with the shared actor lock. The public
+        # expected identity prevents this older callback from cancelling a new start.
+        try:
+            self.cancel_fireplace(preparation)
+        except Exception:
+            self.cancel(request, lease)
+            raise
+        return lease
+
+    def current(self, request: CastRequest, lease: str, deadline: float) -> bool:
+        """Compare current shared authority; source identity is checked at mutation."""
+        with self.lock:
+            if not self.ready() or not self._matches(request, lease):
+                return False
+            try:
+                self._require(request, lease, deadline)
+                power = self._power(deadline)
+                if self.record["phase"] == "opening" and power.ready:
+                    self._observe_current_delivery(request, lease, deadline)
+                return self.record["phase"] == "claimed" or power.ready
+            except CastRejected:
+                return False
+
+    def _observe_current_delivery(
+        self, request: CastRequest, lease: str, deadline: float
+    ) -> None:
+        """Record matched playback while discarding superseded delivery proofs."""
+        delivery = self._delivery(request, lease)
+        actual = self._native_hash(deadline)
+        if delivery is not None and actual in delivery["hashes"]:
+            delivery.update(matched=True, phase="observed")
+            self.record["deliveries"] = [
+                row
+                for row in self._deliveries()
+                if row is delivery or not row["matched"] or actual in row["hashes"]
+            ]
+            self._save()
+
+    def _may_wake(self, request: CastRequest, lease: str, deadline: float) -> bool:
+        with self.lock:
+            self._require(request, lease, deadline)
+            power = self._power(deadline)
+            self._baseline(power, deadline)
+            return True
+
+    def wake(self, request: CastRequest, lease: str, deadline: float) -> None:
+        """Use guarded HA wake after preparation; never call start_kodi directly."""
+        with self.lock:
+            self._require(request, lease, deadline)
+            power = self._power(deadline)
+            self._baseline(power, deadline)
+        if not power.ready:
+            wake_deadline = min(deadline, time.monotonic() + POWER_READY_TIMEOUT)
+            power = self.power.wake_if_current(
+                power.revision,
+                wake_deadline,
+                may_dispatch=lambda: self._may_wake(request, lease, wake_deadline),
+            )
+        with self.lock:
+            self._require(request, lease, deadline)
+            self.record["revision"] = power.revision
+            self.record["phase"] = "ready"
+            self._save()
+
+    def cancel(self, request: CastRequest, lease: str) -> None:
+        """Fence this lease without any Stop, power or sound operation."""
+        with self.lock:
+            if self._matches(request, lease):
+                self.record["owner"] = "none"
+                self.record["phase"] = "cancelled"
+                self.record["ended_hash"] = None
+                self._save()
+
+    def _native_expected(
+        self, expected: str | None, power: Any, deadline: float
+    ) -> None:
+        actual = self._native_hash(deadline, running=power.kodi_on)
+        wanted = self.record["baseline"] if expected is None else expected
+        if actual != wanted:
+            reject("native_owner_changed")
+        if expected is not None and expected not in self.record["hashes"]:
+            reject("native_owner_changed")
+
+    def mutate(  # noqa: PLR0913 - explicit guarded RPC boundary
+        self,
+        request: CastRequest,
+        lease: str,
+        expected: str | None,
+        method: str,
+        params: dict[str, Any],
+        *,
+        deadline: float,
+    ) -> Any:
+        """Recheck power and native identity immediately before the bounded actor."""
+        with self.lock:
+            self._require(request, lease, deadline)
+            power = self._power(deadline)
+            if not power.ready:
+                reject("power_not_ready")
+            self._native_expected(expected, power, deadline)
+            if method == "Player.Open":
+                if expected is not None or self.record["phase"] != "ready":
+                    reject("open_already_dispatched")
+                self.record["phase"] = "opening"
+                self.record["hashes"] = [
+                    digest(manifest_url(request.request_id)),
+                    digest(adapter_url(request.request_id)),
+                ]
+                self._power(deadline)
+                self._native_expected(None, power, deadline)
+                self._remember_delivery(
+                    "cast",
+                    asdict(request),
+                    lease,
+                    self.record["revision"],
+                    self.record["hashes"],
+                )
+            return self.raw_rpc(method, params, deadline)
+
+    def admit_fireplace(self, request_id: str, deadline: float) -> None:
+        """Fence phone preparation before a new normal fireplace command."""
+        if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
+            reject("invalid_request_identity")
+        remaining(deadline)
+        previous = None
+        with self.lock:
+            if not self.ready():
+                reject("backend_not_ready")
+            power = self._explicit_snapshot(deadline)
+            if not power.ready:
+                reject("power_not_ready")
+            if self.record and self.record["owner"] == "cast":
+                previous = CastRequest(**self.record["request"])
+            deliveries = self._deliveries()
+            self.record = {
+                "version": 2,
+                "owner": "fireplace",
+                "lease": str(uuid4()),
+                "request": {"request_id": request_id},
+                "revision": power.revision,
+                "baseline": None,
+                "phase": "fireplace",
+                "hashes": [],
+                "ended_hash": None,
+                "deliveries": deliveries,
+            }
+            self._save()
+        # A callback can acquire HostBackend's lock; do not invert lock order.
+        # Its exact old request cannot cancel a newly admitted phone request.
+        if previous is not None and self.cancel_cast is not None:
+            self.cancel_cast(previous)
+
+    def admit_fireplace_stop(self, deadline: float) -> None:
+        """Fence pending phone admission while retaining every dispatched identity."""
+        remaining(deadline)
+        previous = None
+        with self.lock:
+            if not self.ready():
+                reject("backend_not_ready")
+            if self.record and self.record["owner"] == "cast":
+                previous = CastRequest(**self.record["request"])
+                self.record.update(owner="none", phase="cancelled", ended_hash=None)
+                self._save()
+        if previous is not None and self.cancel_cast is not None:
+            self.cancel_cast(previous)
+
+    def fireplace_rpc(
+        self, method: str, params: dict[str, Any], deadline: float
+    ) -> Any:
+        """Separate new Open admission from guarded cleanup of an existing delivery."""
+        if method in READ_METHODS:
+            return self.raw_rpc(method, params, deadline)
+        # Public snapshot never takes the controller's operation lock.
+        identities = self.fireplace_delivery() if self.fireplace_delivery else []
+        with self.lock:
+            remaining(deadline)
+            if method not in FIREPLACE_ACTORS or not self.ready() or not self.record:
+                reject("media_intent_changed")
+            if method == "Player.Open":
+                return self._fireplace_open(identities, params, deadline)
+            actual = self._native_hash(deadline)
+            row = next(
+                (
+                    item
+                    for item in reversed(self._deliveries())
+                    if self._fireplace_cleanup_matches(item, identities, actual, method)
+                ),
+                None,
+            )
+            if row is None:
+                reject("media_intent_changed")
+            self._delivery_power(row, deadline)
+            if actual is not None:
+                row["matched"] = True
+                row["phase"] = "stopping" if method == "Player.Stop" else "observed"
+                self._save()
+            # The repeat controller also checks its own repeat lease and native file.
+            result = self.raw_rpc(method, params, deadline)
+            if method == "Player.Stop" and self._native_hash(deadline) is None:
+                row["phase"] = "stopped"
+                self._save()
+            return result
+
+    @staticmethod
+    def _fireplace_cleanup_matches(
+        item: dict[str, Any],
+        identities: list[dict[str, Any]],
+        actual: str | None,
+        method: str,
+    ) -> bool:
+        """Correlate cleanup with an existing native delivery before any actor."""
+        if item["owner"] != "fireplace":
+            return False
+        if actual not in item["hashes"] and not (
+            actual is None
+            and item["phase"] == "stopped"
+            and method == "Player.SetRepeat"
+        ):
+            return False
+        return any(
+            source.get("request_id") == item["request"]["request_id"]
+            and source.get("file_hash") in item["hashes"]
+            for source in identities
+        )
+
+    def _fireplace_open(
+        self, identities: list[dict[str, Any]], params: dict[str, Any], deadline: float
+    ) -> Any:
+        if self.record["owner"] != "fireplace":
+            reject("media_intent_changed")
+        power = self._power(deadline)
+        if not power.ready:
+            reject("power_not_ready")
+        source = next(
+            (
+                row
+                for row in identities
+                if row.get("phase") == "opening"
+                and row.get("request_id") == self.record["request"]["request_id"]
+            ),
+            None,
+        )
+        file = params.get("item", {}).get("file")
+        hashes = (
+            []
+            if source is None
+            else list(
+                dict.fromkeys(
+                    value
+                    for value in (source.get("file_hash"), source.get("open_hash"))
+                    if value is not None
+                )
+            )
+        )
+        if not isinstance(file, str) or digest(file.split("|", 1)[0]) not in hashes:
+            reject("native_owner_changed")
+        self._remember_delivery(
+            "fireplace",
+            self.record["request"],
+            self.record["lease"],
+            power.revision,
+            hashes,
+        )
+        return self.raw_rpc("Player.Open", params, deadline)
+
+    def native_event(self, event: dict[str, Any], deadline: float) -> None:
+        """Accept a correlated Kodi natural-end callback, never absence alone."""
+        fields = {"event", "request_id", "session_id", "file_sha256"}
+        if set(event) != fields or event["event"] != "ended":
+            reject("native_event_invalid")
+        canonical_uuid(event["request_id"])
+        canonical_uuid(event["session_id"])
+        with self.lock:
+            row = self.record
+            if (
+                not row
+                or row["owner"] != "cast"
+                or row["phase"] not in {"opening", "ended"}
+            ):
+                reject("native_event_stale")
+            if (
+                event["request_id"] != row["request"]["request_id"]
+                or event["session_id"] != row["request"]["session_id"]
+                or event["file_sha256"] not in row["hashes"]
+            ):
+                reject("native_event_stale")
+            self._power(deadline)
+            if self._native_hash(deadline) is not None:
+                reject("native_owner_changed")
+            row["phase"] = "ended"
+            row["ended_hash"] = event["file_sha256"]
+            self._save()
+
+    def ended(self, request: CastRequest, expected: str) -> bool:
+        """Read only the current correlated end receipt; no polling while idle."""
+        with self.lock:
+            row = self.record
+            return bool(
+                row
+                and row["owner"] == "cast"
+                and row["phase"] == "ended"
+                and row["request"] == asdict(request)
+                and row["ended_hash"] == expected
+            )

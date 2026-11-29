@@ -1,0 +1,253 @@
+# Copyright (C) 2026 alex-mextner
+"""Bind the phone receiver to the existing authenticated host bridge."""
+
+from __future__ import annotations
+
+import logging
+import os
+import stat
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from ha_host_media_intent import REQUEST_ID, MediaIntentCoordinator
+from ha_youtube_cast import CastRejected, reject
+from ha_youtube_cast_backend import (
+    PROTOCOL_VERSION,
+    HostBackend,
+    private_json,
+)
+from ha_youtube_cast_host import READ_METHODS, GuardedHostBinding
+from ha_youtube_cast_installation import MANIFEST, installed_dependencies_ready
+from ha_youtube_cast_power import MAX_TOKEN, PowerGate
+from ha_youtube_cast_prepare import read_manifest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+BINDING_TIMEOUT = 10.0
+PRIVATE_FILE = 0o600
+LOG = logging.getLogger("ha-host-actions.cast")
+
+
+def read_ha_token(path: Path) -> str:
+    """Use the explicitly provisioned integration credential, never another store."""
+    metadata = path.lstat()
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_uid != os.getuid()
+        or stat.S_IMODE(metadata.st_mode) != PRIVATE_FILE
+    ):
+        reject("power_auth_not_private")
+    with path.open(encoding="utf-8") as stream:
+        token = stream.read(MAX_TOKEN + 1).strip()
+    if not token or len(token) > MAX_TOKEN or any(char in token for char in "\r\n"):
+        reject("power_auth_invalid")
+    return token
+
+
+def fireplace_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate before any admission, preserving the existing request ID format."""
+    if (
+        set(payload) not in ({"action"}, {"action", "request_id"})
+        or payload.get("action") not in ("start", "stop")
+        or (
+            "request_id" in payload
+            and (
+                payload["action"] != "start"
+                or not isinstance(payload["request_id"], str)
+                or not REQUEST_ID.fullmatch(payload["request_id"])
+            )
+        )
+    ):
+        reject("invalid_fireplace_action")
+    if payload["action"] == "start" and "request_id" not in payload:
+        return {**payload, "request_id": str(uuid4())}
+    return payload
+
+
+class PhoneBridge:
+    """Keep configuration-only discovery separate from explicit media admission."""
+
+    def __init__(
+        self,
+        host: dict[str, Any],
+        *,
+        power_factory: Callable[..., Any] = PowerGate,
+        dependency_home: Path | None = None,
+        dependency_manifest: Path = MANIFEST,
+    ) -> None:
+        """Retain existing callbacks without any native or HA access."""
+        self.host = host
+        self.directory = Path(host["CONFIG_DIR"])
+        self.raw_rpc = host["_fireplace_rpc"]
+        error_type = host.get("FireplaceError")
+        self.transport_errors = (
+            (error_type,)
+            if (isinstance(error_type, type) and issubclass(error_type, Exception))
+            else ()
+        )
+        self.original_fireplace = host["kodi_fireplace"]
+        self.power_factory = power_factory
+        self.dependency_home = dependency_home or Path.home()
+        self.dependency_manifest = dependency_manifest
+        self.lock = threading.RLock()
+        self.instance: HostBackend | None = None
+        self.coordinator: MediaIntentCoordinator | None = None
+
+    def enabled(self) -> bool:
+        """Require explicit private configuration; absence leaves legacy routes."""
+        path = self.directory / "youtube-cast-host.json"
+        if not path.exists() and not path.is_symlink():
+            return False
+        value = private_json(path)
+        if (
+            set(value) != {"version", "enabled"}
+            or type(value["version"]) is not int
+            or value["version"] != PROTOCOL_VERSION
+            or type(value["enabled"]) is not bool
+        ):
+            reject("cast_configuration_invalid")
+        return value["enabled"]
+
+    def coordinated(self) -> bool:
+        """Never bypass an existing durable admission after configuration removal."""
+        return self.enabled() or (self.directory / "media-intent.json").exists()
+
+    def backend(self, *, require_dependencies: bool = True) -> HostBackend:
+        """Create the concrete shared binding only when every public seam exists."""
+        with self.lock:
+            if not self.enabled() or (
+                require_dependencies
+                and not installed_dependencies_ready(
+                    self.dependency_home, self.dependency_manifest
+                )
+            ):
+                reject("backend_not_ready")
+            if self.instance is None:
+                self._bind()
+            if self.instance is None or not self.instance.ready():
+                reject("backend_not_ready")
+            return self.instance
+
+    def _bind(self) -> None:
+        controller = self.host["_fireplace_controller"]()
+        identity = getattr(controller, "preparation_identity", None)
+        cancel = getattr(controller, "cancel_preparation", None)
+        delivery = getattr(controller, "delivery_identities", None)
+        if not callable(identity) or not callable(cancel) or not callable(delivery):
+            reject("fireplace_cancellation_unbound")
+        token = read_ha_token(self.directory / "ha-token")
+        coordinator = MediaIntentCoordinator(
+            self.directory / "media-intent.json",
+            self.power_factory(token),
+            self._native_rpc,
+            fireplace_identity=identity,
+            cancel_fireplace=cancel,
+            fireplace_delivery=delivery,
+        )
+        native = GuardedHostBinding(
+            self._native_rpc,
+            coordinator=coordinator,
+            transport_errors=self.transport_errors,
+        )
+        instance = HostBackend(self.directory / "youtube-cast", native)
+        coordinator.cancel_cast = instance.cancel
+        self.coordinator, self.instance = coordinator, instance
+
+    def _native_rpc(self, method: str, params: dict[str, Any], deadline: float) -> Any:
+        try:
+            return self.raw_rpc(method, params, deadline)
+        except self.transport_errors as error:
+            if str(error) != "rpc_unavailable":
+                raise
+            message = "native_rpc_unavailable"
+            raise OSError(message) from error
+
+    def capabilities(self) -> dict[str, Any]:
+        """Report configuration readiness without polling power or playing media."""
+        try:
+            ready = self.backend().ready()
+        except (CastRejected, OSError, ValueError, TypeError, KeyError):
+            ready = False
+        return {"protocol": PROTOCOL_VERSION, "ready": ready}
+
+    def action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Use the existing strict request schema and durable backend journal."""
+        return self.backend(
+            require_dependencies=payload.get("action") == "start"
+        ).dispatch(payload)
+
+    def manifest(self, query: dict[str, list[str]]) -> bytes:
+        """Preserve active cast delivery during a later failed preparation."""
+        return read_manifest(self.directory / "youtube-cast", query)
+
+    def event(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Accept only a correlated natural-end observation from the Kodi service."""
+        self.backend(require_dependencies=False)
+        self.coordinator.native_event(payload, time.monotonic() + BINDING_TIMEOUT)
+        return {"protocol": PROTOCOL_VERSION, "accepted": True}
+
+    def fireplace(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Admit an explicit fireplace start before its existing controller runs."""
+        if not self.coordinated():
+            return self.original_fireplace(payload)
+        payload = fireplace_payload(payload)
+        self.backend(require_dependencies=payload["action"] == "start")
+        if payload["action"] == "start":
+            self.coordinator.admit_fireplace(
+                payload["request_id"], time.monotonic() + BINDING_TIMEOUT
+            )
+        else:
+            self.coordinator.admit_fireplace_stop(time.monotonic() + BINDING_TIMEOUT)
+        return self.original_fireplace(payload)
+
+    def close(self) -> None:
+        """Cancel pending phone preparation before the host service exits."""
+        if self.instance is not None:
+            try:
+                self.instance.close()
+            except Exception as error:  # noqa: BLE001 - preserve other bridge shutdown handlers
+                LOG.warning("phone shutdown failed type=%s", type(error).__name__)
+
+    def fireplace_rpc(
+        self, method: str, params: dict[str, Any], deadline: float
+    ) -> Any:
+        """Keep reads available, fencing fireplace actors against newer cast intent."""
+        if method in READ_METHODS or not self.coordinated():
+            return self.raw_rpc(method, params, deadline)
+        self.backend(require_dependencies=method == "Player.Open")
+        return self.coordinator.fireplace_rpc(method, params, deadline)
+
+
+def install_routes(
+    host: dict[str, Any],
+    *,
+    power_factory: Callable[..., Any] = PowerGate,
+    dependency_home: Path | None = None,
+    dependency_manifest: Path = MANIFEST,
+) -> PhoneBridge:
+    """Register on the same authenticated listener, without enabling a receiver."""
+    binding = PhoneBridge(
+        host,
+        power_factory=power_factory,
+        dependency_home=dependency_home,
+        dependency_manifest=dependency_manifest,
+    )
+    host["CastRejected"] = CastRejected
+    host["_fireplace_rpc"] = binding.fireplace_rpc
+    host["kodi_fireplace"] = binding.fireplace
+    host["ROUTES"].update(
+        {
+            ("POST", "/kodi/fireplace"): binding.fireplace,
+            ("GET", "/kodi/cast/capabilities"): binding.capabilities,
+            ("POST", "/kodi/cast"): binding.action,
+            ("GET", "/kodi/cast/manifest"): binding.manifest,
+            ("POST", "/kodi/cast/event"): binding.event,
+        }
+    )
+    host["BODY_ROUTES"].update({("POST", "/kodi/cast"), ("POST", "/kodi/cast/event")})
+    host["QUERY_ROUTES"].add(("GET", "/kodi/cast/manifest"))
+    return binding

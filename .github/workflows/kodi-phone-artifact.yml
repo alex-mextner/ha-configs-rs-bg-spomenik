@@ -1,0 +1,71 @@
+name: Phone receiver artifact
+
+on:
+  push:
+    paths:
+      - ".github/workflows/kodi-phone-artifact.yml"
+      - "scripts/host/**"
+      - "tests/kodi_fireplace/**"
+      - "tests/kodi_fireplace_ha/**"
+      - "requirements/kodi-phone-host.txt"
+      - "docs/kodi-phone-casting.md"
+  pull_request:
+    paths:
+      - ".github/workflows/kodi-phone-artifact.yml"
+      - "scripts/host/**"
+      - "tests/kodi_fireplace/**"
+      - "tests/kodi_fireplace_ha/**"
+      - "requirements/kodi-phone-host.txt"
+      - "docs/kodi-phone-casting.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-bootstrap-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v6.2.0
+        with:
+          python-version: "3.13.5"
+      - name: Reproduce isolated entry import failures before the repair
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="/tmp/phone-bootstrap-red-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          printf '%s start log=%s\n' "$(date -Is)" "$task_log"
+          trap 'rc=$?; printf "%s completed rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          python3 - <<'PY'
+          import json
+          import unittest
+          suite = unittest.defaultTestLoader.discover(
+              "tests/kodi_fireplace", pattern="test_phone_isolated_runtime.py"
+          )
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          expected = {
+              "test_host_entry_loads_without_ambient_sibling_path",
+              "test_receiver_entry_loads_without_ambient_sibling_path",
+          }
+          names = {test.id().split(" (", 1)[0].rsplit(".", 1)[-1] for test, _ in result.failures}
+          if (result.testsRun != 2 or len(result.failures) != 4 or names != expected
+                  or result.errors or result.skipped
+                  or any("ModuleNotFoundError" not in trace for _, trace in result.failures)):
+              raise SystemExit("Unexpected bootstrap RED outcome")
+          print(json.dumps({"tests": result.testsRun, "expected_import_failures": len(result.failures),
+                            "errors": len(result.errors), "skips": len(result.skipped)}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-bootstrap-red-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/phone-bootstrap-red-*.log
+          retention-days: 14

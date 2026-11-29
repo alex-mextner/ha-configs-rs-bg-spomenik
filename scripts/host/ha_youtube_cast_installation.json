@@ -1,0 +1,12 @@
+{
+  "files": {
+    ".kodi/addons/plugin.video.hayoutube/addon.xml": "a43e9bcfdbbab52e53fae5410441e2f0d58a065590e499dd721c6c2ca00ccf39",
+    ".kodi/addons/plugin.video.hayoutube/cast_events.py": "87289554b1ff2e0bf802712976d489f9de71bf710c7a498c774e4822e59d6d18",
+    ".kodi/addons/plugin.video.hayoutube/default.py": "f80402c99b26e33cec241ae34ecc6ae6b54dfed741c5ec6691a40c56951bb2d4",
+    ".kodi/addons/plugin.video.hayoutube/phone_pairing.py": "162c4a0f09312452fc40e018e3dcd734980e545df08b6447b379ae7aa7c15520",
+    ".kodi/addons/plugin.video.hayoutube/service.py": "31fa499a1c156c179f43e3015b7abc44622cb3179caa61d5942127e7cca386f0",
+    ".kodi/addons/plugin.video.smarttube/resources/lib/dash.py": "8b9e8b73e4c2283ecd3d4f3d55def29a0224802ccee2caec5345abadf680f1ab",
+    ".kodi/addons/plugin.video.smarttube/resources/lib/innertube.py": "0ca6d70df0742b8df3ea8e9c1b16415413e4bcf35a9052eb9c3a5233d0107987"
+  },
+  "version": 1
+}
