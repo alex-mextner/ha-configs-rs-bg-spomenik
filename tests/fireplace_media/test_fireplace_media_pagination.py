@@ -8,6 +8,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -25,7 +26,7 @@ if merge_path.exists():
     spec.loader.exec_module(merge)
 
 
-def fixture_pages():
+def fixture_pages() -> list[dict[str, Any]]:
     """Use real signal proposals, rather than mocking the candidate selector."""
     samples = np.random.default_rng(5208).normal(0, 1, 10800).astype(np.float32)
     first = audit.sequence_repeats(samples, 1, 0.985)
@@ -37,7 +38,7 @@ def fixture_pages():
     ]
 
 
-def evidence(pages):
+def evidence(pages) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """Represent actual audit/native receipt boundaries with exact prior hashes."""
     provenance = {
         "id": "source",
@@ -109,13 +110,13 @@ def evidence(pages):
     return result
 
 
-def write_evidence(directory, pages):
+def write_evidence(directory, pages) -> tuple[list[Path], list[Path]]:
     """Write canonical JSON bytes and bind native receipts to those exact bytes."""
     paths, native_paths = [], []
-    for index, (coarse, native) in enumerate(pages):
+    for index, (coarse, original_native) in enumerate(pages):
         path = directory / f"page-{index}.json"
         path.write_text(json.dumps(coarse))
-        native = copy.deepcopy(native)
+        native = copy.deepcopy(original_native)
         native["prior_receipt_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         native_path = directory / f"native-{index}.json"
         native_path.write_text(json.dumps(native))
@@ -127,7 +128,7 @@ def write_evidence(directory, pages):
 class PageCoverageControls(unittest.TestCase):
     """Never turn a truncated proposal search into a complete admission receipt."""
 
-    def require_pager(self):
+    def require_pager(self) -> list[dict[str, Any]]:
         self.assertIsNotNone(merge, "A bounded coverage union must exist")
         pages = fixture_pages()
         self.assertIn(
@@ -138,7 +139,7 @@ class PageCoverageControls(unittest.TestCase):
 
     def test_all_real_signal_proposals_are_checked_once_without_raising_page_budget(
         self,
-    ):
+    ) -> None:
         pages = fixture_pages()
         self.assertGreater(pages[0]["candidate_lags_proposed"], 64)
         self.assertIn(
@@ -152,7 +153,9 @@ class PageCoverageControls(unittest.TestCase):
         self.assertTrue(all(page["lag_search_limited"] for page in pages))
         self.assertEqual(sum(p["candidate_lags_checked"] for p in pages), len(ranked))
 
-    def test_only_complete_union_reports_full_coverage_and_never_auto_approves(self):
+    def test_only_complete_union_reports_full_coverage_and_never_auto_approves(
+        self,
+    ) -> None:
         pages = self.require_pager()
         with tempfile.TemporaryDirectory() as tmp:
             paths, native = write_evidence(Path(tmp), evidence(pages))
@@ -165,7 +168,7 @@ class PageCoverageControls(unittest.TestCase):
             )
             self.assertFalse(scan["lag_search_limited"])
 
-    def test_missing_or_duplicate_page_fails_closed(self):
+    def test_missing_or_duplicate_page_fails_closed(self) -> None:
         pages = self.require_pager()
         for selected in [evidence(pages)[:-1], evidence(pages) + evidence(pages)[:1]]:
             with (
@@ -176,7 +179,9 @@ class PageCoverageControls(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     merge.merge_receipts(paths, native)
 
-    def test_changed_input_range_roi_or_analysis_source_cannot_be_combined(self):
+    def test_changed_input_range_roi_or_analysis_source_cannot_be_combined(
+        self,
+    ) -> None:
         pages = self.require_pager()
         for key in [
             "input_files",
@@ -198,7 +203,7 @@ class PageCoverageControls(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     merge.merge_receipts(paths, confirmations)
 
-    def test_missing_native_check_or_wrong_coarse_binding_fails_closed(self):
+    def test_missing_native_check_or_wrong_coarse_binding_fails_closed(self) -> None:
         pages = self.require_pager()
         for change in ["unverified", "truncated", "extra_check", "wrong_prior"]:
             records = evidence(pages)
@@ -223,7 +228,7 @@ class PageCoverageControls(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     merge.merge_receipts(paths, confirmations)
 
-    def test_reordered_or_omitted_candidate_lag_fails_closed(self):
+    def test_reordered_or_omitted_candidate_lag_fails_closed(self) -> None:
         pages = self.require_pager()
         for change in ["order", "missing", "unexpected"]:
             records = evidence(pages)

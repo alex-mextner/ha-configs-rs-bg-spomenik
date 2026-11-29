@@ -128,22 +128,26 @@ def candidate_lags(
 
 
 def sequence_repeats(
-    features: np.ndarray, rate: float, threshold: float
+    features: np.ndarray, rate: float, threshold: float, *, page_index: int = 0
 ) -> dict[str, Any]:
     """Verify candidate offsets against moving or audible eight-second sequences."""
+    if type(page_index) is not int or page_index < 0:
+        message = "Lag page must be a nonnegative integer"
+        raise ValueError(message)
     n = len(features)
     width = int(WINDOW_SECONDS * rate)
     maximum = n - width - 1
     if maximum < rate:
         return {"status": "insufficient_coverage", "matches": []}
     candidates = candidate_lags(features, rate, maximum, width)
+    ranked = sorted(candidates, key=lambda lag: (-candidates[lag], lag))
+    offset = page_index * MAX_LAG_CANDIDATES
+    selected = ranked[offset : offset + MAX_LAG_CANDIDATES]
     if features.ndim == 1:
         features = features[:, None]
     matches = []
     largest_window_score = -1.0
-    for lag in sorted(candidates, key=candidates.get, reverse=True)[
-        :MAX_LAG_CANDIDATES
-    ]:
+    for lag in selected:
         a, b = features[:-lag], features[lag:]
         dot = sums(np.sum(a * b, axis=1), width)
         ea = sums(np.sum(a * a, axis=1), width)
@@ -177,9 +181,16 @@ def sequence_repeats(
         "sample_rate": rate,
         "full_timeline_seconds": n / rate,
         "maximum_lag_seconds": maximum / rate,
-        "candidate_lags_checked": min(len(candidates), MAX_LAG_CANDIDATES),
+        "candidate_lags_checked": len(selected),
         "candidate_lags_proposed": len(candidates),
-        "lag_search_limited": len(candidates) > MAX_LAG_CANDIDATES,
+        "candidate_lags_samples": ranked,
+        "checked_lags_samples": selected,
+        "lag_page_index": page_index,
+        "lag_page_size": MAX_LAG_CANDIDATES,
+        "lag_page_count": max(
+            1, (len(ranked) + MAX_LAG_CANDIDATES - 1) // MAX_LAG_CANDIDATES
+        ),
+        "lag_search_limited": len(selected) < len(candidates),
         "decision_role": (
             "proposal_only; native confirmation and manual review required"
         ),
@@ -207,7 +218,9 @@ def sequence_repeats(
     }
 
 
-def video_repeats(frames: np.ndarray, fps: float) -> dict[str, Any]:
+def video_repeats(
+    frames: np.ndarray, fps: float, *, page_index: int = 0
+) -> dict[str, Any]:
     """Exclude static pixels before comparing temporal fire motion."""
     difference = np.diff(frames.astype(np.float32), axis=0).reshape(len(frames) - 1, -1)
     rms = np.sqrt(np.mean(difference * difference, axis=0))
@@ -220,7 +233,9 @@ def video_repeats(frames: np.ndarray, fps: float) -> dict[str, Any]:
             "active_pixels": len(indices),
         }
     features = difference[:, indices] / np.maximum(rms[indices], 2.0)
-    result = sequence_repeats(features, fps, COARSE_PROPOSAL_THRESHOLD)
+    result = sequence_repeats(
+        features, fps, COARSE_PROPOSAL_THRESHOLD, page_index=page_index
+    )
     result["active_pixels"] = len(indices)
     result["feature"] = (
         "temporally integrated fire ROI, signed changing pixels; static pixels excluded"
@@ -228,13 +243,17 @@ def video_repeats(frames: np.ndarray, fps: float) -> dict[str, Any]:
     return result
 
 
-def audio_repeats(samples: np.ndarray, rate: float) -> dict[str, Any]:
+def audio_repeats(
+    samples: np.ndarray, rate: float, *, page_index: int = 0
+) -> dict[str, Any]:
     """Compare the independently decoded audio waveform across the full timeline."""
     samples = np.asarray(samples, dtype=np.float32)
     samples = samples - np.mean(samples)
     if float(np.std(samples)) < SIGNAL_FLOOR:
         return {"status": "insufficient_signal", "matches": []}
-    result = sequence_repeats(samples, rate, COARSE_PROPOSAL_THRESHOLD)
+    result = sequence_repeats(
+        samples, rate, COARSE_PROPOSAL_THRESHOLD, page_index=page_index
+    )
     result["feature"] = (
         "independent decoded mono waveform; no comparison to video fingerprints"
     )
@@ -760,7 +779,9 @@ def validate_duration(duration: float, expected: float) -> None:
         raise ValueError(message)
 
 
-def analyze(candidate: dict[str, Any], output: Path) -> dict[str, Any]:
+def analyze(
+    candidate: dict[str, Any], output: Path, *, lag_page: int = 0
+) -> dict[str, Any]:
     """Collect full-timeline evidence without automatically admitting a source."""
     ident = candidate["id"]
     work = output / "work" / ident
@@ -798,13 +819,13 @@ def analyze(candidate: dict[str, Any], output: Path) -> dict[str, Any]:
             output,
             duration_seconds=duration,
         )
-        result["video_analysis"] = video_repeats(frames, FPS)
+        result["video_analysis"] = video_repeats(frames, FPS, page_index=lag_page)
         result["room_review"] = review_room(
             room, candidate["fire_roi"], output / "review", ident
         )
         del frames, room
         sound = decode_audio(source, work, output, duration_seconds=duration)
-        result["audio_analysis"] = audio_repeats(sound, RATE)
+        result["audio_analysis"] = audio_repeats(sound, RATE, page_index=lag_page)
         del sound
         video = result["video_analysis"]
         audio = result["audio_analysis"]
@@ -843,7 +864,10 @@ def main() -> int:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--input-directory", type=Path)
+    parser.add_argument("--lag-page", type=int, default=0)
     args = parser.parse_args()
+    if args.lag_page < 0:
+        parser.error("--lag-page must be nonnegative")
     CONTEXT.input_dir = args.input_directory
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
@@ -872,13 +896,14 @@ def main() -> int:
         "runner_environment": os.environ.get("RUNNER_ENVIRONMENT"),
         "script_sha256": sha256(__file__),
         "manifest_sha256": sha256(args.manifest),
+        "lag_page_index": args.lag_page,
         "limits": {"threads": 2, "work_bytes": MAX_BYTES, "script_wall_seconds": 1500},
         "automatically_approved": False,
         "results": [],
     }
     save(output / "receipt.json", receipt)
     for candidate in candidates:
-        receipt["results"].append(analyze(candidate, output))
+        receipt["results"].append(analyze(candidate, output, lag_page=args.lag_page))
         save(output / "receipt.json", receipt)
     return int(any(r["status"] == "blocked" for r in receipt["results"]))
 
