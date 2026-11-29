@@ -71,7 +71,8 @@ class SustainedSequenceControls(unittest.TestCase):
             "video_analysis": {},
             "audio_analysis": {},
         }
-        confirm.require_prior_binding(original, prior)
+        with self.assertRaises(ValueError):
+            confirm.require_prior_binding(original, prior)
         for changed in [
             {**original, "source_range_seconds": [0, 99]},
             {

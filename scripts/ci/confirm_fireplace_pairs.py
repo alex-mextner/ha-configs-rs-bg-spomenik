@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -436,8 +437,37 @@ def verify_match(
     return result
 
 
+def load_page_validator() -> ModuleType:
+    """Share the exact per-page completeness checks with the coverage union."""
+    spec = importlib.util.spec_from_file_location(
+        "fireplace_page_contract", Path(__file__).with_name("merge_fireplace_pages.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def require_receipt_binding(
+    audit: ModuleType, manifest: Path, receipt: dict[str, Any]
+) -> None:
+    """Reject a prior from another proposer, source revision or manifest."""
+    expected = {
+        "analysis_source_sha": os.environ.get(
+            "ANALYSIS_SOURCE_SHA", os.environ.get("GITHUB_SHA")
+        ),
+        "script_sha256": audit.sha256(audit.__file__),
+        "manifest_sha256": audit.sha256(manifest),
+        "runner_environment": "github-hosted",
+    }
+    if not expected["analysis_source_sha"] or any(
+        receipt.get(key) != value for key, value in expected.items()
+    ):
+        message = "Prior proposer, source revision, manifest or hosted origin differs"
+        raise ValueError(message)
+
+
 def require_prior_binding(candidate: dict[str, Any], prior: dict[str, Any]) -> None:
-    """Bind timestamps and ROI to the same input bytes and selected source range."""
+    """Require full timelines and a valid bounded page on the same source bytes."""
     old = prior.get("provenance", {})
     keys = ("id", "input_files", "source_range_seconds", "fire_roi")
     if not candidate.get("input_files") or any(
@@ -447,21 +477,52 @@ def require_prior_binding(candidate: dict[str, Any], prior: dict[str, Any]) -> N
             "Prior receipt does not bind the same input bytes, ROI and source range"
         )
         raise ValueError(message)
-    if not all(k in prior for k in ("source", "video_analysis", "audio_analysis")):
-        message = "Prior analysis is incomplete; native confirmation is unavailable"
+    allowed = {
+        "requires_native_confirmation",
+        "awaiting_manual_capture_and_room_review",
+        "awaiting_remaining_lag_pages",
+    }
+    if (
+        prior.get("status") not in allowed
+        or prior.get("manual_review_media_complete") is not True
+    ):
+        message = "Prior analysis or required review media is incomplete"
         raise ValueError(message)
+    duration = prior.get("source", {}).get("duration_seconds")
+    if (
+        type(duration) not in (int, float)
+        or not math.isfinite(duration)
+        or duration <= 0
+    ):
+        message = "Prior source duration is incomplete"
+        raise ValueError(message)
+    pages = load_page_validator()
+    for track in ["video_analysis", "audio_analysis"]:
+        scan = prior.get(track, {})
+        index = scan.get("lag_page_index")
+        if type(index) is not int or index < 0:
+            message = "Prior bounded page index is missing or invalid"
+            raise ValueError(message)
+        pages.validate_scan(scan, index, duration)
 
 
 def confirmation_outcome(
-    checks: list[dict[str, Any]], minimum_repeat: float
+    checks: list[dict[str, Any]],
+    minimum_repeat: float,
+    *,
+    coverage_complete: bool = True,
 ) -> dict[str, Any]:
     """Keep observed allowed long repetitions distinct from prohibited short ones."""
     lags = [x["refined_lag_seconds"] for x in checks if x["confirmed"]]
     short = [lag for lag in lags if lag < minimum_repeat]
+    status = "confirmed_long_repeat" if lags else "coarse_hits_not_confirmed"
+    if not coverage_complete:
+        status = "awaiting_remaining_lag_pages"
+    if short:
+        status = "confirmed_short_repeat"
     return {
-        "status": "confirmed_short_repeat"
-        if short
-        else ("confirmed_long_repeat" if lags else "coarse_hits_not_confirmed"),
+        "status": status,
+        "proposal_coverage_complete": coverage_complete,
         "confirmed_shortest_lag_seconds": min(lags, default=None),
         "confirmed_prohibited_shortest_lag_seconds": min(short, default=None),
     }
@@ -490,6 +551,9 @@ def verify_source(
             "coarse_list_may_be_truncated": prior[track].get(
                 "matches_truncated", len(matches) == COARSE_LIMIT
             ),
+            "lag_search_limited": prior[track]["lag_search_limited"],
+            "lag_page_index": prior[track]["lag_page_index"],
+            "lag_page_count": prior[track]["lag_page_count"],
             "checks": [],
         }
         for match in matches:
@@ -497,7 +561,14 @@ def verify_source(
                 verify_match(context, match, track, fps)
             )
     checks = [m for track in result["tracks"].values() for m in track["checks"]]
-    result.update(confirmation_outcome(checks, audit.MIN_REPEAT_SECONDS))
+    complete = not any(
+        track["lag_search_limited"] for track in result["tracks"].values()
+    )
+    result.update(
+        confirmation_outcome(
+            checks, audit.MIN_REPEAT_SECONDS, coverage_complete=complete
+        )
+    )
     result["input_binding_verified"] = True
     audit.save(output / (candidate["id"] + "-confirmation.json"), result)
     audit.report(
@@ -508,6 +579,14 @@ def verify_source(
         }
     )
     return result
+
+
+def previous_result(previous: dict[str, Any], ident: str) -> dict[str, Any]:
+    """Keep a missing source distinct from a changed-byte binding failure."""
+    if ident not in previous:
+        message = "No prior result for this candidate id"
+        raise ValueError(message)
+    return previous[ident]
 
 
 def main() -> int:
@@ -534,7 +613,9 @@ def main() -> int:
     prior = json.loads(args.prior_receipt.read_text())
     previous = {item["id"]: item for item in prior["results"]}
     receipt = {
-        "analysis_source_sha": os.environ.get("ANALYSIS_SOURCE_SHA"),
+        "analysis_source_sha": os.environ.get(
+            "ANALYSIS_SOURCE_SHA", os.environ.get("GITHUB_SHA")
+        ),
         "run_id": os.environ.get("GITHUB_RUN_ID"),
         "script_sha256": audit.sha256(__file__),
         "prior_receipt_sha256": audit.sha256(args.prior_receipt),
@@ -546,9 +627,14 @@ def main() -> int:
     }
     for candidate in candidates:
         try:
+            require_receipt_binding(audit, args.manifest, prior)
             result = verify_source(
-                audit, candidate, previous.get(candidate["id"], {}), args.output
+                audit,
+                candidate,
+                previous_result(previous, candidate["id"]),
+                args.output,
             )
+            result["proposer_binding_verified"] = True
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             result = {
                 "id": candidate["id"],

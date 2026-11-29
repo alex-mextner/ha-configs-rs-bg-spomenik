@@ -29,11 +29,13 @@ if merge_path.exists():
 def fixture_pages() -> list[dict[str, Any]]:
     """Use real signal proposals, rather than mocking the candidate selector."""
     samples = np.random.default_rng(5208).normal(0, 1, 10800).astype(np.float32)
-    first = audit.sequence_repeats(samples, 1, 0.985)
+    first = audit.sequence_repeats(samples, 1, audit.COARSE_PROPOSAL_THRESHOLD)
     if "lag_page_count" not in first:
         return [first]
     return [
-        audit.sequence_repeats(samples, 1, 0.985, page_index=index)
+        audit.sequence_repeats(
+            samples, 1, audit.COARSE_PROPOSAL_THRESHOLD, page_index=index
+        )
         for index in range(first["lag_page_count"])
     ]
 

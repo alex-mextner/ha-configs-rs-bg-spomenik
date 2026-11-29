@@ -24,6 +24,8 @@ MAX_RECEIPT_BYTES = 4 * 1024**2
 TRACKS = ("video_analysis", "audio_analysis")
 MIN_REPEAT_SECONDS = 3600
 
+COARSE_PROPOSAL_THRESHOLD = 0.4
+
 
 def require(condition: object, message: str) -> None:
     """Reject incomplete evidence instead of interpreting a missing field as safe."""
@@ -122,6 +124,12 @@ def validate_scan(scan: dict[str, Any], index: int, duration: float) -> None:
     require(
         scan.get("status") in ["repeat_detected", "no_repeat_detected"],
         "Incomplete signal analysis",
+    )
+    require(
+        scan.get("threshold") == COARSE_PROPOSAL_THRESHOLD
+        and scan.get("decision_role")
+        == "proposal_only; native confirmation and manual review required",
+        "Unsupported or stale proposer contract",
     )
     require(scan.get("matches_truncated") is False, "Truncated coarse matches")
     require(

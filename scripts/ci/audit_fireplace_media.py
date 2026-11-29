@@ -405,7 +405,7 @@ def probe_media(source: Path, output: Path, destination: Path) -> dict[str, Any]
     """Keep ffprobe's JSON separate from diagnostic stderr."""
     return json.loads(
         run(
-            "probe-media",
+            "probe-" + destination.parent.name + "-" + destination.stem,
             [
                 "ffprobe",
                 "-v",
@@ -425,10 +425,13 @@ def probe_media(source: Path, output: Path, destination: Path) -> dict[str, Any]
 
 def video_rate(probe: dict[str, Any]) -> float:
     """Require a finite native frame rate before motion alignment."""
-    stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+    stream = next((s for s in probe["streams"] if s["codec_type"] == "video"), None)
+    if stream is None:
+        message = "A video stream is required"
+        raise ValueError(message)
     try:
         rate = float(Fraction(stream.get("avg_frame_rate", "0/0")))
-    except (ValueError, ZeroDivisionError) as exc:
+    except (ValueError, ZeroDivisionError, TypeError) as exc:
         message = "A finite native video frame rate is required"
         raise ValueError(message) from exc
     if not math.isfinite(rate) or rate <= 0:
@@ -637,18 +640,24 @@ def validate_input_files(items: list[dict[str, Any]], directory: Path) -> list[P
     return paths
 
 
+def validated_prefix(span: Any) -> float:
+    """Reject ambiguous JSON types before a declared prefix reaches file access."""
+    valid_shape = isinstance(span, list) and len(span) == RANGE_ENDPOINTS
+    if not valid_shape or not all(type(value) in (int, float) for value in span):
+        message = "Only an explicit positive numeric prefix from time zero is supported"
+        raise ValueError(message)
+    if span[0] != 0 or not math.isfinite(span[1]) or span[1] <= 0:
+        message = "Only an explicit positive prefix from time zero is supported"
+        raise ValueError(message)
+    return float(span[1])
+
+
 def select_source_range(candidate: dict[str, Any], source: Path, output: Path) -> Path:
     """Record a precise analysis prefix while keeping the source bytes unchanged."""
     span = candidate.get("source_range_seconds")
     if span is None:
         return source
-    if (
-        len(span) != RANGE_ENDPOINTS
-        or span[0] != 0
-        or not 0 < float(span[1]) < float("inf")
-    ):
-        message = "Only an explicit positive prefix from time zero is supported"
-        raise ValueError(message)
+    validated_prefix(span)
     record = {
         "source_range_seconds": span,
         "parent_source_sha256": sha256(source),
@@ -668,15 +677,7 @@ def selected_duration(candidate: dict[str, Any], container_duration: float) -> f
         raise ValueError(message)
     if span is None:
         return container_duration
-    if (
-        not isinstance(span, list)
-        or len(span) != RANGE_ENDPOINTS
-        or span[0] != 0
-        or not 0 < float(span[1]) < float("inf")
-    ):
-        message = "Only an explicit positive prefix from time zero is supported"
-        raise ValueError(message)
-    duration = float(span[1])
+    duration = validated_prefix(span)
     if duration > container_duration:
         message = "Selected prefix exceeds the complete source duration"
         raise ValueError(message)
@@ -763,7 +764,7 @@ def obtain_source(
 
 
 def has_short_repeat(result: dict[str, Any]) -> bool:
-    """Reject a detected repeat whose measured interval is below one hour."""
+    """Identify short-lag proposals that require native confirmation."""
     return any(
         match["lag_seconds"] < MIN_REPEAT_SECONDS for match in result.get("matches", [])
     )
@@ -839,10 +840,15 @@ def analyze(
             for r in [video, audio]
         ):
             result["status"] = "incomplete_analysis"
+        elif any(r.get("lag_search_limited") for r in [video, audio]):
+            result["status"] = "awaiting_remaining_lag_pages"
         try:
             review_matches(result, source, output, ident)
+            result["manual_review_media_complete"] = True
         except (OSError, RuntimeError) as exc:
-            result["review_export_error"] = type(exc).__name__
+            result["status"] = "incomplete_analysis"
+            result["review_export_error_class"] = type(exc).__name__
+            result["review_export_error"] = str(exc)
             result["manual_review_media_complete"] = False
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
         result["status"] = "blocked"
@@ -905,7 +911,12 @@ def main() -> int:
     for candidate in candidates:
         receipt["results"].append(analyze(candidate, output, lag_page=args.lag_page))
         save(output / "receipt.json", receipt)
-    return int(any(r["status"] == "blocked" for r in receipt["results"]))
+    return int(
+        any(
+            r["status"] in ["blocked", "incomplete_analysis"]
+            for r in receipt["results"]
+        )
+    )
 
 
 if __name__ == "__main__":
