@@ -233,7 +233,7 @@ class AirplayIntent:
         with self.lock:
             self._require_airplay(session_id, lease, deadline)
             if self.record["phase"] != "opening":
-                reject("airplay_not_playing")
+                return "pending"
             power = self._power(deadline)
             expected = digest(self.record["request"]["url"])
             if not power.ready or self._native_hash(deadline) != expected:
@@ -258,21 +258,21 @@ class AirplayIntent:
             row = self._airplay_delivery(session_id, lease)
             if row is None:
                 return "stopped"
-            power = self._delivery_power(row, deadline)
-            actual = self._native_hash(deadline, running=power.kodi_on)
+            actual = self._native_hash(deadline)
             if actual not in row["hashes"]:
                 if not row["matched"]:
                     return "pending"
+                self.confirmed_stop_baseline(row, actual)
                 self._retire_delivery(row)
                 return "stopped" if actual is None else "superseded"
             row.update(matched=True, phase="stopping")
             self._save()
-            self._delivery_power(row, deadline)
             if self._native_hash(deadline) not in row["hashes"]:
                 reject("native_owner_changed")
             self.raw_rpc("Player.Stop", {"playerid": 1}, deadline)
             actual = self._native_hash(deadline)
             if actual in row["hashes"]:
                 return "pending"
+            self.confirmed_stop_baseline(row, actual)
             self._retire_delivery(row)
             return "stopped" if actual is None else "superseded"

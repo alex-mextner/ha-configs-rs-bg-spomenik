@@ -392,7 +392,10 @@ class HostBackend:
                 self._cancel_pending(old_request, completion="stopped")
                 self._settle(old_request, previous, "pending")
                 if self.record["pending"] is not None:
-                    reject("open_settlement_pending")
+                    # The adapter is durably fenced; the shared coordinator keeps
+                    # this exact uncertain delivery for later native settlement.
+                    # Local preparation need not wait forever for an absent Open.
+                    self._retire_local(old_request, previous, "pending", "failed")
             self.record["seen"] = (self.record["seen"] + [request.command_id])[
                 -MAX_SEEN:
             ]
@@ -525,6 +528,35 @@ class HostBackend:
         self._save()
         self._fence_if(request.request_id)
         self.host.cancel(request, row["lease"])
+
+    def _retire_local(
+        self, request: CastRequest, row: dict[str, Any], kind: str, phase: str
+    ) -> BackendStatus:
+        """Retire receiver bookkeeping, never the shared uncertain delivery proof."""
+        if self._row(request) != (kind, row):
+            reject("request_cancelled")
+        event = self.cancelled.pop(request.request_id, None)
+        if event is not None:
+            event.set()
+        self._fence_if(request.request_id)
+        self.deadlines.pop(request.request_id, None)
+        self.last_position.pop(request.request_id, None)
+        self.absent_since.pop(request.request_id, None)
+        self.record[kind] = None
+        self.record["last_result"] = {"request": asdict(request), "phase": phase}
+        self._save()
+        return BackendStatus(phase)
+
+    def _superseded(
+        self, request: CastRequest, row: dict[str, Any], kind: str
+    ) -> BackendStatus:
+        """Fence only the lost request; a newer admission remains untouched."""
+        result = self._retire_local(request, row, kind, "superseded")
+        try:
+            self.host.cancel(request, row["lease"])
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            LOG.warning("superseded cancellation failed type=%s", type(error).__name__)
+        return result
 
     def _settle(
         self, request: CastRequest, row: dict[str, Any], kind: str
@@ -667,7 +699,7 @@ class HostBackend:
                 else BackendStatus("pending")
             )
         if not self.host.current(request, row["lease"], time.monotonic() + RPC_TIMEOUT):
-            return BackendStatus("superseded")
+            return self._superseded(request, row, kind)
         if kind == "pending" and time.monotonic() >= self.deadlines.get(
             request.request_id, 0
         ):
@@ -725,8 +757,15 @@ class HostBackend:
                 return BackendStatus(phase)
             try:
                 return self._observe_row(request, row, kind)
-            except CastRejected:
-                return BackendStatus("superseded")
+            except CastRejected as error:
+                if str(error) in {
+                    "intent_changed",
+                    "power_intent_changed",
+                    "power_not_ready",
+                    "native_owner_changed",
+                }:
+                    return self._superseded(request, row, kind)
+                return BackendStatus("pending")
             except (OSError, ValueError, TypeError, KeyError):
                 return BackendStatus("pending")
 

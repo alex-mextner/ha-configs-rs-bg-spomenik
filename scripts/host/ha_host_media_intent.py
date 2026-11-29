@@ -97,6 +97,7 @@ class MediaIntentCoordinator(AirplayIntent):
                 self._validate(self.record)
         except (OSError, ValueError, TypeError, KeyError):
             self.valid = False
+            self.record = None
 
     @staticmethod
     def _validate(value: dict[str, Any]) -> None:
@@ -298,6 +299,45 @@ class MediaIntentCoordinator(AirplayIntent):
             reject("power_not_ready")
         return power
 
+    def observe_native_file(self, actual: str | None) -> None:
+        """Settle only previously witnessed exact native deliveries."""
+        with self.lock:
+            if not self.valid or self.record is None:
+                return
+            changed = False
+            for row in self._deliveries():
+                if row["phase"] in {"stopped", "ended"}:
+                    continue
+                if actual in row["hashes"]:
+                    if not row["matched"]:
+                        row["matched"] = True
+                        changed = True
+                    if row["phase"] == "opening":
+                        row["phase"] = "observed"
+                        changed = True
+                elif row["matched"]:
+                    # A previously playing file is now absent or replaced. An
+                    # unobserved Open remains uncertain, even across power changes.
+                    row["phase"] = "stopped"
+                    changed = True
+            if changed:
+                self._save()
+
+    def confirmed_stop_baseline(self, row: dict[str, Any], actual: str | None) -> None:
+        """Accept the exact owned Stop's transition to idle for a waiting intent."""
+        current = self.record
+        if (
+            actual is None
+            and row["matched"]
+            and row["phase"] == "stopping"
+            and current is not None
+            and current["phase"] in {"claimed", "ready"}
+            and current["revision"] == row["revision"]
+            and current["baseline"] in row["hashes"]
+        ):
+            current["baseline"] = None
+            self._save()
+
     def _retire_delivery(self, row: dict[str, Any]) -> None:
         self.record["deliveries"] = [
             item for item in self._deliveries() if item["lease"] != row["lease"]
@@ -316,23 +356,23 @@ class MediaIntentCoordinator(AirplayIntent):
             if row is None:
                 # No Open was admitted, or a prior confirmed cleanup retired it.
                 return "stopped"
-            power = self._delivery_power(row, deadline)
-            actual = self._native_hash(deadline, running=power.kodi_on)
+            actual = self._native_hash(deadline)
             if actual not in row["hashes"]:
                 if not row["matched"]:
                     # An Open acknowledgement can precede the new native player.
                     return "pending"
+                self.confirmed_stop_baseline(row, actual)
                 self._retire_delivery(row)
                 return "stopped" if actual is None else "superseded"
             row.update(matched=True, phase="stopping")
             self._save()
-            self._delivery_power(row, deadline)
             if self._native_hash(deadline) not in row["hashes"]:
                 reject("native_owner_changed")
             self.raw_rpc("Player.Stop", {"playerid": 1}, deadline)
             actual = self._native_hash(deadline)
             if actual in row["hashes"]:
                 return "pending"
+            self.confirmed_stop_baseline(row, actual)
             self._retire_delivery(row)
             return "stopped" if actual is None else "superseded"
 
@@ -398,11 +438,11 @@ class MediaIntentCoordinator(AirplayIntent):
         return digest(file.split("|", 1)[0])
 
     def _baseline(self, power: Any, deadline: float) -> None:
-        if (
-            self._native_hash(deadline, running=power.kodi_on)
-            != self.record["baseline"]
-        ):
+        actual = self._native_hash(deadline, running=power.kodi_on)
+        if actual != self.record["baseline"]:
             reject("native_owner_changed")
+        if power.kodi_on:
+            self.observe_native_file(actual)
 
     def _explicit_snapshot(self, deadline: float) -> Any:
         try:
@@ -484,8 +524,15 @@ class MediaIntentCoordinator(AirplayIntent):
                 if self.record["phase"] == "opening" and power.ready:
                     self._observe_current_delivery(request, lease, deadline)
                 return self.record["phase"] == "claimed" or power.ready
-            except CastRejected:
-                return False
+            except CastRejected as error:
+                if str(error) in {
+                    "intent_changed",
+                    "power_intent_changed",
+                    "power_not_ready",
+                    "native_owner_changed",
+                }:
+                    return False
+                raise
 
     def _observe_current_delivery(
         self, request: CastRequest, lease: str, deadline: float
@@ -494,13 +541,7 @@ class MediaIntentCoordinator(AirplayIntent):
         delivery = self._delivery(request, lease)
         actual = self._native_hash(deadline)
         if delivery is not None and actual in delivery["hashes"]:
-            delivery.update(matched=True, phase="observed")
-            self.record["deliveries"] = [
-                row
-                for row in self._deliveries()
-                if row is delivery or not row["matched"] or actual in row["hashes"]
-            ]
-            self._save()
+            self.observe_native_file(actual)
 
     def _may_wake(self, request: CastRequest, lease: str, deadline: float) -> bool:
         with self.lock:
@@ -574,6 +615,7 @@ class MediaIntentCoordinator(AirplayIntent):
                 ]
                 self._power(deadline)
                 self._native_expected(None, power, deadline)
+                self.observe_native_file(self._native_hash(deadline))
                 self._remember_delivery(
                     "cast",
                     asdict(request),
@@ -784,6 +826,7 @@ class MediaIntentCoordinator(AirplayIntent):
         intent_id = self.record["request"]["request_id"]
         source, hashes = self._fireplace_open_source(identities, intent_id, params)
         actual = self._native_hash(deadline)
+        self.observe_native_file(actual)
         self._settle_fireplace_ends(identities, actual)
         self._require_fireplace_continuation(source, intent_id, actual)
         self._remember_delivery(
@@ -797,7 +840,7 @@ class MediaIntentCoordinator(AirplayIntent):
     def cancel_media_intent(self) -> None:
         """Revoke pending admission locally before an existing power action proceeds."""
         with self.lock:
-            if self.record is not None:
+            if self.valid and self.record is not None:
                 self.record.update(owner="none", phase="cancelled", ended_hash=None)
                 self._save()
             self._airplay_admissions = {}
@@ -828,6 +871,9 @@ class MediaIntentCoordinator(AirplayIntent):
                 reject("native_owner_changed")
             row["phase"] = "ended"
             row["ended_hash"] = event["file_sha256"]
+            delivery = self._delivery(CastRequest(**row["request"]), row["lease"])
+            if delivery is not None:
+                delivery.update(phase="ended", matched=True)
             self._save()
 
     def ended(self, request: CastRequest, expected: str) -> bool:
@@ -839,5 +885,6 @@ class MediaIntentCoordinator(AirplayIntent):
                 and row["owner"] == "cast"
                 and row["phase"] == "ended"
                 and row["request"] == asdict(request)
-                and row["ended_hash"] == expected
+                and expected in row["hashes"]
+                and row["ended_hash"] in row["hashes"]
             )

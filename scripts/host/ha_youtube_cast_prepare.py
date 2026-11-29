@@ -282,14 +282,10 @@ def prepare_subprocess(
     command = [
         sys.executable,
         str(Path(__file__).resolve()),
-        "--request-id",
-        request.request_id,
-        "--session-id",
-        request.session_id,
-        "--command-id",
-        request.command_id,
-        "--video-id",
-        request.video_id,
+        "--request-id=" + request.request_id,
+        "--session-id=" + request.session_id,
+        "--command-id=" + request.command_id,
+        "--video-id=" + request.video_id,
     ]
     process = subprocess.Popen(  # noqa: S603 - fixed installed helper and validated scalar IDs
         command,

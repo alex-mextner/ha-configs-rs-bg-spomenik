@@ -18,6 +18,7 @@ from ha_youtube_cast import CastRejected, reject
 from ha_youtube_cast_backend import (
     PROTOCOL_VERSION,
     HostBackend,
+    digest,
     private_json,
 )
 from ha_youtube_cast_host import READ_METHODS, GuardedHostBinding
@@ -242,11 +243,31 @@ class PhoneBridge:
             except Exception as error:  # noqa: BLE001 - preserve other bridge shutdown handlers
                 LOG.warning("phone shutdown failed type=%s", type(error).__name__)
 
+    def _observe_fireplace_read(self, method: str, result: Any) -> None:
+        """Use existing native reads as delivery proof without starting idle polling."""
+        coordinator = self.coordinator
+        if coordinator is None:
+            return
+        if method == "Player.GetActivePlayers" and result == []:
+            coordinator.observe_native_file(None)
+        elif method == "Player.GetItem" and isinstance(result, dict):
+            item = result.get("item")
+            file = item.get("file") if isinstance(item, dict) else None
+            if isinstance(file, str) and file:
+                coordinator.observe_native_file(digest(file.split("|", 1)[0]))
+
     def fireplace_rpc(
         self, method: str, params: dict[str, Any], deadline: float
     ) -> Any:
         """Use the controller's exact exception class for predispatch rejection."""
-        if method in READ_METHODS or not self.coordinated():
+        if method in READ_METHODS:
+            result = self.raw_rpc(method, params, deadline)
+            try:
+                self._observe_fireplace_read(method, result)
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                LOG.warning("delivery observation failed type=%s", type(error).__name__)
+            return result
+        if not self.coordinated():
             return self.raw_rpc(method, params, deadline)
         try:
             self.media()
