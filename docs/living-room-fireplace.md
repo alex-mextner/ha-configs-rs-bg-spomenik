@@ -162,3 +162,10 @@ and current file must still match. A newly started listener cannot adopt an
 already armed receipt, and a changed file or cancelled generation revokes the old
 capture. This preserves natural EOF continuation without granting ownership from
 player absence or stale state.
+
+With another eligible recording available, a manual command always chooses
+different footage from the previous selection, including after a stop, bridge
+restart or pause longer than an hour. Favorite weighting and cache aliases cannot
+override that choice. If only the previous recording remains eligible, the
+existing one-hour replay boundary still applies. The manual A–B–A cycle remains
+available without an artificial hour-long refusal.

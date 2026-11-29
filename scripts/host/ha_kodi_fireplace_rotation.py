@@ -862,23 +862,40 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         }
         # Manual commands may cycle the recordings, but an alternate upload or
         # cache alias must never turn the last recording into apparent variety.
-        legacy_last = next(
-            (item for item in self._sources if item["id"] == self._last_source), None
-        )
-        if legacy_last:
-            content = legacy_last.get("content_id", legacy_last["id"])
-            stamp = self._policy.history.get(content)
+        last_content = self._last_recording_content()
+        if last_content is not None:
+            stamp = self._policy.history.get(last_content)
             if stamp is None or self._policy.clock() - stamp < _policy.REPLAY_INTERVAL:
-                excluded.add(content)
+                excluded.add(last_content)
         eligible = [
             source
             for source in approved
             if source["content_id"] not in excluded
             and self._policy.eligible(source, cooldown=automatic)
         ]
+        if not automatic:
+            eligible = self._prefer_other_recording(eligible, last_content)
         self._shuffle(eligible)
         eligible.sort(key=self._candidate_priority)
         return eligible
+
+    def _last_recording_content(self) -> str | None:
+        """Map the durable previous source to its shared footage identity."""
+        previous = next(
+            (item for item in self._sources if item["id"] == self._last_source), None
+        )
+        return previous.get("content_id", previous["id"]) if previous else None
+
+    @staticmethod
+    def _prefer_other_recording(
+        eligible: list[dict[str, Any]], last_content: str | None
+    ) -> list[dict[str, Any]]:
+        """Keep manual footage distinct even after a long quiet gap."""
+        # Choose an available alternative before applying favorite weighting.
+        alternatives = [
+            source for source in eligible if source["content_id"] != last_content
+        ]
+        return alternatives or eligible
 
     def _candidate_priority(self, item: dict[str, Any]) -> tuple[bool, float, bool]:
         content = item["content_id"]
