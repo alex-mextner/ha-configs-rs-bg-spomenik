@@ -53,6 +53,14 @@ MUTATIONS = frozenset(
 class CastRejectedError(ValueError):
     """A fixed safe reason without tokens or provider response bodies."""
 
+    def __init__(self, reason: object) -> None:
+        """Keep the machine-code contract even for an unexpected provider error."""
+        if not isinstance(reason, str) or not re.fullmatch(
+            r"[a-z][a-z0-9_]{0,63}", reason
+        ):
+            reason = "cast_rejected"
+        super().__init__(reason)
+
 
 CastRejected = CastRejectedError
 

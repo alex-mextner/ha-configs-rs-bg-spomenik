@@ -141,13 +141,19 @@ class PhoneHttpTests(unittest.TestCase):
         )
 
     def test_unstructured_rejection_does_not_expose_provider_payload(self) -> None:
-        self.action.side_effect = CastRejected(
-            "https://private-provider.test/?secret=fixture"
-        )
-        status, _, body = self.request("POST", "/kodi/cast", b"{}")
-        self.assertEqual(status, 409)
-        self.assertNotIn(b"private-provider", body)
-        self.assertNotIn(b"secret=fixture", body)
+        for reason in (
+            "https://private-provider.test/?secret=fixture",
+            "authorization: fixture\nresponse: private-provider",
+            "private_provider" * 20,
+        ):
+            with self.subTest(reason=reason):
+                self.action.side_effect = CastRejected(reason)
+                status, _, body = self.request("POST", "/kodi/cast", b"{}")
+                self.assertEqual(status, 409)
+                self.assertEqual(
+                    json.loads(body),
+                    {"ok": False, "protocol": 1, "error": "cast_rejected"},
+                )
 
     def test_unknown_phone_error_does_not_expose_provider_payload(self) -> None:
         self.action.side_effect = RuntimeError("private-signed-provider-url")
