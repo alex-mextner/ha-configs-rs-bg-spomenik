@@ -43,8 +43,12 @@ first-page Shorts/Live folders, hide-folder preferences and item filtering remai
 The default recommendations entry still requests `FEwhat_to_watch`.
 The existing RSS route remains selected for configured API keys, signed-out
 bookmarks, filtered feeds, Shorts and live-only feeds. It does not switch keys or
-clients in response to an API quota error. Those specialized feeds still require
-their original upstream prerequisites.
+clients in response to an API quota error. Shorts/Live and filtered subscriptions
+retain that upstream RSS path: collecting the subscribed channel list calls the
+Data API before fetching RSS. With this profile's empty personal API credentials,
+those folders can therefore be empty or fail unless usable cached subscriptions
+or local bookmarks exist. This repair does not claim those specialized folders
+work; the authenticated ordinary subscription feed is the repaired route.
 
 On 29 November, the installed official profile retained refresh tokens and remote
 history/Watch later identifiers. Personal API credentials were empty. The repair
@@ -99,14 +103,17 @@ recorded in each successful CI receipt in addition to the fixed member digest.
 
 `kodi-youtube-official-repair.yml` downloads the bounded official release in a
 GitHub hosted runner, builds the candidate and executes hash-pinned upstream
-methods against both archives. It requires:
+methods against both archives. Its gate is the tracked
+`scripts/host/verify_youtube_official_repair.py` from the same checked-out head as
+the tests and builder, including on pull requests. It requires:
 
 - Adaptive baseline: exactly five named failures out of ten tests, no errors or skips.
 - Recommendation baseline: exactly five named failures out of seven tests, no errors or skips.
-- Subscription baseline: exactly seven named failures out of twelve tests, no errors or skips.
-- Candidate: all twenty-nine tests pass.
+- Subscription baseline: exactly eight named failures out of thirteen tests, no errors or skips.
+- Candidate: all thirty tests pass.
 - Identical archive membership; only the three declared source members differ; GPL bytes match.
-- Failed publication leaves no archive; an existing archive retains its bytes.
+- Failed publication leaves no archive; a racing publisher cannot overwrite an existing archive.
+- An altered upstream ZIP and each of the three altered source preimages are rejected.
 - Every Python member in the repaired archive compiles successfully.
 
 The adaptive cases execute the real client builder, request ordering, stream
@@ -138,7 +145,9 @@ All third-party workflow actions are pinned to commit SHAs. The artifact workflo
 publishes the candidate ZIP, provenance and `native-contract-receipt.json` only
 after the complete contract succeeds. The latter recomputes the ZIP digest and
 both before/after member maps from the archives that were actually tested, then
-compares them with constants from the checked-out reviewed source.
+compares them with constants from the checked-out reviewed source. It also records
+the actual workflow ref/SHA and the checked-out gate script digest, so the
+merge-ref workflow and tested source are distinguishable.
 
 ## Installation and rollback
 

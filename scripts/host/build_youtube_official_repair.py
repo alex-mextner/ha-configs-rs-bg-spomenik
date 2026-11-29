@@ -301,18 +301,7 @@ SPECIALS_PATCHES = (
             "\n"
         ),
     ),
-    (
-        ("    See LICENSES/GPL-2.0-only for more information.\n"),
-        (
-            "    See LICENSES/GPL-2.0-only for more information.\n"
-            "\n"
-            "    Local modifications 2026-11-29: read authenticated TV subscri"
-            "ptions\n"
-            "    without a personal Data API key; retain normal folders and co"
-            "ntinuation,\n"
-            "    and prefer the selected secondary-navigation tab.\n"
-        ),
-    ),
+    (NOTICE_ANCHOR, NOTICE_ANCHOR + "\n" + SPECIALS_NOTICE),
 )
 
 

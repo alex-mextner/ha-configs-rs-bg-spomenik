@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 _SPEC = importlib.util.spec_from_file_location(
     "youtube_recommendation_fixture",
@@ -94,6 +94,8 @@ def nested_response(rows: list[tuple[str, list[str | None]]]) -> dict[str, Any]:
 
 class SubscriptionContract(unittest.TestCase):
     """Require the real UI route to keep the saved TV login and continuation."""
+
+    rendered: ClassVar[list[tuple[dict[str, Any], dict[str, Any]]]] = []
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -353,6 +355,17 @@ class SubscriptionContract(unittest.TestCase):
         }
         result, _calls, _legacy = self.route(payload)
         self.assertEqual([item["id"] for item in result], ["video-selected"])
+        self.assertEqual(self.rendered[-1][0]["nextPageToken"], "fixture-next")
+
+    def test_navigation_without_selected_flag_uses_content_tab(self) -> None:
+        payload = nested_response([("video-default-tab", ["UCfixture"])])
+        tabs = payload["contents"]["tvBrowseRenderer"]["content"][
+            "tvSecondaryNavRenderer"
+        ]["sections"][1]["tvSecondaryNavSectionRenderer"]["tabs"]
+        for tab in tabs:
+            tab["tabRenderer"].pop("selected")
+        result, _calls, _legacy = self.route(payload)
+        self.assertEqual([item["id"] for item in result], ["video-default-tab"])
         self.assertEqual(self.rendered[-1][0]["nextPageToken"], "fixture-next")
 
     def test_default_recommendations_entry_keeps_feed_and_continuation(self) -> None:
