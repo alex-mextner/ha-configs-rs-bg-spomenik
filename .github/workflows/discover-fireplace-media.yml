@@ -148,6 +148,8 @@ jobs:
               ident = ident.removeprefix("youtube-")
               return ident if re.fullmatch(r"[A-Za-z0-9_-]{11}", ident) else None
           def metadata_only(item):
+              assert candidate_fields <= set(item), "Historical rows are not machine metadata"
+              assert isinstance(item["verification"], dict)
               ident = identity(item)
               assert ident and item["youtube_id"] == ident and item["id"] == "youtube-" + ident
               assert item["kind"] == "youtube" and item["url"] == "https://www.youtube.com/watch?v=" + ident
