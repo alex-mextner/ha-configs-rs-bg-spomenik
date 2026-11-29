@@ -217,7 +217,8 @@ jobs:
           value = json.loads(receipt.read_text())
           value.update(status="native-callback-contract-verified", deployable=False,
                        runtime_integration_implemented=True, native_callback_contract_verified=True,
-                       aac_eld_decode_verified=True, actual_phone_ui_verified=False)
+                       aac_eld_decode_verified=True, native_to_http_verified=True,
+                       relay_process_contract_verified=True, actual_phone_ui_verified=False)
           receipt.write_text(json.dumps(value, indent=2) + "\n")
           PY
       - name: Assemble complete native source and verification artifact
