@@ -197,7 +197,7 @@ lovelace:
       type: module
     - url: /local/community/transmission-card/transmission-card.js?v=20260619
       type: js
-    - url: /local/floorhouse/floorhouse-card.js?v=20261119a
+    - url: /local/floorhouse/floorhouse-card.js?v=20261129022338-6b0268b
       type: module
     - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20260621d
       type: module
