@@ -1,96 +1,139 @@
-# UxPlay into Kodi: source contract and next implementation
+# UxPlay into Kodi: native callback and delivery contract
 
-Status: pinned upstream build scaffold only. No listener, service, package or runtime
-integration is installed by this change. The current unrelated Kodi playback must
-remain untouched. No AirPlay playback or idle-resource claim has been verified.
+The native H.264/AAC transport is implemented. Hosted ARM64 CI exercises the
+actual upstream receiver entrypoint and callbacks; no target installation,
+projector activation or real-phone acceptance is implied by these fixtures.
+The native source is ready to combine with the separately owned HTTP relay and
+media-owner adapter. Their combined artifact and review remain deployment gates.
 
-## Chosen base and target
+## Source and build
 
-Use [UxPlay v1.73.7](https://github.com/FDH2/UxPlay/releases/tag/v1.73.7),
-commit `df67c212a433cf6dda3676dd40c097900d24e645`. Upstream labels the
-current 1.74 branch Experimental. The source archive and inspected-file digests
-are pinned in `scripts/ci/uxplay-kodi-source.json`.
+The pinned base is [UxPlay v1.73.7](https://github.com/FDH2/UxPlay/releases/tag/v1.73.7),
+commit `df67c212a433cf6dda3676dd40c097900d24e645`. The archive, inspected files,
+Debian trixie container digest and CI-only AAC-ELD fixture encoder are pinned in
+`scripts/ci/uxplay-kodi-source.json`.
 
-The target inventory on 2026-11-15 is Odroid N2, aarch64, Debian 13 / Armbian
-trixie, Kodi 21.2. GStreamer, UxPlay, avahi-daemon and libavahi-compat-libdnssd1
-are absent. OpenSSL 3.5, libplist 2.6, GLib 2.84 and FFmpeg 7.1 libraries are
-present. Ethernet is available; Wi-Fi Direct is not. Kodi owns the projector;
-the existing Chromecast is paired with the television.
+The target is an Odroid N2 running ARM64 Debian 13 / Armbian trixie. The
+2026-11-29 read-only inventory found no installed GStreamer runtime packages;
+the built artifact therefore includes an actual package and shared-library
+closure. Do not infer target readiness from a successful CI build.
 
-## Actual upstream callbacks
+The native workflow uses a genuine `ubuntu-24.04-arm` runner, a digest-pinned
+Debian container, two CPUs, four GiB memory, two build jobs and a 20-minute job
+deadline. It verifies archives before extraction and applies the upstream patch
+with `--fuzz=0`. The artifact retains the exact original source archives and
+license notices, the applied patch and the original renderer implementation.
+The FDK AAC library encodes original test tones in CI only; it is not linked
+into the runtime receiver or included in its runtime package closure.
 
-These are functions in the pinned
-[uxplay.cpp](https://github.com/FDH2/UxPlay/blob/df67c212a433cf6dda3676dd40c097900d24e645/uxplay.cpp),
-not messages to infer from general stdout.
+## Callback boundary
 
-| Callback | Observed meaning | Integration rule |
-|---|---|---|
-| `conn_init` / `report_client_request` | Transport connection / admission | Never wake the projector. |
-| `audio_get_format` / `audio_process` | Audio negotiation / timestamped audio | Never wake for audio alone. |
-| `video_process` | Timestamped received mirror video | Candidate start only after accepted codec configuration and an independently recognized decodable keyframe. |
-| `video_pause` / `video_resume` / `video_flush` | Video lifecycle operations | Handle within the current session; a flush alone is not proof of ownership release. |
-| `conn_reset` / final `conn_destroy` | Reset / final transport close | Cancel only this AirPlay session and its children. |
-| `on_video_play`, rate/scrub/stop and playback-info callbacks | Separate HLS renderer | Keep HLS disabled in the first integration; require separate lifecycle and control proof. |
+The patch calls these functions from the pinned
+[uxplay.cpp](https://github.com/FDH2/UxPlay/blob/df67c212a433cf6dda3676dd40c097900d24e645/uxplay.cpp).
+It does not interpret ordinary logs as control messages.
 
-A small reviewed upstream patch is needed for typed lifecycle events, lazy media
-initialization and session identity. Emit through a private Unix socket, with
-peer credentials and bounded messages; do not parse logs as control.
-Normal AirPlay authentication/pairing remains upstream-owned.
+| Upstream callback | Native behavior |
+|---|---|
+| Connection, pairing and audio negotiation | No pipeline, power request or media session. |
+| `audio_process` without video | No GStreamer initialization or output session. |
+| `video_set_codec` | Accept H.264; reject H.265 in this mode. |
+| `video_process` | Require SPS/PPS and IDR, then require parser-confirmed dimensions and a keyframe before emitting media. |
+| `video_pause` / `video_resume` | Keep the same session; pause output and resume from a new IDR. |
+| `video_flush` | Keep the same ownership; wait for a new IDR. |
+| `conn_reset` / final `conn_destroy` | End only the current native session. |
 
-## Media transport contract to prove
+`-kodi <private-socket>` disables the display/audio renderer paths, cover art and
+HLS. Upstream remains responsible for AirPlay connection and pairing behavior.
+The mode postpones GStreamer initialization until actual accepted video. It has
+no periodic playback worker while idle. Idle CPU/RSS on the target has not yet
+been measured.
 
-The pinned
-[video renderer](https://github.com/FDH2/UxPlay/blob/df67c212a433cf6dda3676dd40c097900d24e645/renderers/video_renderer.c)
-uses `-vrtp` to bypass video decode and send H264/H265 through the corresponding
-RTP payloader. The
-[audio renderer](https://github.com/FDH2/UxPlay/blob/df67c212a433cf6dda3676dd40c097900d24e645/renderers/audio_renderer.c)
-uses `-artp` to decode audio to S16BE, 44100 Hz, stereo L16 RTP. Audio and video
-pipelines have separate base times; two UDP ports alone do not prove synchronization.
+## One clock and one media pipeline
 
-The first implementation should advertise only the codec it actually validates,
-starting with H264. Use loopback RTP and RTCP with a shared clock mapping and
-CNAME, explicit payload types and clock rates, and a single
-[`rtpbin`](https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpbin.html)
-receiver. Session metadata must carry the exact caps/SDP, ports and session ID.
-Prove sender-report timing against actual generated synchronized media before
-claiming A/V support. A single on-demand bridge should copy H264, encode the
-decoded audio to AAC-LC, and serve one bounded loopback HTTP MPEG-TS stream to
-Kodi. [`mpegtsmux`](https://gstreamer.freedesktop.org/documentation/mpegtsmux/mpegtsmux.html)
-supports these elementary streams. No video decoder, display sink or ALSA/Pulse
-output belongs in the receiver/bridge.
+The upstream audio and video callbacks both expose `ntp_time_remote` in
+nanoseconds. The renderer uses this shared source timeline directly and
+subtracts the first accepted video timestamp. Audio before this origin and
+backward timestamps are dropped. It does not create separate RTP clocks.
 
-The startup path currently creates GStreamer pipelines. The callback patch must
-defer media pipelines until actual media and leave only discovery/control idle.
-Share one Avahi provider with Kodi discovery. Measure idle CPU/RSS and open
-devices; do not infer negligible cost from headless operation.
+The on-demand pipeline copies H.264 through
+[`h264parse`](https://gstreamer.freedesktop.org/documentation/videoparsersbad/h264parse.html),
+decodes supported AAC input with `avdec_aac`, and encodes stereo 44.1 kHz
+AAC-LC with `avenc_aac`. Input CT4 supports ADTS or the negotiated raw AAC-LC
+configuration; CT8 uses the actual AirPlay AAC-ELD configuration `f8e85000`
+and 480-sample frames. The fixture proves this ELD input really decodes before
+claiming output AAC-LC support.
 
-## Power and media ownership boundary
+[`mpegtsmux`](https://gstreamer.freedesktop.org/documentation/mpegtsmux/mpegtsmux.html)
+produces one MPEG-TS timeline. `h264parse config-interval=-1` repeats SPS/PPS at
+IDR frames, and PAT/PMT repeat every 9,000 ticks of the muxer's 90 kHz clock.
+This lets a bounded relay retain or join useful media without needing the
+receiver's first packet forever. There is no video decoder, display sink,
+ALSA/Pulse output or global volume control in this pipeline.
 
-The installed `/kodi/fireplace` endpoint is fireplace-specific. It is not a
-generic AirPlay lease API and must not receive an AirPlay source or reuse a
-fireplace request ID. The controller owner must provide a distinct media-owner
-interface or an explicitly separate AirPlay adapter using the existing
-`script.source_to_pc` and `power_intent_revision` readiness contract.
+Input buffers are limited to two MiB, cached parameter sets to 64 KiB each,
+and appsrc queue admission is bounded. A slow or disconnected IPC consumer
+closes the native transport; it cannot accumulate an unbounded output queue.
+The owning supervisor is responsible for a controlled receiver restart after
+an IPC failure. An ordinary session end does not require a receiver restart.
 
-Only accepted actual video may request a fresh session. Discovery, pairing,
-handshake and audio-only traffic must make zero power or Player.Open calls.
-Superseding human media or power intent cancels AirPlay ownership. Stop, timeout
-and disconnect may affect only the exact owned media/session; they must not
-restore a revoked lease, stop unrelated playback, or change global volume/mute.
-The readiness snapshot and paired projector relationship remain authoritative.
+## Private protocol
 
-## Bounded native build and next proof
+The receiver connects to a mode-0600 Unix `SOCK_SEQPACKET` socket, checks its
+owner and the peer UID, and uses nonblocking sends. The relay also authenticates
+the exact child PID. Each new media session uses a `getrandom` 64-bit identifier,
+written as 16 lowercase hexadecimal characters in control messages.
 
-The workflow uses a genuine `ubuntu-24.04-arm` runner with a Debian trixie
-container, two CPUs, four GiB RAM and a 20-minute job deadline. It verifies the
-archive before extracting, compiles with X11 disabled and two jobs, and records
-the ELF architecture, dependency versions, source and binary hashes. It does
-not launch the receiver. The container tag is deliberately recorded as unpinned;
-a later deployable build must bind the resolved image and dependency versions.
+| Datagram | Content |
+|---|---|
+| `J` + JSON | `{"event":"idle","protocol":1}` before any media. |
+| `J` + JSON start | `event`, `protocol:1`, `session`, `video_codec:"h264"`, `audio_codec:"aac"` or `"none"`, and `audio_input_ct:4`, `8` or `0`. |
+| `T` + binary | Eight-byte big-endian session identifier followed by 188-byte MPEG-TS packets. |
+| `J` + JSON control | `event:"pause"`, `"resume"` or `"end"`, `protocol:1` and the exact `session`. |
 
-This scaffold has no tests that merely mirror source text. Next: implement the
-small callback/lazy-init patch and typed session contract, then run real native
-fixtures for RTP/RTCP synchronization, keyframe readiness, cancellation,
-reconnection and the no-wake cases. HLS remains unimplemented. Only after normal
-three-role review, native build/fixture evidence and a valid playback window may
-a disabled target artifact be considered for runtime acceptance.
+A `T` payload contains at most 60,160 bytes of media, for a maximum datagram
+size of 60,169 bytes. Every transport packet must have the MPEG-TS sync byte and
+no transport-error flag. START is emitted immediately before the first validated
+TS output, after parser-confirmed video readiness. A header-shaped NAL or audio
+packet alone cannot emit START. END is emitted at most once for a started session.
+
+The separately owned relay serves only a nonce-bound loopback URL of the form
+`http://127.0.0.1:8798/airplay/<session>.ts`. That URL is an immutable media
+identity; it is not a general remote URL admission path.
+
+## Power and ownership
+
+Discovery, pairing, handshake and audio-only traffic make no power or
+`Player.Open` requests. An accepted actual video session gets a distinct AirPlay
+media lease through the existing power-readiness and human-intent coordinator.
+It never reuses a fireplace lease or request ID.
+
+The HTTP adapter persists bounded one-hour session revocations. A delayed START
+cannot reacquire a stopped session, including after a process restart. A new
+human media or power intent invalidates old activation work. Stop, disconnect
+and timeout cleanup must prove the exact URL and lease before touching Kodi;
+unrelated playback and global volume/mute remain outside this contract.
+
+## Evidence and artifact completeness
+
+[Native run 46221235192](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/actions/runs/46221235192)
+on source `e63c997dd3e70f06f737397ad472b003273c8bc0` passed ten checks:
+actual idle receiver, audio-only callbacks, invalid H.264, parameter/delta-only
+video, pause/resume/flush, actual H.264 plus AAC-LC, actual H.264 plus AAC-ELD,
+and three Debian package-owner parsing regressions. Independent FFmpeg probing
+requires decoded video/audio frames, AAC-LC output and initial A/V timestamp
+difference below 100 ms. This generated fixture is not a real-phone UI test.
+
+That run exposed incomplete artifact upload from a multiline list of container
+paths. The current workflow packages one explicit directory instead and fails
+an otherwise successful build if any required native source or proof is absent.
+`artifact-manifest.json` records every included file's SHA-256, the exact source
+commit, completeness and whether native tests passed. `runtime-closure.json`
+records `ldd`, all required GStreamer plugin paths and exact Debian owners and
+versions. `native-tests.log` preserves the actual fixture results. The source
+archives, receiver, fixture binaries, source manifest, renderer, patch and
+receipt are mandatory components of a successful native artifact.
+
+Final acceptance requires the combined native-to-relay-to-HTTP fixture, the
+media-owner cancellation tests, normal review gates, package closure on the
+actual target, and a coordinated real-phone playback window. HLS, H.265 and
+standalone audio playback are outside this implementation.

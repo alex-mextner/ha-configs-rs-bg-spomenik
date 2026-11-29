@@ -6,6 +6,7 @@ on:
       - scripts/ci/uxplay-kodi-source.json
       - scripts/ci/prepare_airplay_eld_fixture.py
       - scripts/ci/record_airplay_runtime.py
+      - scripts/ci/package_airplay_artifact.py
       - scripts/host/airplay/**
       - tests/airplay/**
       - docs/uxplay-kodi-contract.md
@@ -182,11 +183,15 @@ jobs:
           PY
           python3 scripts/ci/record_airplay_runtime.py
       - name: Exercise the actual isolated receiver entrypoint
+        shell: bash
         env:
+          UXPLAY_OUTPUT: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}
           UXPLAY_BIN: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay
           UXPLAY_FIXTURE_BIN: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-kodi-fixture
           UXPLAY_ELD_ENCODER: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-eld-fixture
-        run: python3 -m unittest discover -s tests/airplay -p 'test_*.py' -v
+        run: |
+          set -Eeuo pipefail
+          python3 -m unittest discover -s tests/airplay -p 'test_*.py' -v 2>&1 | tee "$UXPLAY_OUTPUT/native-tests.log"
       - name: Record successful actual native callback verification
         env:
           UXPLAY_OUTPUT: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}
@@ -202,22 +207,16 @@ jobs:
                        aac_eld_decode_verified=True, actual_phone_ui_verified=False)
           receipt.write_text(json.dumps(value, indent=2) + "\n")
           PY
+      - name: Assemble complete native source and verification artifact
+        if: always()
+        env:
+          UXPLAY_OUTPUT: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 scripts/ci/package_airplay_artifact.py
       - name: Preserve native reference and private build diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uxplay-native-reference-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-kodi-fixture
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/build/uxplay-eld-fixture
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/runtime-closure.json
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay-source.tar.gz
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/fdk-aac-fixture-source.tar.gz
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/source-manifest.json
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/kodi_renderer.*
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/uxplay-kodi.patch
-            ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/receipt.json
-            /tmp/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}.log
+          path: ${{ runner.temp }}/uxplay-native-${{ github.run_id }}-${{ github.run_attempt }}/artifact
           if-no-files-found: error
           retention-days: 14
