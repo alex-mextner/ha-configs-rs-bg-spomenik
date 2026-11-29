@@ -146,13 +146,12 @@ class FireplaceEndpoints:
     def _validate_preference(self, payload: dict[str, Any]) -> None:
         """Validate the bounded catalog selector for a persistent preference."""
         source_id = payload.get("source_id")
-        if (
-            set(payload) - {"action", "source_id"}
-            or (source_id is not None
+        if set(payload) - {"action", "source_id"} or (
+            source_id is not None
             and (
                 not isinstance(source_id, str)
                 or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", source_id) is None
-            ))
+            )
         ):
             error_message = "invalid_fireplace_action"
             raise self.invalid_input(error_message)
