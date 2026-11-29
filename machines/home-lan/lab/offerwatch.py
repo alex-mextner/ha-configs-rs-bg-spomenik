@@ -5,6 +5,7 @@ changes: '<epoch seconds> <server,server|none>'. The timestamps are the client-v
 Reuses the DISCOVER builder and OFFER parser of home-lan (/usr/local/sbin/home-lan), so it tests what the scorer's
 probe sees.
 """
+
 import importlib.machinery
 import importlib.util
 import select

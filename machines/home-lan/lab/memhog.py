@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Lab memory pressure: random reads over a file much larger than the container's memory limit (page-cache thrash)."""
+
 import mmap
 import os
 import random

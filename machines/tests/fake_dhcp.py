@@ -26,6 +26,14 @@ while True:
             continue
         head = struct.pack("!BBBBI", 2, 1, 6, 0, struct.unpack("!I", data[4:8])[0])
         yiaddr = socket.inet_aton("10.77.0.200")
-        body = head + data[8:16] + yiaddr + b"\0" * 8 + data[28:44] + b"\0" * 192 + bytes([99, 130, 83, 99])
+        body = (
+            head
+            + data[8:16]
+            + yiaddr
+            + b"\0" * 8
+            + data[28:44]
+            + b"\0" * 192
+            + bytes([99, 130, 83, 99])
+        )
         body += bytes([53, 1, 2, 54, 4]) + socket.inet_aton(server) + bytes([255])
         sock.sendto(body, addr)

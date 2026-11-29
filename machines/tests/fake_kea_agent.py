@@ -42,7 +42,11 @@ def update_leases(command: dict) -> tuple[int, str]:
     known = any(item["ip-address"] == address for item in items)
     if command["command"] == "lease4-add" and known:
         return 1, f"IPv4 lease already exists for {address}"
-    added.write_text(json.dumps([*[i for i in items if i["ip-address"] != address], command["arguments"]]))
+    added.write_text(
+        json.dumps(
+            [*[i for i in items if i["ip-address"] != address], command["arguments"]]
+        )
+    )
     return 0, "ok"
 
 
@@ -51,7 +55,11 @@ def answer(command: dict) -> tuple[int, str, dict]:
     name = command["command"]
     if name == "lease4-get-all":
         leases = state / "leases.json"
-        return 0, "ok", {"leases": json.loads(leases.read_text()) if leases.exists() else []}
+        return (
+            0,
+            "ok",
+            {"leases": json.loads(leases.read_text()) if leases.exists() else []},
+        )
     if name in {"lease4-add", "lease4-update"}:
         result, text = update_leases(command)
         return result, text, {}
@@ -60,12 +68,18 @@ def answer(command: dict) -> tuple[int, str, dict]:
     if name == "config-get":
         saved = state / "config-set.json"
         passive = {"Dhcp4": {"interfaces-config": {"interfaces": []}}}
-        return 0, "ok", json.loads(saved.read_text())["arguments"] if saved.exists() else passive
+        return (
+            0,
+            "ok",
+            json.loads(saved.read_text())["arguments"] if saved.exists() else passive,
+        )
     return 0, "ok", {}
 
 
 class Handler(BaseHTTPRequestHandler):
-    def reply(self, status: int, body: bytes = b"", headers: tuple[tuple[str, str], ...] = ()) -> None:
+    def reply(
+        self, status: int, body: bytes = b"", headers: tuple[tuple[str, str], ...] = ()
+    ) -> None:
         self.send_response(status)
         for key, value in headers:
             self.send_header(key, value)
@@ -76,14 +90,22 @@ class Handler(BaseHTTPRequestHandler):
         command = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if not authorized(self.headers.get("Authorization")):
             log_command("401 " + command["command"])
-            self.reply(401, headers=(("WWW-Authenticate", 'Basic realm="home-lan"'), ("Content-Length", "0")))
+            self.reply(
+                401,
+                headers=(
+                    ("WWW-Authenticate", 'Basic realm="home-lan"'),
+                    ("Content-Length", "0"),
+                ),
+            )
             return
         log_command(command["command"])
         if (state / "down").exists():
             self.reply(500)
             return
         result, text, arguments = answer(command)
-        body = json.dumps([{"result": result, "text": text, "arguments": arguments}]).encode()
+        body = json.dumps(
+            [{"result": result, "text": text, "arguments": arguments}]
+        ).encode()
         self.reply(200, body, (("Content-Length", str(len(body))),))
 
     def log_message(self, *_args):
