@@ -106,6 +106,15 @@ def without_idr(access_unit: bytes) -> bytes:
     return b"".join(chunks)
 
 
+def pipeline_error_events(mode: str) -> list[tuple[int, int, bytes]]:
+    """Post real bus errors after distinct periodic source keyframes."""
+    count = 5 if mode == "repeated_pipeline_error" else 1
+    return [
+        (ANCHOR + second * 1_000_000_000 + 350_000_000, 6, b"")
+        for second in range(count)
+    ]
+
+
 def fixture_events(
     events: list[tuple[int, int, bytes]], mode: str
 ) -> list[tuple[int, int, bytes]]:
@@ -119,8 +128,8 @@ def fixture_events(
         events.append((ANCHOR + 349_000_000, 7, b""))
     elif mode == "repeat_codec":
         events.append((ANCHOR + 350_000_000, 8, b""))
-    elif mode == "pipeline_error":
-        events.append((ANCHOR + 350_000_000, 6, b""))
+    elif mode in {"pipeline_error", "repeated_pipeline_error"}:
+        events.extend(pipeline_error_events(mode))
     elif mode == "video_only":
         events = [event for event in events if event[1] != 2]
     return events
@@ -128,7 +137,7 @@ def fixture_events(
 
 def make_fixture(folder: Path, mode: str = "mirror") -> Path:
     """Generate our own moving video and audible tone for the actual codecs."""
-    duration = "6" if mode == "delayed_join" else "2"
+    duration = "6" if mode in {"delayed_join", "repeated_pipeline_error"} else "2"
     keyint = 120 if mode in {"late_audio", "late_eld", "repeat_codec"} else 30
     video = checked(
         [
@@ -351,6 +360,15 @@ class CallbackMediaTests(unittest.TestCase):
         streams = self.probe_transport(recovered)
         self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 25)
         self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 30)
+
+    def test_repeated_pipeline_errors_have_a_finite_connection_budget(self) -> None:
+        """Five real bus errors may not reopen Kodi on every later keyframe."""
+        events, _ = self.capture("repeated_pipeline_error")
+        starts = [event for event in events if event["event"] == "start"]
+        ends = [event for event in events if event["event"] == "end"]
+        self.assertEqual(len(starts), 3, events)
+        self.assertEqual(len(ends), 3, events)
+        self.assertEqual(len({event["session"] for event in starts}), 3)
 
     def test_audio_only_does_not_start_a_video_session(self) -> None:
         """Audio negotiation and packets must never acquire the projector."""

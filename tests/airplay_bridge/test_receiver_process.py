@@ -65,6 +65,9 @@ class IntentServer(http.server.ThreadingHTTPServer):
         self.start_entered = threading.Event()
         self.release_start = threading.Event()
         self.release_start.set()
+        self.stop_entered = threading.Event()
+        self.release_stop = threading.Event()
+        self.release_stop.set()
 
 
 class IntentHandler(http.server.BaseHTTPRequestHandler):
@@ -94,6 +97,9 @@ class IntentHandler(http.server.BaseHTTPRequestHandler):
             self.connection.sendall(b"INVALID RESPONSE\r\n\r\n")
             self.close_connection = True
             return
+        if failure == "delayed_stop":
+            self.server.stop_entered.set()
+            self.server.release_stop.wait(3)
         status = "cancelled" if body["operation"] == "stop" else self.server.status
         if failure == "malformed_status":
             status = []
@@ -189,6 +195,7 @@ class ReceiverProcessTests(unittest.TestCase):
                 self.process.kill()
                 self.process.wait(5)
         self.host.release_start.set()
+        self.host.release_stop.set()
 
     def _connect_control(self) -> None:
         def ready() -> socket.socket | bool:
@@ -382,6 +389,35 @@ class ReceiverProcessTests(unittest.TestCase):
         self.send("pause", OTHER)
         wait_until(lambda: self.operations("pause"))
         self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+
+    def test_exhausted_stop_is_rechecked_and_cleared_only_after_real_ack(self) -> None:
+        """A recovered adapter frees uncertain capacity without restarting the relay."""
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        self.host.failures[(NONCE, "stop")] = "http_error"
+        self.send("end")
+        wait_until(lambda: self._health().get("host_stop_unconfirmed") == 1, timeout=10)
+        self.assertEqual(len(self.operations("stop")), 4)
+        self.start(OTHER)
+        self.data(session=OTHER)
+        wait_until(lambda: len(self.operations("start")) == 2)
+        self.host.release_stop.clear()
+        self.host.failures[(NONCE, "stop")] = "delayed_stop"
+        self.assertTrue(self.host.stop_entered.wait(70))
+        self.assertEqual(self._health()["host_stop_unconfirmed"], 1)
+        attempts = [
+            at
+            for action, at in self.host.action_times
+            if action["operation"] == "stop" and action["session_id"] == NONCE
+        ]
+        self.assertEqual(len(attempts), 5)
+        self.assertGreaterEqual(attempts[-1] - attempts[-2], 59)
+        self.host.release_stop.set()
+        wait_until(lambda: self._health().get("host_stop_unconfirmed") == 0)
+        self.assertEqual(self._health()["host_stop_pending"], 0)
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+        self.assertEqual(self._health()["state"], "streaming")
 
     def test_accepted_stop_is_not_treated_as_a_revocation_acknowledgement(self) -> None:
         self.start()
