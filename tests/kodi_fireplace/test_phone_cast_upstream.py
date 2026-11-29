@@ -178,9 +178,8 @@ class PinnedPhoneReceiverTests(unittest.TestCase):
         self.assertEqual(request.start_seconds, 12)
         stream.close.assert_called_once()
 
-    def test_fresh_pair_grant_allows_first_explicit_bootstrap_play(self) -> None:
+    def test_bootstrap_is_dropped_before_the_first_live_play(self) -> None:
         command = self.command(7, "setPlaylist", {"videoId": "L_LUpnjgPso"})
-        self.dispatcher.mark_pairing("fresh-connection")
         self.backend.start.assert_not_called()
         self.dispatcher.handle("fresh-connection", [command], bootstrap=True)
         self.backend.start.assert_not_called()

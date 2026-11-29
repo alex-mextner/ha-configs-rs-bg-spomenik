@@ -135,12 +135,9 @@ class LanHttpServer(ThreadingHTTPServer):
 class PairingApp:
     """Use upstream DIAL pairing without allowing discovery to wake playback."""
 
-    def __init__(
-        self, receiver: Any, dispatcher: CommandDispatcher, backend: CastBackend
-    ) -> None:
+    def __init__(self, receiver: Any, backend: CastBackend) -> None:
         """Keep registration and playback ownership separate."""
         self.receiver = receiver
-        self.dispatcher = dispatcher
         self.backend = backend
 
     @property
@@ -160,15 +157,9 @@ class PairingApp:
     def launch(self, form: dict[str, str]) -> bool:
         """Register a phone only when the actual backend and Lounge are ready."""
         session = self.receiver.session
-        connection = session.sid
         if not self.backend.ready() or not session.online:
             return False
-        if not self.receiver.launch(form):
-            return False
-        # A fresh selection can race with bind completion; mark only the same SID.
-        if connection and session.sid == connection:
-            self.dispatcher.mark_pairing(connection)
-        return True
+        return self.receiver.launch(form)
 
     def stop(self) -> None:
         """DIAL disconnect does not stop unrelated media or power the room down."""
@@ -202,7 +193,7 @@ class ReceiverRuntime:
             self.player,
             CommandJournal(self.state / "commands.json"),
         )
-        self.app = PairingApp(self.receiver, self.dispatcher, backend)
+        self.app = PairingApp(self.receiver, backend)
         self.worker = upstream.lounge.LoungeWorker(
             self.session,
             lambda commands: self._enqueue(

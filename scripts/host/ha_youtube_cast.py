@@ -14,7 +14,6 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol
 from uuid import UUID, uuid5
 
@@ -29,7 +28,6 @@ MAX_CONNECTIONS = 64
 MAX_COMMAND_SEQUENCE = 2**53
 MAX_CONNECTION_ID = 512
 START_TIMEOUT = 180
-PAIRING_WINDOW = 30
 PRIVATE_MODE = 0o600
 PLAYING, PAUSED, LOADING, STOPPED = 1, 2, 3, 4
 Phase = Literal[
@@ -288,10 +286,13 @@ class GuardedPlayer:
         """Cancel pending work and stop only an exactly matched owned item."""
         if self.request is None:
             return
-        self._control("stop")
-        self.backend.cancel(self.request)
+        request = self.request
         self.stop_requested = True
-        self.cancellation_requested = True
+        try:
+            self._control("stop")
+        finally:
+            self.cancellation_requested = True
+            self.backend.cancel(request)
 
     def status(self) -> tuple[int, float, float]:
         """Report no foreign video's position to the phone."""
@@ -372,7 +373,7 @@ class GuardedPlayer:
     def _finished(self, receiver: Any, phase: Phase) -> None:
         previous = self.request
         was_owned = self.file_sha256 is not None
-        if self.stop_requested and phase == "failed":
+        if self.stop_requested and phase in {"failed", "ended"}:
             phase = "stopped"
         if previous is not None:
             self.backend.cancel(previous)
@@ -500,23 +501,6 @@ class CommandDispatcher:
         self.player = player
         self.journal = journal
         self.connection_id: str | None = None
-        self.pairing: tuple[str, float] | None = None
-        self.pairing_lock = Lock()
-
-    def mark_pairing(self, connection_id: str) -> None:
-        """Record successful fresh pairing on this already online connection."""
-        with self.pairing_lock:
-            self.pairing = (connection_id, time.monotonic() + PAIRING_WINDOW)
-
-    def _fresh_pair_play(self, connection_id: str, name: str) -> bool:
-        with self.pairing_lock:
-            if name not in ("setPlaylist", "play") or self.pairing is None:
-                return False
-            paired, until = self.pairing
-            if paired != connection_id or time.monotonic() > until:
-                return False
-            self.pairing = None
-            return True
 
     def handle(
         self,

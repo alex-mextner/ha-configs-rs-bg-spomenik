@@ -50,6 +50,46 @@ def read_ha_token(path: Path) -> str:
     return token
 
 
+class ConfiguredPower:
+    """Require current private HA auth for admission, independently of cleanup."""
+
+    def __init__(self, path: Path, factory: Callable[..., Any]) -> None:
+        """Retain configuration without requiring an optional credential at import."""
+        self.path, self.factory = path, factory
+        self.token = None
+        self.gate = None
+
+    def _current(self) -> Any:
+        token = read_ha_token(self.path)
+        if self.gate is None or token != self.token:
+            self.gate = self.factory(token)
+            self.token = token
+        return self.gate
+
+    def ready(self) -> bool:
+        """Fail new admission closed while keeping exact owned cleanup available."""
+        try:
+            return self._current().ready() is True
+        except (OSError, ValueError, TypeError):
+            return False
+
+    def snapshot(self, deadline: float) -> Any:
+        """Read current power only with the configured credential."""
+        return self._current().snapshot(deadline)
+
+    def refresh(self, deadline: float) -> Any:
+        """Refresh unavailable power through the established authority."""
+        return self._current().refresh(deadline)
+
+    def wake_if_current(
+        self, before: str, deadline: float, *, may_dispatch: Callable[[], bool]
+    ) -> Any:
+        """Preserve the actual power gate's final dispatch predicate."""
+        return self._current().wake_if_current(
+            before, deadline, may_dispatch=may_dispatch
+        )
+
+
 def fireplace_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Validate before any admission, preserving the existing request ID format."""
     if (
@@ -146,10 +186,9 @@ class PhoneBridge:
         delivery = getattr(controller, "delivery_identities", None)
         if not callable(identity) or not callable(cancel) or not callable(delivery):
             reject("fireplace_cancellation_unbound")
-        token = read_ha_token(self.directory / "ha-token")
         coordinator = MediaIntentCoordinator(
             self.directory / "media-intent.json",
-            self.power_factory(token),
+            ConfiguredPower(self.directory / "ha-token", self.power_factory),
             self._native_rpc,
             fireplace_identity=identity,
             cancel_fireplace=cancel,
@@ -214,21 +253,31 @@ class PhoneBridge:
         self.coordinator.native_event(payload, time.monotonic() + BINDING_TIMEOUT)
         return {"protocol": PROTOCOL_VERSION, "accepted": True}
 
+    def _fence_fireplace_stop(self) -> None:
+        """Revoke pending admission without making an owned Stop depend on HA."""
+        try:
+            with self.lock:
+                if self.coordinator is None and self.coordinated():
+                    self._bind()
+                if self.coordinator is not None:
+                    self.coordinator.admit_fireplace_stop(
+                        time.monotonic() + BINDING_TIMEOUT
+                    )
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            LOG.warning("stop admission fence failed type=%s", type(error).__name__)
+
     def fireplace(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Admit an explicit fireplace start before its existing controller runs."""
-        if (
-            payload.get("action") not in ("start", "next", "stop")
-            or not self.coordinated()
-        ):
+        """Admit new media; preserve the controller's exact cleanup on Stop."""
+        if payload.get("action") not in ("start", "next", "stop"):
             return self.original_fireplace(payload)
-        payload = fireplace_payload(payload)
-        self.media()
-        if payload["action"] in ("start", "next"):
-            self.coordinator.admit_fireplace(
+        if payload["action"] == "stop":
+            payload = fireplace_payload(payload)
+            self._fence_fireplace_stop()
+        elif self.coordinated():
+            payload = fireplace_payload(payload)
+            self.media().admit_fireplace(
                 payload["request_id"], time.monotonic() + BINDING_TIMEOUT
             )
-        else:
-            self.coordinator.admit_fireplace_stop(time.monotonic() + BINDING_TIMEOUT)
         return self.original_fireplace(payload)
 
     def close(self) -> None:
@@ -256,6 +305,25 @@ class PhoneBridge:
             if isinstance(file, str) and file:
                 coordinator.observe_native_file(digest(file.split("|", 1)[0]))
 
+    def _fireplace_dispatch_bound(self, method: str) -> bool:
+        """Resolve admission before dispatch, with independent owned cleanup."""
+        cleanup = method in {"Player.Stop", "Player.SetRepeat"}
+        try:
+            coordinated = self.coordinated()
+        except (OSError, ValueError, TypeError, KeyError):
+            if not cleanup:
+                raise
+            coordinated = True
+        if not coordinated:
+            return False
+        if cleanup:
+            with self.lock:
+                if self.coordinator is None:
+                    self._bind()
+        else:
+            self.media()
+        return True
+
     def fireplace_rpc(
         self, method: str, params: dict[str, Any], deadline: float
     ) -> Any:
@@ -267,12 +335,13 @@ class PhoneBridge:
             except (OSError, ValueError, TypeError, KeyError) as error:
                 LOG.warning("delivery observation failed type=%s", type(error).__name__)
             return result
-        if not self.coordinated():
-            return self.raw_rpc(method, params, deadline)
         try:
-            self.media()
-        except CastRejected as error:
-            raise self.not_dispatched(str(error)) from error
+            coordinated = self._fireplace_dispatch_bound(method)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            message = "media_admission_unavailable"
+            raise self.not_dispatched(message) from error
+        if not coordinated:
+            return self.raw_rpc(method, params, deadline)
         try:
             return self.coordinator.fireplace_rpc(method, params, deadline)
         except MediaNotDispatched as error:

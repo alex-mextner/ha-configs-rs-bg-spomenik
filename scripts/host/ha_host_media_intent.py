@@ -82,6 +82,7 @@ class MediaIntentCoordinator(AirplayIntent):
         self.lock = threading.RLock()
         self.record = None
         self._airplay_admissions = {}
+        self._legacy_fireplace_stop = None
         self.valid = True
         try:
             parent = path.parent.lstat()
@@ -663,7 +664,7 @@ class MediaIntentCoordinator(AirplayIntent):
         remaining(deadline)
         previous = None
         with self.lock:
-            if not self.ready():
+            if not self.valid:
                 reject("backend_not_ready")
             if self.record and self.record["owner"] in {"cast", "airplay"}:
                 if self.record["owner"] == "cast":
@@ -683,10 +684,10 @@ class MediaIntentCoordinator(AirplayIntent):
         with self.lock:
             try:
                 remaining(deadline)
-                if (
-                    method not in FIREPLACE_ACTORS
-                    or not self.ready()
-                    or not self.record
+                if method not in FIREPLACE_ACTORS:
+                    reject("media_intent_changed")
+                if method in {"Player.Open", "Player.PlayPause"} and (
+                    not self.ready() or not self.record
                 ):
                     reject("media_intent_changed")
                 if method == "Player.Open":
@@ -697,10 +698,23 @@ class MediaIntentCoordinator(AirplayIntent):
             except CastRejected as error:
                 raise MediaNotDispatched(str(error)) from error
             result = self.raw_rpc(method, params, deadline)
-            if method == "Player.Stop" and self._native_hash(deadline) is None:
+            self._record_fireplace_cleanup(row, method, deadline)
+            return result
+
+    def _record_fireplace_cleanup(
+        self, row: dict[str, Any] | None, method: str, deadline: float
+    ) -> None:
+        """Record a confirmed owned Stop separately from admission authorization."""
+        if method == "Player.Stop" and self._native_hash(deadline) is None:
+            if any(item is row for item in self._deliveries()):
+                self.confirmed_stop_baseline(row, None)
                 row["phase"] = "stopped"
                 self._save()
-            return result
+            else:
+                row["phase"] = "stopped"
+                self._legacy_fireplace_stop = row
+        elif method == "Player.SetRepeat":
+            self._legacy_fireplace_stop = None
 
     def _prepare_fireplace_cleanup(
         self, identities: list[dict[str, Any]], method: str, deadline: float
@@ -717,13 +731,65 @@ class MediaIntentCoordinator(AirplayIntent):
             None,
         )
         if row is None:
-            reject("media_intent_changed")
-        self._delivery_power(row, deadline)
+            return self._legacy_fireplace_cleanup(identities, actual, method)
+        if method == "Player.PlayPause":
+            self._delivery_power(row, deadline)
         if actual is not None:
             row["matched"] = True
             row["phase"] = "stopping" if method == "Player.Stop" else "observed"
             self._save()
         return row
+
+    def _legacy_fireplace_cleanup(
+        self, identities: list[dict[str, Any]], actual: str | None, method: str
+    ) -> dict[str, Any]:
+        """Use the controller's durable ownership, without creating admission."""
+        if method not in {"Player.Stop", "Player.SetRepeat"}:
+            reject("media_intent_changed")
+        stopped = self._legacy_fireplace_stop
+        if stopped is not None and self._fireplace_cleanup_matches(
+            stopped, identities, actual, method
+        ):
+            return stopped
+        for source in identities:
+            row = self._legacy_cleanup_identity(source, actual, method)
+            if row is not None:
+                return row
+        return reject("media_intent_changed")
+
+    @staticmethod
+    def _legacy_cleanup_identity(
+        source: dict[str, Any], actual: str | None, method: str
+    ) -> dict[str, Any] | None:
+        """Require an exact active file or a correlated native EOF, never idle alone."""
+        hashes = [
+            value
+            for value in (source.get("file_hash"), source.get("open_hash"))
+            if isinstance(value, str) and DIGEST.fullmatch(value)
+        ]
+        identity = source.get("request_id")
+        intent = source.get("intent_id")
+        if any(
+            not isinstance(value, str) or not REQUEST_ID.fullmatch(value)
+            for value in (identity, intent)
+        ):
+            return None
+        active = source.get("phase") == "active" and actual in hashes
+        ended = (
+            actual is None
+            and method == "Player.SetRepeat"
+            and source.get("phase") == "ended"
+            and bool(hashes)
+        )
+        if not active and not ended:
+            return None
+        return {
+            "owner": "fireplace",
+            "request": {"request_id": identity, "intent_id": intent},
+            "hashes": hashes,
+            "matched": True,
+            "phase": "ended" if ended else "observed",
+        }
 
     @staticmethod
     def _fireplace_cleanup_matches(

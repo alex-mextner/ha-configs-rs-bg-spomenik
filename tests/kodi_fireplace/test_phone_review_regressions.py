@@ -210,16 +210,19 @@ class BackendLifecycleReview(host_fixture.HostBackendTests):
         request = self.activate()
         proof = self.controller.observe(request).proof
         original = self.host.mutate
+        injected = []
 
-        def outage(*args: Any) -> Any:
+        def outage(*args: Any, **kwargs: Any) -> Any:
             if args[3] == "Player.Stop":
+                injected.append(args[3])
                 message = "fixture transport unavailable"
                 raise OSError(message)
-            return original(*args)
+            return original(*args, **kwargs)
 
         self.host.mutate = outage
         with suppress(OSError):
             self.controller.control(request, proof.file_sha256, "stop", None)
+        self.assertTrue(injected, "the intended transport outage was not exercised")
         row = self.controller.record["active"]
         self.assertIsNotNone(row)
         self.assertEqual(self.controller.observe(request).phase, "pending")
@@ -253,12 +256,11 @@ class PlayerLifecycleReview(player_fixture.PhoneCastTests):
         self.receiver.on_volume_changed.assert_called_once()
         self.assertEqual(self.receiver.on_volume_changed.call_args.args, (25, False))
 
-    def test_review_later_pairing_cannot_authorize_queued_bootstrap(self) -> None:
+    def test_review_bootstrap_cannot_authorize_a_queued_mutation(self) -> None:
         journal = cast.CommandJournal(self.state / "journal.json")
         dispatcher = cast.CommandDispatcher(self.receiver, self.player, journal)
         old = Mock(code=1, name="setPlaylist")
         old.name = "setPlaylist"
-        dispatcher.mark_pairing("same-connection")
         dispatcher.handle("same-connection", [old], bootstrap=True)
         self.receiver.handle.assert_not_called()
 
