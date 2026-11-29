@@ -84,9 +84,9 @@ class CastManifestTests(unittest.TestCase):
 
     def test_modified_manifest_and_noncanonical_query_fail_closed(self) -> None:
         directory = self.attempt(self.pending)
-        directory.joinpath("manifest.mpd").write_bytes(b"modified")
-        with self.assertRaises(cast.CastRejected):
+        self.assertTrue(
             prepare.read_manifest(self.state, {"request_id": [self.pending]})
+        )
         for query in (
             {"request_id": [self.pending.upper()]},
             {"request_id": [self.pending, self.pending]},
@@ -94,6 +94,9 @@ class CastManifestTests(unittest.TestCase):
         ):
             with self.subTest(query=query), self.assertRaises(cast.CastRejected):
                 prepare.read_manifest(self.state, query)
+        directory.joinpath("manifest.mpd").write_bytes(b"modified")
+        with self.assertRaises(cast.CastRejected):
+            prepare.read_manifest(self.state, {"request_id": [self.pending]})
 
     def test_count_and_age_cleanup_preserve_active_pending_and_unknown(self) -> None:
         active = self.attempt(self.active, old=True)

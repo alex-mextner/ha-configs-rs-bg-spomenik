@@ -127,6 +127,28 @@ class NativeGuardCases(unittest.TestCase):
             [call[0] for call in self.reads],
         )
 
+    def test_matching_native_item_accepts_each_public_control(self) -> None:
+        for method, params in (
+            ("Player.Seek", {"playerid": 1, "value": {"time": backend.kodi_time(10)}}),
+            ("Player.Stop", {"playerid": 1}),
+            ("Application.SetVolume", {"volume": 20}),
+            ("Application.SetMute", {"mute": False}),
+        ):
+            with self.subTest(method=method):
+                self.reads.clear()
+                self.host.mutate(
+                    self.request,
+                    self.lease,
+                    self.expected,
+                    method,
+                    params,
+                    deadline=self.deadline,
+                )
+                self.assertEqual(
+                    (method, self.expected, params), self.coordinator.calls[-1]
+                )
+                self.assertIn("Player.GetItem", [name for name, *_ in self.reads])
+
     def test_foreign_file_blocks_pause_seek_stop_and_global_sound_controls(
         self,
     ) -> None:
@@ -139,6 +161,7 @@ class NativeGuardCases(unittest.TestCase):
             ("Application.SetMute", {"mute": False}),
         )
         for method, params in controls:
+            self.reads.clear()
             with self.subTest(method=method), self.assertRaises(cast.CastRejected):
                 self.host.mutate(
                     self.request,
@@ -148,6 +171,7 @@ class NativeGuardCases(unittest.TestCase):
                     params,
                     deadline=self.deadline,
                 )
+            self.assertIn("Player.GetItem", [name for name, *_ in self.reads])
         self.assertEqual(["claim"], [call[0] for call in self.coordinator.calls])
 
     def test_new_intent_during_native_read_blocks_mutation(self) -> None:
@@ -210,6 +234,31 @@ class NativeGuardCases(unittest.TestCase):
                 params,
                 deadline=self.deadline,
             )
+
+    def test_open_rejects_another_request_alias_or_repeat_options(self) -> None:
+        original = {
+            "item": {"file": backend.adapter_url(self.request.request_id)},
+            "options": {"resume": backend.kodi_time(0), "repeat": "off"},
+        }
+        changes = (
+            {"item": {"file": backend.adapter_url(str(uuid4()))}},
+            {"item": {"file": backend.adapter_url(self.request.request_id) + "&x=1"}},
+            {"item": {"file": backend.manifest_url(self.request.request_id)}},
+            {"options": {**original["options"], "repeat": "one"}},
+            {"options": {**original["options"], "repeat": "all"}},
+            {"options": {**original["options"], "unexpected": True}},
+        )
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(cast.CastRejected):
+                self.host.mutate(
+                    self.request,
+                    self.lease,
+                    None,
+                    "Player.Open",
+                    original | change,
+                    deadline=self.deadline,
+                )
+        self.assertEqual(["claim"], [call[0] for call in self.coordinator.calls])
 
     def test_read_transport_rejects_actor_methods(self) -> None:
         with self.assertRaises(cast.CastRejected):

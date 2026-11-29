@@ -56,6 +56,7 @@ class PhoneHttpTests(unittest.TestCase):
                 ("POST", "/legacy"): self.action,
             },
             "BODY_ROUTES": {
+                ("POST", "/kodi/airplay"),
                 ("POST", "/kodi/cast"),
                 ("POST", "/kodi/cast/event"),
                 ("POST", "/legacy"),
@@ -106,6 +107,20 @@ class PhoneHttpTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["error"], "forbidden")
         self.action.assert_not_called()
 
+    def test_all_phone_get_and_event_routes_require_the_existing_token(self) -> None:
+        for method, route, payload in (
+            ("GET", "/kodi/cast/capabilities", None),
+            ("GET", "/kodi/cast/manifest?request_id=contract-request", None),
+            ("POST", "/kodi/cast/event", b"{}"),
+        ):
+            with self.subTest(route=route):
+                handler = Mock()
+                self.host["ROUTES"][(method, route.split("?", 1)[0])] = handler
+                status, _, body = self.request(method, route, payload, authorized=False)
+                self.assertEqual(status, 403)
+                self.assertEqual(json.loads(body)["error"], "forbidden")
+                handler.assert_not_called()
+
     def test_capabilities_acknowledges_unbound_state_without_claiming_ready(
         self,
     ) -> None:
@@ -152,6 +167,7 @@ class PhoneHttpTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(body, b"<MPD/>")
         self.assertEqual(self.audit.call_args.kwargs["route"], "/kodi/cast/manifest")
+        self.assertNotIn("contract-request", repr(self.audit.call_args))
 
     def test_existing_nonobject_body_error_contract_is_preserved(self) -> None:
         status, _, _ = self.request("POST", "/legacy", b"[]")
@@ -175,6 +191,7 @@ class PhoneHttpTests(unittest.TestCase):
         self.assertEqual(
             json.loads(body), {"ok": True, "status": "pending", "session_id": identity}
         )
+        self.action.assert_called_once_with(json.loads(payload))
         self.action.reset_mock()
         status, _, _ = self.request("POST", "/kodi/airplay", payload, authorized=False)
         self.assertEqual(status, 403)

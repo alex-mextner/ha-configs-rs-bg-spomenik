@@ -49,6 +49,39 @@ class NativeBackendReviewTests(unittest.TestCase):
         )
         self.assertEqual(fixture.host.speed, 0)
 
+    def test_malformed_native_objects_remain_pending_without_losing_ownership(
+        self,
+    ) -> None:
+        fixture = self.fixture
+        request = fixture.activate()
+        original = fixture.host.rpc
+        cases = (
+            ("Player.GetItem", "item", []),
+            ("Player.GetProperties", "time", []),
+            ("Player.GetProperties", "totaltime", []),
+            ("Player.GetProperties", "currentvideostream", ["invalid"]),
+            ("Player.GetProperties", "currentaudiostream", ["invalid"]),
+            ("Application.GetProperties", None, []),
+        )
+        for selected, field, value in cases:
+            with self.subTest(method=selected, field=field):
+
+                def malformed(
+                    method, params, deadline, *, case=(selected, field, value)
+                ) -> Any:
+                    selected, field, value = case
+                    result = original(method, params, deadline)
+                    if method != selected:
+                        return result
+                    return value if field is None else {**result, field: value}
+
+                with patch.object(fixture.host, "rpc", side_effect=malformed):
+                    self.assertEqual(
+                        fixture.controller.observe(request).phase, "pending"
+                    )
+                self.assertIsNotNone(fixture.controller.record["active"])
+        self.assertEqual(fixture.controller.observe(request).phase, "playing")
+
     def test_superseded_active_row_revokes_its_adapter_selection(self) -> None:
         fixture = self.fixture
         request = fixture.activate()

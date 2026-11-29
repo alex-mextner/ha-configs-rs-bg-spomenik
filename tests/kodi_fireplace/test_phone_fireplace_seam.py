@@ -192,9 +192,16 @@ class PublicPreparationCancellationTests(rotation_fixture.FixtureBase):
         controller = self.multi(resolver=resolver)
         thread, _ = self.start_background(controller, "cancelled")
         self.assertTrue(entered.wait(1))
-        controller.cancel_preparation(controller.preparation_identity())
-        thread.join(timeout=2)
+        self.assertTrue(
+            controller.cancel_preparation(controller.preparation_identity())
+        )
+        generation_path = self.root / "youtube/current-request.json"
+        self.assertTrue(
+            json.loads(generation_path.read_text())["preparation_cancelled"]
+        )
         release.set()
+        thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
         proof = controller.start("fresh-explicit")
         self.assertEqual(proof["state"], "playing")
         generation = json.loads(

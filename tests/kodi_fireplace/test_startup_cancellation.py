@@ -183,5 +183,6 @@ class StartupCancellationTests(unittest.TestCase):
         self.host.run = run
         self.host.stop_kodi()
         self.assertEqual(calls[:2], ["media-fenced", "fireplace-fenced"])
+        self.assertIn("unit-read-or-stop", calls[2:])
         self.host._PHONE.cancel_media_intent.assert_called_once_with()
         self.host._fireplace_endpoints.cancel_for_power.assert_called_once_with()

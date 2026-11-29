@@ -292,7 +292,14 @@ class SharedMediaIntentTests(unittest.TestCase):
             "session_id": self.request.session_id,
             "file_sha256": expected,
         }
+        with self.assertRaises(cast.CastRejected):
+            self.coordinator.native_event(event, self.deadline)
+        self.assertFalse(self.coordinator.ended(self.request, expected))
         self.native.file = None
+        for wrong in ({"session_id": str(uuid4())}, {"file_sha256": "0" * 64}):
+            with self.subTest(wrong=wrong), self.assertRaises(cast.CastRejected):
+                self.coordinator.native_event(event | wrong, self.deadline)
+            self.assertFalse(self.coordinator.ended(self.request, expected))
         self.coordinator.native_event(event, self.deadline)
         self.assertTrue(self.coordinator.ended(self.request, expected))
         self.assertFalse(
@@ -341,13 +348,12 @@ class SharedMediaIntentTests(unittest.TestCase):
         self.assertEqual([True], acquired)
 
     def test_captured_old_preparation_cannot_cancel_a_newer_one(self) -> None:
-        original = self.coordinator.cancel_fireplace
-
-        def changed(expected) -> None:
+        def captured() -> str:
+            previous = self.preparation_id
             self.preparation_id = "newer-preparation"
-            original(expected)
+            return previous
 
-        self.coordinator.cancel_fireplace = changed
+        self.coordinator.fireplace_identity = captured
         self.claim()
         self.assertEqual([], self.cancelled)
 
