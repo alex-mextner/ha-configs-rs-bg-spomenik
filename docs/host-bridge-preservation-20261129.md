@@ -15,7 +15,7 @@ introduce a new reservation policy. It retains these behaviors:
   summary responses.
 - Prefer the existing running dnsmasq container; use router reservations only when
   the router explicitly reports an enabled DHCP server.
-- Protect the current host address from removal and replacement.
+- Retain the deployed self-address guards on removal and the explicit replacement path; ordinary pin behavior is unchanged.
 - Rewrite and restore the bind-mounted configuration in place, validate it before
   the existing restart path, and retain the existing rollback behavior.
 
@@ -36,3 +36,19 @@ The full entry point requires `ha_host_audit.py`, `ha_host_media.py`,
 rotation, policy, resolver, catalog, and manifest dependencies. Deploy the reviewed
 closure together and preserve owner-managed configuration and tokens. The observed
 local listener is `172.20.0.1:8787`; there is no loopback listener to assume.
+
+## Existing reservation edge cases retained
+
+The runtime review identified three reservation edge cases already present in the
+exact audited live preimage: router inventory can replace a dnsmasq row's address,
+ordinary `network_pin` lacks the explicit replacement path's self-address guard,
+and the in-place configuration write precedes the validation/rollback `try` block.
+The executable AST of `_reserved_devices`, `network_pin`, and `_dnsmasq_apply`
+still matches that preimage after the documented binding/docstring/formatting
+normalizations. This fireplace release preserves those network behaviors; it does
+not claim to fix them or exercise a live network mutation. They require a separate
+network change and its own acceptance evidence.
+
+The preservation regression now mocks `DnsmasqReservations.validate` on the
+actual backend instance. A process guard rejects any unmocked `subprocess.Popen`,
+so a dead alias cannot silently execute Docker while checking rollback.

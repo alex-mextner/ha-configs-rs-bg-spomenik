@@ -535,6 +535,7 @@ class FireplaceEvents:
             and identity.get("deferred_started")
             and proof["owned"]
             and proof["file_matches"]
+            and self._matched is identity
             and proof.get("repeat") == "off"
             and proof.get("progressing")
         ):
@@ -550,6 +551,7 @@ class FireplaceEvents:
         if not (
             proof["owned"]
             and proof["file_matches"]
+            and self._matched is identity
             and proof.get("repeat") == "off"
             and duration > 0
             and abs(duration - identity["duration_seconds"]) <= max(5, duration * 0.01)
