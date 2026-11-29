@@ -32,6 +32,7 @@ def _load_host_module(name: str) -> Any:
 _fireplace_module = _load_host_module("ha_kodi_fireplace")
 _manifest_module = _load_host_module("ha_kodi_youtube_manifest")
 FireplaceError = _fireplace_module.FireplaceError
+RpcNotDispatchedError = _fireplace_module.RpcNotDispatchedError
 ManifestError = _manifest_module.ManifestError
 
 
