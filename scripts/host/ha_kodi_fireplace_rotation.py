@@ -899,10 +899,18 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         ):
             error_message = "invalid_request_id"
             raise self.Error(error_message)
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            return {
+                "request_id": request_id,
+                "available": False,
+                "eligible_count": 0,
+                "checked_at": utc(),
+                "error": "busy",
+            }
+        try:
             if self._load_error:
                 raise self.Error(self._load_error)
-            candidates = self._candidates()
+            candidates = self._candidates(automatic=False)
             return {
                 "request_id": request_id,
                 "available": bool(candidates),
@@ -910,6 +918,8 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 "checked_at": utc(),
                 "error": None if candidates else self._no_source_error(),
             }
+        finally:
+            self._lock.release()
 
     def _no_source_error(self) -> str:
         return (

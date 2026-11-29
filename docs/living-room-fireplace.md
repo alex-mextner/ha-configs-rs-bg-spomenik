@@ -111,6 +111,17 @@ Production has unrelated local commits and active HA changes. Deploy only these 
 
 A deployment needs the exact entry point and complete dependency closure: `ha-host-actions.py`, `ha_host_fireplace.py`, `ha_host_dnsmasq.py`, `ha_host_audit.py`, `ha_host_media.py`, `ha_kodi_fireplace.py`, `ha_kodi_fireplace_rotation.py`, `ha_kodi_fireplace_events.py`, `ha_kodi_fireplace_policy.py`, `ha_kodi_youtube_resolve.py`, `ha_kodi_youtube_manifest.py`, `kodi_fireplaces.json`, plus the HA package and Kodi service-addon files. The per-candidate deployment manifest records every target, prior live SHA256, and reviewed candidate SHA256. An admitted-media data layer is validated separately and must not be overwritten with an older catalog. Install `scripts/host/kodi/service.ha.fireplace/` as the corresponding service addon alongside the existing playback adapter. The new service activates at the next permitted Kodi start; copying files alone is not evidence that callbacks are active. Preserve the audited live preimage and install the exact reviewed combined bridge bytes; do not reconstruct helper bindings during deployment. Apply the HA package through supported reloads and confirm its actual Yandex exposure. Native playback proof is a separate safe-time check, not a consequence of CI or matching hashes.
 
+### Admission while another operation is pending
+
+Preflight never waits for the controller's launch/native-observation lock. When
+that lock is held, it returns a correlated `available: false`, `error: busy`
+receipt without resolving a source, performing native RPC, or creating a power
+intent. HA reports that preparation is still pending and stops before power.
+When the lock is free, preflight explicitly uses manual eligibility, independent
+of an automatic request which has been admitted but has not acquired the lock.
+Start still rechecks every source and ownership guard. This is a bounded busy
+contract; an explicit command does not silently take over an admitted launch.
+
 ## Manual rotation and automatic continuation
 
 An explicit Start or Next walks through the eligible recordings, preferring ones
