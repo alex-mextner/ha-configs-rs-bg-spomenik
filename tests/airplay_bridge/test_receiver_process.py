@@ -22,8 +22,22 @@ ENTRY = ROOT / "scripts/host/ha_airplay_receiver.py"
 FIXTURE = Path(__file__).with_name("fixture_receiver.py")
 NONCE = "0123456789abcdef"
 OTHER = "fedcba9876543210"
-TS_PACKET = bytes([0x47, 0x40, 0x00, 0x10]) + b"\x00" * 184
-TS = TS_PACKET * 7
+# One complete program and exactly one H264 random-access packet per chunk.
+# These fixed transport bytes test process boundaries; real decodability is
+# independently checked against native GStreamer output in test_relay_native.
+PAT_PACKET = bytes.fromhex(
+    "474000100000b00d0001c100000001e100e8f95e7dffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+)
+PMT_PACKET = bytes.fromhex(
+    "474100100002b0120001c10000e101f0001be101f0004fc43d1bffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+)
+RAP_PACKET = bytes.fromhex(
+    "474101300140000001e0000080800521000100010000000165ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+)
+TS_PACKET = bytes.fromhex(
+    "47010111ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+)
+TS = PAT_PACKET + PMT_PACKET + RAP_PACKET + TS_PACKET * 4
 
 
 def wait_until[T](predicate: Callable[[], T], timeout: float = 6) -> T:
@@ -244,6 +258,41 @@ class ReceiverProcessTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as missing:
             urllib.request.urlopen(self.url + "/airplay/" + OTHER + ".ts")  # noqa: S310 - fixed loopback HTTP
         self.assertEqual(missing.exception.code, 404)
+
+    def test_evicted_keyframe_waits_for_a_new_decodable_join(self) -> None:
+        """A retained tail of delta packets must never be served as a fresh stream."""
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        self.data(TS_PACKET * 64)
+        wait_until(lambda: self._health()["buffer_bytes"] == 188 * 64)
+        with self.assertRaises(urllib.error.HTTPError) as unavailable:
+            with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+                self.url + "/airplay/" + NONCE + ".ts", timeout=6
+            ):
+                pass
+        self.assertEqual(unavailable.exception.code, 503)
+        self.data()
+        wait_until(lambda: self._health()["buffer_bytes"] == len(TS))
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS)), TS)
+
+    def test_invalid_program_crc_does_not_admit_a_decodable_join(self) -> None:
+        """A RAP marker without a valid program table must not expose a broken stream."""
+        self.start()
+        broken = bytearray(TS)
+        broken[20] ^= 1  # Last PAT CRC byte, inside the first TS packet.
+        self.data(bytes(broken))
+        wait_until(lambda: self.operations("start"))
+        with self.assertRaises(urllib.error.HTTPError) as unavailable:
+            with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+                self.url + "/airplay/" + NONCE + ".ts", timeout=6
+            ):
+                pass
+        self.assertEqual(unavailable.exception.code, 503)
+        self.assertIsNone(self.process.poll())
 
     def test_malformed_or_wrong_session_packets_cannot_start_media(self) -> None:
         self.start()
