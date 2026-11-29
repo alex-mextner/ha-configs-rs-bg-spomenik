@@ -9,6 +9,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import yaml
 from homeassistant import loader
@@ -425,6 +426,7 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
             ("living_room_fireplace_next", "next"),
             ("living_room_fireplace_favorite", "favorite"),
             ("living_room_fireplace_exclude", "exclude"),
+            ("living_room_fireplace_normal", "normal"),
         ):
             with self.subTest(action=action):
                 self.calls.clear()
@@ -512,6 +514,29 @@ class LivingRoomFireplaceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(self.launches()), 1)
         self.assertIsInstance(self.current_request, str)
+
+    async def test_preflight_publication_cannot_mask_failed_explicit_refresh(
+        self,
+    ) -> None:
+        original = self.preflight
+        self.projector_refresh_error = True
+
+        async def preflight_report(call) -> dict[str, Any]:
+            result = await original(call)
+            current = self.hass.states.get(PROJECTOR)
+            self.hass.states.async_set(
+                PROJECTOR, current.state, dict(current.attributes)
+            )
+            return result
+
+        with (
+            patch.object(self, "preflight", side_effect=preflight_report),
+            self.assertLogs("homeassistant.helpers.entity", level="ERROR"),
+        ):
+            await self.launch("freshness-boundary")
+        self.assert_aborted()
+        self.assertEqual(self.counter, 0)
+        self.assertFalse(self.launches())
 
     async def test_native_failed_refresh_rejects_valid_cached_pair_before_power(
         self,

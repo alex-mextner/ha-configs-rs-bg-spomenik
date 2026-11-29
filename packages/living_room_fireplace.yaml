@@ -72,10 +72,6 @@ script:
           # caller strings into numbers when rendering scalar templates.
           fireplace_request: >-
             {{ {'id': request_id | default(now().strftime('%Y%m%dT%H%M%S%f') ~ '-' ~ (range(100000) | random), true) | string} }}
-          # last_reported advances even when a successful refresh changes nothing.
-          projector_reported_before: >-
-            {% set projector = states.media_player.projector %}
-            {{ as_timestamp(projector.last_reported, 0) if projector is not none else 0 }}
       - action: rest_command.host_kodi_fireplace_preflight
         data:
           fireplace_request: "{{ fireplace_request }}"
@@ -87,10 +83,16 @@ script:
              or fireplace_preflight.content.get('available') is not true
              or fireplace_preflight.content.get('request_id') != fireplace_request.id }}
         then:
-          - stop: Сейчас нет проверенного камина без недавних повторов. Проектор не включён.
+          - stop: Сейчас нет другой доступной проверенной записи камина. Проектор не включён.
             error: true
       # Publish an existing pair after cold startup before testing its contract.
       # A refresh does not issue a power intent; unavailable pairs still fail below.
+      - variables:
+          # Capture after preflight so an earlier unrelated report cannot stand in
+          # for the explicit refresh below, including its swallowed device errors.
+          projector_reported_before: >-
+            {% set projector = states.media_player.projector %}
+            {{ as_timestamp(projector.last_reported, 0) if projector is not none else 0 }}
       - action: homeassistant.update_entity
         target:
           entity_id: media_player.projector
@@ -235,7 +237,7 @@ script:
 
   living_room_fireplace_favorite:
     alias: Камин в избранное
-    description: Чаще выбирает эту запись, сохраняя запрет частых повторов.
+    description: Даёт этой записи приоритет среди недавно просмотренных, сохраняя смену камина.
     icon: mdi:heart
     mode: single
     sequence:
@@ -271,6 +273,26 @@ script:
           - stop: Не удалось исключить текущий камин.
             error: true
 
+  living_room_fireplace_normal:
+    alias: Вернуть этот камин
+    description: Возвращает текущую запись в обычный список, отменяя исключение или избранное.
+    icon: mdi:eye
+    mode: single
+    sequence:
+      - action: rest_command.host_kodi_fireplace_control
+        data:
+          action: normal
+        response_variable: fireplace_control
+      - if: >-
+          {{ fireplace_control.status | default(0) != 200
+             or fireplace_control.content is not mapping
+             or fireplace_control.content.get('ok') is not true
+             or fireplace_control.content.get('preference') != 'normal' }}
+        then:
+          - stop: Не удалось вернуть текущий камин в обычный список.
+            error: true
+
+
 automation:
   - id: living_room_fireplace_refresh_on_native_change
     alias: Камин — обновление состояния
@@ -278,10 +300,26 @@ automation:
     triggers:
       - trigger: state
         entity_id: media_player.home
+        to: null
+      - trigger: state
+        entity_id: media_player.home
+        attribute: media_title
     actions:
       - action: homeassistant.update_entity
         target:
           entity_id: sensor.living_room_fireplace
+      # GET reads a published snapshot and nudges the worker. A finite burst
+      # after a state/title transition obtains the asynchronous progress proof;
+      # position-only updates and steady/idle playback create no refresh loop.
+      - repeat:
+          while: >-
+            {{ states('sensor.living_room_fireplace') in ['starting', 'recovering', 'unknown', 'cleanup_pending']
+               and repeat.index <= 5 }}
+          sequence:
+            - delay: '00:00:01'
+            - action: homeassistant.update_entity
+              target:
+                entity_id: sensor.living_room_fireplace
 
 yandex_smart_home:
   entity_config:
@@ -296,4 +334,7 @@ yandex_smart_home:
       room: Гостиная
     script.living_room_fireplace_exclude:
       name: Не показывать этот камин
+      room: Гостиная
+    script.living_room_fireplace_normal:
+      name: Вернуть этот камин
       room: Гостиная

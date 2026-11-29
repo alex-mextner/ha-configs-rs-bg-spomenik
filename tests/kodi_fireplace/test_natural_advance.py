@@ -181,7 +181,9 @@ class NativeAdvanceTests(fixtures.FixtureBase):
             worker.join(2)
         self.assertFalse(worker.is_alive())
         self.assertEqual(sum(call[0] == "Player.Open" for call in self.kodi.calls), 1)
-        self.assertIn("cancelled", failures)
+        self.assertEqual(failures, [], "The event worker contains callback failures")
+        self.assertEqual(controller.status()["error"], "cancelled")
+        self.assertTrue(controller._events.empty())
 
     def test_failed_owned_source_recovers_without_confusing_its_own_replacement_stop(
         self,
