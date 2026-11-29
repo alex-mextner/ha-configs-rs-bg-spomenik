@@ -149,8 +149,9 @@ Install the following eight runtime files together from the reviewed merged comm
 - `custom_components/remote_announcements/rejection.py`
 - `custom_components/remote_announcements/services.yaml`
 
-When checking announcements, use a source that reports playback for the 6/10
-case. The Android TV Remote entity reports power, active app, volume and mute.
+When checking announcements, use a Chromecast, projector or speaker label and
+a source that reports playback for the 6/10 case. TV and Kodi labels are capped
+at 4/10 even during playback. The Android TV Remote entity reports power, active app, volume and mute.
 A native TV app without a Cast or Music Assistant playing report provides no
 playback indication. If no other living-room source reports playback, its
 confirmation uses 4/10.
