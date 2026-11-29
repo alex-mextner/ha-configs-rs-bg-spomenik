@@ -330,15 +330,103 @@ PLAYER_NOTICE = (
 )
 
 
+RESOURCE_TARGET = (
+    "plugin.video.youtube/resources/lib/youtube_plugin/"
+    "youtube/helper/resource_manager.py"
+)
+RESOURCE_BEFORE_SHA256 = (
+    "e8c2bd0c5e573f35c24db5f3a022d5c232302fcf6e1ce12c6fd62bf334b04e90"
+)
+RESOURCE_AFTER_SHA256 = (
+    "0adee28678f0911cd09581bdb0815fdafb5bcb4841dc8bd3c43869fe8b3f33da"
+)
+RESOURCE_NOTICE = (
+    "    Local modifications 2026-11-29: preserve existing authenticated virtual\n"
+    "    playlist routing and browse the signed-in playlist library without a\n"
+    "    personal Data API key. Existing account credentials are unchanged.\n"
+)
+RESOURCE_PATCHES = (
+    (
+        (
+            "                    if v3_api_available else\n"
+            "                    client.get_browse_items(\n"
+        ),
+        (
+            "                    if (v3_api_available\n"
+            "                        or playlist_id.upper() "
+            "in client._VIRTUAL_LISTS) else\n"
+            "                    client.get_browse_items(\n"
+        ),
+    ),
+    (
+        (
+            "                        response_type='playlistItems',\n"
+            "                        client='tv',\n"
+            "                        json_path=client.JSON_PATHS['tv_playlist'],\n"
+        ),
+        (
+            "                        response_type='playlistItems',\n"
+            "                        client='tv',\n"
+            "                        do_auth=client.logged_in,\n"
+            "                        json_path=client.JSON_PATHS['tv_playlist'],\n"
+        ),
+    ),
+    (
+        (
+            "    def get_related_playlists(self, channel_id, defer_cache=False):\n"
+            "        result = self.get_channels("
+            "(channel_id,), defer_cache=defer_cache)\n"
+        ),
+        (
+            "    def get_related_playlists(self, channel_id, defer_cache=False):\n"
+            "        if channel_id == 'mine' and not self._client.v3_api_available():\n"
+            "            return None\n"
+            "        result = self.get_channels("
+            "(channel_id,), defer_cache=defer_cache)\n"
+        ),
+    ),
+    (
+        (
+            "    def get_my_playlists(self, channel_id,"
+            " page_token, defer_cache=False):\n"
+            "        result = self._client.get_playlists_of_channel("
+            "channel_id, page_token)\n"
+        ),
+        (
+            "    def get_my_playlists(self, channel_id,"
+            " page_token, defer_cache=False):\n"
+            "        client = self._client\n"
+            "        if channel_id == 'mine' and not client.v3_api_available():\n"
+            "            if not client.logged_in:\n"
+            "                return None\n"
+            "            result = client.get_browse_items(\n"
+            "                browse_id='FEplaylist_aggregation',\n"
+            "                client='tv',\n"
+            "                do_auth=True,\n"
+            "                page_token=page_token,\n"
+            "                response_type='playlists',\n"
+            "                json_path=client.JSON_PATHS['tv_grid'],\n"
+            "            )\n"
+            "        else:\n"
+            "            result = client.get_playlists_of_channel("
+            "channel_id, page_token)\n"
+        ),
+    ),
+    (NOTICE_ANCHOR, NOTICE_ANCHOR + "\n" + RESOURCE_NOTICE),
+)
+
+
 BEFORE_MEMBER_SHA256S = {
     TARGET: BEFORE_SHA256,
     PLAYER_TARGET: PLAYER_BEFORE_SHA256,
     SPECIALS_TARGET: SPECIALS_BEFORE_SHA256,
+    RESOURCE_TARGET: RESOURCE_BEFORE_SHA256,
 }
 AFTER_MEMBER_SHA256S = {
     TARGET: AFTER_SHA256,
     PLAYER_TARGET: PLAYER_AFTER_SHA256,
     SPECIALS_TARGET: SPECIALS_AFTER_SHA256,
+    RESOURCE_TARGET: RESOURCE_AFTER_SHA256,
 }
 
 
@@ -413,6 +501,24 @@ def repaired_player_source(data: bytes) -> bytes:
     return result
 
 
+def repaired_resource_source(data: bytes) -> bytes:
+    """Preserve authenticated upstream routes for personal playlist resources."""
+    if digest(data) != RESOURCE_BEFORE_SHA256:
+        message = "Resource manager is not the pinned 7.4.4 release"
+        raise ValueError(message)
+    source = data.decode("utf-8")
+    for before, after in RESOURCE_PATCHES:
+        if source.count(before) != 1:
+            message = "A personal playlist routing source anchor is not unique"
+            raise ValueError(message)
+        source = source.replace(before, after, 1)
+    result = source.encode("utf-8")
+    if digest(result) != RESOURCE_AFTER_SHA256:
+        message = "Resource manager differs from the reviewed personal repair"
+        raise ValueError(message)
+    return result
+
+
 def write_archive(
     original: zipfile.ZipFile, changed: dict[str, bytes], destination: Path
 ) -> None:
@@ -461,6 +567,7 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
             TARGET: repaired_source(original.read(TARGET)),
             PLAYER_TARGET: repaired_player_source(original.read(PLAYER_TARGET)),
             SPECIALS_TARGET: repaired_specials_source(original.read(SPECIALS_TARGET)),
+            RESOURCE_TARGET: repaired_resource_source(original.read(RESOURCE_TARGET)),
         }
         before_hashes = {name: digest(original.read(name)) for name in changed}
         after_hashes = {name: digest(data) for name, data in changed.items()}
@@ -486,12 +593,14 @@ def build(source_zip: Path, output_directory: Path) -> dict[str, object]:
         "after_member_sha256s": after_hashes,
         "subscription_change_notice": SPECIALS_NOTICE.strip(),
         "player_change_notice": PLAYER_NOTICE.strip(),
+        "personal_playlist_change_notice": RESOURCE_NOTICE.strip(),
         "artifact_name": destination.name,
         "artifact_sha256": digest(destination.read_bytes()),
         "scope": (
             "Exclude Android VR adaptive media from DASH and fallback; preserve "
             "scalar first-match defaults "
-            "and authentication; read ordinary subscriptions without a personal API key"
+            "and authentication; read subscriptions, virtual lists and the signed-in "
+            "playlist library without a personal API key"
         ),
     }
     (output_directory / "repair-provenance.json").write_text(
