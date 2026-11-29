@@ -72,7 +72,11 @@ class PlaybackHandler(http.server.BaseHTTPRequestHandler):
                 target=self.server.collect, args=(url,), daemon=True
             ).start()
         body = json.dumps(
-            {"ok": True, "status": "playing", "session_id": action["session_id"]}
+            {
+                "ok": True,
+                "status": "cancelled" if action["operation"] == "stop" else "playing",
+                "session_id": action["session_id"],
+            }
         ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

@@ -14,6 +14,7 @@ import unittest
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +46,8 @@ class IntentServer(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), IntentHandler)
         self.actions = []
         self.status = "playing"
+        self.failures: dict[tuple[str, str], str] = {}
+        self.action_times: list[tuple[dict[str, object], float]] = []
         self.start_entered = threading.Event()
         self.release_start = threading.Event()
         self.release_start.set()
@@ -65,13 +68,27 @@ class IntentHandler(http.server.BaseHTTPRequestHandler):
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.actions.append(body)
+        self.server.action_times.append((body, time.monotonic()))
         if body["operation"] == "start":
             self.server.start_entered.set()
             self.server.release_start.wait(5)
+        failure = self.server.failures.get((body["session_id"], body["operation"]))
+        if failure == "http_error":
+            self.send_error(503)
+            return
+        if failure == "bad_status_line":
+            self.connection.sendall(b"INVALID RESPONSE\r\n\r\n")
+            self.close_connection = True
+            return
+        status = "cancelled" if body["operation"] == "stop" else self.server.status
+        if failure == "malformed_status":
+            status = []
+        elif failure == "unacknowledged_stop":
+            status = "pending"
         result = json.dumps(
             {
-                "ok": True,
-                "status": self.server.status,
+                "ok": failure != "negative",
+                "status": status,
                 "session_id": body["session_id"],
             }
         ).encode()
@@ -263,8 +280,151 @@ class ReceiverProcessTests(unittest.TestCase):
         wait_until(lambda: len(self.operations("start")) == 2)
         self.send("end", NONCE)
         time.sleep(0.1)
-        self.assertEqual(self._health()["session_id"], OTHER)
+        self.assertEqual(self._health()["state"], "streaming")
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + OTHER + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS)), TS)
         self.assertNotIn(OTHER, {x["session_id"] for x in self.operations("stop")})
+
+    def test_health_does_not_disclose_the_stream_capability(self) -> None:
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        health = self._health()
+        self.assertEqual(health["state"], "streaming")
+        self.assertNotIn("session_id", health)
+        self.assertNotIn(NONCE, json.dumps(health))
+        self.assertNotIn("fixture-only-token", json.dumps(health))
+
+    def test_failed_stop_has_bounded_backoff_and_cannot_kill_a_new_session(
+        self,
+    ) -> None:
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        self.host.failures[(NONCE, "stop")] = "http_error"
+        self.send("end")
+        wait_until(lambda: self.operations("stop"))
+        self.start(OTHER)
+        self.data(session=OTHER)
+        wait_until(lambda: len(self.operations("start")) == 2, timeout=3)
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+        wait_until(lambda: self._health().get("host_stop_unconfirmed") == 1, timeout=10)
+        attempts = [
+            at
+            for action, at in self.host.action_times
+            if action["operation"] == "stop" and action["session_id"] == NONCE
+        ]
+        self.assertEqual(len(attempts), 4)
+        for actual, minimum in zip(
+            (b - a for a, b in pairwise(attempts)),
+            (0.9, 1.9, 3.9),
+            strict=True,
+        ):
+            self.assertGreaterEqual(actual, minimum)
+        time.sleep(0.2)
+        self.assertEqual(len(self.operations("stop")), 4)
+        self.assertEqual(self._health()["state"], "streaming")
+        self.send("pause", OTHER)
+        wait_until(lambda: self.operations("pause"))
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+
+    def test_accepted_stop_is_not_treated_as_a_revocation_acknowledgement(self) -> None:
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        self.host.failures[(NONCE, "stop")] = "unacknowledged_stop"
+        self.send("end")
+        wait_until(lambda: len(self.operations("stop")) >= 2)
+        self.assertEqual(self._health()["host_stop_pending"], 1)
+        self.assertEqual(self._health()["host_stop_unconfirmed"], 0)
+        self.host.failures.pop((NONCE, "stop"))
+        wait_until(lambda: self._health().get("host_stop_pending") == 0)
+        self.assertEqual(self._health()["host_stop_unconfirmed"], 0)
+        self.assertEqual(len(self.operations("stop")), 3)
+
+    def test_late_failed_start_does_not_terminate_the_new_owner_on_the_same_child(
+        self,
+    ) -> None:
+        self.host.release_start.clear()
+        self.host.failures[(NONCE, "start")] = "negative"
+        self.start()
+        self.data()
+        self.assertTrue(self.host.start_entered.wait(3))
+        self.start(OTHER)
+        self.data(session=OTHER)
+        time.sleep(0.1)
+        self.host.release_start.set()
+        wait_until(lambda: len(self.operations("start")) == 2)
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+        self.assertEqual(self._health()["state"], "streaming")
+        self.send("pause", OTHER)
+        wait_until(lambda: self.operations("pause"))
+        self.assertNotIn(OTHER, {x["session_id"] for x in self.operations("stop")})
+
+    def _failed_start_then_recover(self, failure: str) -> None:
+        old_pid = self.child_pid
+        self.host.failures[(NONCE, "start")] = failure
+        self.start()
+        self.data()
+        wait_until(lambda: not Path(f"/proc/{old_pid}").exists(), timeout=5)
+        self.control.close()
+        self._connect_control()
+        self.assertNotEqual(self.child_pid, old_pid)
+        self.start(OTHER)
+        self.data(session=OTHER)
+        wait_until(lambda: len(self.operations("start")) == 2)
+        self.assertIsNone(self.process.poll())
+        self.assertEqual(self._health()["state"], "streaming")
+
+    def test_invalid_http_status_line_cannot_kill_the_host_action_worker(self) -> None:
+        self._failed_start_then_recover("bad_status_line")
+
+    def test_malformed_json_status_cannot_kill_the_host_action_worker(self) -> None:
+        self._failed_start_then_recover("malformed_status")
+
+    def test_idle_http_connections_do_not_allocate_unbounded_threads(self) -> None:
+        baseline = len(list(Path(f"/proc/{self.process.pid}/task").iterdir()))
+        clients = []
+        try:
+            clients.extend(
+                socket.create_connection(
+                    ("127.0.0.1", int(self.url.rsplit(":", 1)[1])), timeout=1
+                )
+                for _ in range(24)
+            )
+            time.sleep(0.2)
+            observed = len(list(Path(f"/proc/{self.process.pid}/task").iterdir()))
+            self.assertLessEqual(observed, baseline + 8)
+        finally:
+            for client in clients:
+                client.close()
+        wait_until(self._health)
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+
+    def test_partial_http_headers_expire_before_request_dispatch(self) -> None:
+        with socket.create_connection(
+            ("127.0.0.1", int(self.url.rsplit(":", 1)[1])), timeout=1
+        ) as client:
+            client.settimeout(9.5)
+            client.sendall(
+                ("GET /health HTTP/1.1\r\nHost: " + self.url[7:] + "\r\n").encode()
+            )
+            started = time.monotonic()
+            self.assertEqual(client.recv(1), b"")
+            self.assertLess(time.monotonic() - started, 9)
+        self.assertEqual(self.host.actions, [])
+
+    def test_http_host_header_does_not_accept_a_rebound_domain(self) -> None:
+        request = urllib.request.Request(  # noqa: S310 - fixed loopback URL
+            self.url + "/health", headers={"Host": "untrusted.invalid"}
+        )
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            urllib.request.urlopen(request, timeout=2)  # noqa: S310 - fixed loopback URL; no external DNS
+        self.assertEqual(denied.exception.code, 400)
 
     def test_revoked_host_ownership_terminates_only_the_receiver_child(self) -> None:
         self.start()
