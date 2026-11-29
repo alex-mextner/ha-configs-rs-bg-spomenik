@@ -110,3 +110,6 @@ class IsolatedPhoneEntryTests(unittest.TestCase):
 
     def test_receiver_entry_loads_without_ambient_sibling_path(self) -> None:
         self.check_entry("ha_youtube_cast_service.py")
+
+    def test_prepare_entry_loads_without_ambient_sibling_path(self) -> None:
+        self.check_entry("ha_youtube_cast_prepare.py")
