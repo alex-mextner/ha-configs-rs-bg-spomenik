@@ -33,6 +33,7 @@ class FountainIncidentTests(unittest.IsolatedAsyncioTestCase):
         self.hass = HomeAssistant(self.temp.name)
         loader.async_setup(self.hass)
         frame.async_setup(self.hass)
+        await trigger_helper.async_setup(self.hass)
         self.calls = []
         self.children = []
         self.child_errors = []

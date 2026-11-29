@@ -14,10 +14,10 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import yaml
-from homeassistant.auth.permissions.const import POLICY_CONTROL
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.config import merge_packages_config
 from homeassistant.core import Context
-from homeassistant.exceptions import Unauthorized, UnknownUser
+from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 from homeassistant.helpers import entity_registry
 from homeassistant.util import dt as dt_util
 
@@ -246,13 +246,29 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
             "condition_state": "on",
         }
         call = SimpleNamespace(data=payload, context=Context(user_id="missing"))
-        with self.assertRaises(UnknownUser):
-            await self.controller.announce(call)
+        for room in ("spalnia", "not-configured"):
+            with self.subTest(user="unknown", room=room):
+                payload["room"] = room
+                with self.assertRaises(UnknownUser):
+                    await self.controller.announce(call)
         self.hass.auth.async_get_user.return_value = SimpleNamespace(
             is_admin=False, permissions=SimpleNamespace(check_entity=lambda *_: False)
         )
-        with self.assertRaises(Unauthorized):
-            await self.controller.announce(call)
+        for room in ("spalnia", "not-configured"):
+            with self.subTest(user="no-permissions", room=room):
+                payload["room"] = room
+                with self.assertRaises(Unauthorized):
+                    await self.controller.announce(call)
+        self.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
+        self.assertEqual(
+            await self.controller.announce(call),
+            {"status": "skipped", "reason": "room_not_configured"},
+        )
+        call.context = Context()
+        self.assertEqual(
+            await self.controller.announce(call),
+            {"status": "skipped", "reason": "room_not_configured"},
+        )
         self.assertEqual(self.fixture.calls, [])
 
     async def test_room_package_merges_with_existing_controller_configuration(
@@ -285,21 +301,15 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(validated["yandex_entity"], self.fixture.entity)
         self.assertEqual(validated["rooms"]["spalnia"]["speaker"], BEDROOM)
 
-    async def test_speaker_control_does_not_grant_access_to_private_condition(
+    async def test_speaker_control_requires_read_access_to_all_state_sources(
         self,
     ) -> None:
-        self.hass.auth = SimpleNamespace(
-            async_get_user=AsyncMock(
-                return_value=SimpleNamespace(
-                    is_admin=False,
-                    permissions=SimpleNamespace(
-                        check_entity=lambda entity, permission: (
-                            entity == BEDROOM and permission == POLICY_CONTROL
-                        )
-                    ),
-                )
-            )
-        )
+        player = "media_player.room_facade"
+        owner = "media_player.private_owner"
+        public_owner = "media_player.public_owner"
+        self.manager.config["rooms"]["spalnia"]["playback_entities"] = [BEDROOM, player]
+        self.hass.states.async_set(owner, "playing")
+        self.hass.states.async_set(public_owner, "playing")
         call = SimpleNamespace(
             data={
                 "room": "spalnia",
@@ -310,11 +320,44 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
                     PROBLEM
                 ).last_changed.isoformat(),
             },
-            context=Context(user_id="speaker-only"),
+            context=Context(user_id="restricted"),
         )
-        with self.assertRaises(Unauthorized):
-            await self.controller.announce(call)
+        for private_entity in (BEDROOM, PROBLEM, VOICE, player, owner):
+            with self.subTest(private_entity=private_entity):
+
+                def can_read(entity, permission, blocked=private_entity) -> bool:
+                    return (entity == BEDROOM and permission == POLICY_CONTROL) or (
+                        entity != blocked and permission == POLICY_READ
+                    )
+
+                self.hass.auth = SimpleNamespace(
+                    async_get_user=AsyncMock(
+                        return_value=SimpleNamespace(
+                            is_admin=False,
+                            permissions=SimpleNamespace(check_entity=can_read),
+                        )
+                    )
+                )
+                self.hass.states.async_set(
+                    player, "playing", {"media_control_entity_id": public_owner}
+                )
+                async with self.manager.playback_lock:
+                    pending = asyncio.create_task(self.controller.announce(call))
+                    await asyncio.sleep(0)
+                    if private_entity == owner:
+                        # Re-resolve a facade owner after the queued call gets the lock.
+                        self.hass.states.async_set(
+                            player, "playing", {"media_control_entity_id": owner}
+                        )
+                with self.assertRaises(Unauthorized) as denied:
+                    await pending
+                self.assertEqual(denied.exception.entity_id, private_entity)
         self.assertEqual(self.fixture.calls, [])
+        self.hass.auth.async_get_user.return_value.permissions.check_entity = (
+            lambda *_: True
+        )
+        self.assertEqual((await self.controller.announce(call))["status"], "completed")
+        self.assertEqual(self.volumes(), [0.6, 0.2])
 
     async def test_expired_unobserved_volume_write_allows_fresh_room_request(
         self,
@@ -400,49 +443,58 @@ class RoomSpeechTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await asyncio.wait_for(pending, 1))["status"], "completed")
         self.assertEqual(self.volumes(), [0.4, 0.2])
 
-    async def test_failed_native_ack_keeps_volume_until_observed_speech_ends(
-        self,
-    ) -> None:
-        self.hass.states.async_set(
-            BEDROOM,
-            "paused",
-            {
-                "volume_level": 0.9,
-                "is_volume_muted": False,
-                "alice_state": "IDLE",
-            },
-        )
-        started = asyncio.Event()
+    async def test_native_failures_keep_volume_until_observed_speech_ends(self) -> None:
+        for raises_error, reason in (
+            (False, "yandex_native_ack_timeout"),
+            (True, "HomeAssistantError"),
+        ):
+            with self.subTest(raises_error=raises_error):
+                self.fixture.calls.clear()
+                self.hass.states.async_set(
+                    BEDROOM,
+                    "paused",
+                    {
+                        "volume_level": 0.9,
+                        "is_volume_muted": False,
+                        "alice_state": "IDLE",
+                    },
+                )
+                started = asyncio.Event()
 
-        async def native(call) -> dict[str, str]:
-            self.fixture.calls.append((call.service, dict(call.data)))
-            attrs = dict(self.hass.states.get(BEDROOM).attributes)
-            self.hass.states.async_set(
-                BEDROOM, "paused", {**attrs, "alice_state": "SPEAKING"}
-            )
-            await asyncio.sleep(0)
-            started.set()
-            return {"error": "TimeoutError('simulated lost acknowledgement')"}
+                async def native(
+                    call, *, raise_error=raises_error, signal=started
+                ) -> dict[str, str]:
+                    self.fixture.calls.append((call.service, dict(call.data)))
+                    attrs = dict(self.hass.states.get(BEDROOM).attributes)
+                    self.hass.states.async_set(
+                        BEDROOM, "paused", {**attrs, "alice_state": "SPEAKING"}
+                    )
+                    await asyncio.sleep(0)
+                    signal.set()
+                    if raise_error:
+                        message = "simulated native service failure"
+                        raise HomeAssistantError(message)
+                    return {"error": "TimeoutError('simulated lost acknowledgement')"}
 
-        self.hass.services.async_register(
-            "yandex_station",
-            "send_command",
-            native,
-            supports_response=integration.SupportsResponse.OPTIONAL,
-        )
-        pending = asyncio.create_task(self.announce())
-        await asyncio.wait_for(started.wait(), 1)
-        try:
-            done, _ = await asyncio.wait({pending}, timeout=0.05)
-            self.assertFalse(done)
-            self.assertTrue(self.manager.playback_lock.locked())
-            self.assertEqual(self.volumes(), [0.4])
-        finally:
-            attrs = dict(self.hass.states.get(BEDROOM).attributes)
-            self.hass.states.async_set(
-                BEDROOM, "paused", {**attrs, "alice_state": "IDLE"}
-            )
-            result = await asyncio.wait_for(pending, 1)
-        self.assertEqual(result["status"], "not_delivered")
-        self.assertEqual(result["reason"], "yandex_native_ack_timeout")
-        self.assertEqual(self.volumes(), [0.4, 0.9])
+                self.hass.services.async_register(
+                    "yandex_station",
+                    "send_command",
+                    native,
+                    supports_response=integration.SupportsResponse.OPTIONAL,
+                )
+                pending = asyncio.create_task(self.announce())
+                await asyncio.wait_for(started.wait(), 1)
+                try:
+                    done, _ = await asyncio.wait({pending}, timeout=0.05)
+                    self.assertFalse(done)
+                    self.assertTrue(self.manager.playback_lock.locked())
+                    self.assertEqual(self.volumes(), [0.4])
+                finally:
+                    attrs = dict(self.hass.states.get(BEDROOM).attributes)
+                    self.hass.states.async_set(
+                        BEDROOM, "paused", {**attrs, "alice_state": "IDLE"}
+                    )
+                    result = await asyncio.wait_for(pending, 1)
+                self.assertEqual(result["status"], "not_delivered")
+                self.assertEqual(result["reason"], reason)
+                self.assertEqual(self.volumes(), [0.4, 0.9])

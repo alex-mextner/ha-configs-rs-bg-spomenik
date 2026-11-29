@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import voluptuous as vol
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.core import SupportsResponse, callback
-from homeassistant.exceptions import Unauthorized, UnknownUser
+from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.helpers.event import async_track_state_change_event
@@ -26,6 +26,7 @@ from .providers import (
 from .text_policy import may_announce
 
 if TYPE_CHECKING:
+    from homeassistant.auth.models import User
     from homeassistant.core import Event, EventStateChangedData, ServiceCall
 
     from . import Manager
@@ -145,33 +146,62 @@ class RoomAnnouncements:
             )
         )
 
+    def _authorize_room(self, user: User, call: ServiceCall, room: dict) -> None:
+        """Authorize the configured speaker and announcement conditions."""
+        for target, permission in (
+            (room["speaker"], POLICY_CONTROL),
+            (room["speaker"], POLICY_READ),
+            (call.data["condition_entity"], POLICY_READ),
+            (room["enabled_entity"], POLICY_READ),
+        ):
+            if not user.permissions.check_entity(target, permission):
+                raise Unauthorized(
+                    context=call.context, entity_id=target, permission=permission
+                )
+
+    def _authorize_playback(self, user: User, call: ServiceCall, room: dict) -> None:
+        """Authorize media states that influence the audible volume."""
+        for entity in room["playback_entities"]:
+            if not user.permissions.check_entity(entity, POLICY_READ):
+                raise Unauthorized(
+                    context=call.context, entity_id=entity, permission=POLICY_READ
+                )
+            state = self.hass.states.get(entity)
+            if state is None:
+                continue
+            owner = state.attributes.get(
+                "media_control_entity_id",
+                state.attributes.get("paired_player_entity_id"),
+            )
+            if owner and not user.permissions.check_entity(owner, POLICY_READ):
+                raise Unauthorized(
+                    context=call.context, entity_id=owner, permission=POLICY_READ
+                )
+
     async def announce(self, call: ServiceCall) -> dict[str, str]:
         """Serialize with labels/cues and preserve all guarded volume recovery."""
-        room_id = call.data["room"]
-        room = self.manager.config.get("rooms", {}).get(room_id)
-        if room is None:
-            return {"status": "skipped", "reason": "room_not_configured"}
-        entity = room["speaker"]
+        user = None
         if call.context.user_id:
             user = await self.hass.auth.async_get_user(call.context.user_id)
             if user is None:
                 raise UnknownUser(context=call.context)
-            for target, permission in (
-                (entity, POLICY_CONTROL),
-                (call.data["condition_entity"], POLICY_READ),
-            ):
-                if not user.is_admin and not user.permissions.check_entity(
-                    target, permission
-                ):
-                    raise Unauthorized(
-                        context=call.context, entity_id=target, permission=permission
-                    )
+        room_id = call.data["room"]
+        room = self.manager.config.get("rooms", {}).get(room_id)
+        if room is None:
+            if user is not None and not user.is_admin:
+                raise Unauthorized(context=call.context)
+            return {"status": "skipped", "reason": "room_not_configured"}
+        entity = room["speaker"]
+        if user is not None and not user.is_admin:
+            self._authorize_room(user, call, room)
         async with self.manager.playback_lock:
+            if user is not None and not user.is_admin:
+                self._authorize_playback(user, call, room)
             if not self.allowed(call, room) or not self.in_room(entity, room_id):
                 return {"status": "skipped", "reason": "condition_or_room_changed"}
             try:
                 return await self._speak(call, room)
-            except (ProviderNotReadyError, TimeoutError) as error:
+            except (HomeAssistantError, ProviderNotReadyError, TimeoutError) as error:
                 reason = self.manager.failure_reason(error)
                 _LOGGER.info("Room announcement not delivered: %s", reason)
                 return {"status": "not_delivered", "reason": reason}
@@ -259,7 +289,7 @@ class RoomAnnouncements:
                     guard=admit_speech,
                     response_validator=validate_native_response,
                 )
-            except (ProviderNotReadyError, TimeoutError):
+            except (HomeAssistantError, ProviderNotReadyError, TimeoutError):
                 # A lost ACK can follow a real start. Keep the shared lock and
                 # observation until its end or the same bounded work deadline.
                 await completion.wait(deadline=playback.work_deadline)
