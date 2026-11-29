@@ -119,23 +119,30 @@
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
       "reasons": [
-        "capture_unverified",
-        "room_unverified",
-        "video_repeat_unverified",
-        "audio_repeat_unverified",
-        "watch_metadata_unavailable"
+        "confirmed_video_repeat_under_3600_seconds",
+        "audio_repeat_unverified"
       ],
       "verification": {
-        "status": "candidate",
+        "status": "rejected",
         "real_recording": null,
-        "room_visible": null,
-        "video_loop_seconds": null,
+        "room_visible": true,
+        "video_loop_seconds": 19.2082916667,
         "audio_loop_seconds": null,
-        "reviewed_at": null,
+        "reviewed_at": "2026-11-29T04:39:33.456613+00:00",
         "evidence": [
-          "https://www.youtube.com/watch?v=hxIOUY-lYls"
+          "https://github.com/alex-mextner/ha-androidtv-remote/actions/runs/46219962372"
         ]
-      }
+      },
+      "review_history": [
+        {
+          "reviewed_at": "2026-11-29T04:39:33.456613+00:00",
+          "decision": "rejected",
+          "reason": "Native consecutive-frame moving-fire sequences match at an observed19.2082916667-second offset. Signed temporal differences and reversed-window negative control support the match; the offset is not asserted to be a universal base period.",
+          "evidence": [
+            "https://github.com/alex-mextner/ha-androidtv-remote/actions/runs/46219962372"
+          ]
+        }
+      ]
     },
     {
       "youtube_id": "w69Z4MZWMdo",
@@ -207,7 +214,7 @@
     }
   ],
   "policy": "Candidate queue only. No metadata-based playback admission.",
-  "updated_at": "2026-11-29T03:24:15.386051+00:00",
+  "updated_at": "2026-11-29T04:39:33.456613+00:00",
   "last_run": {
     "source_sha": "0685756da6758627c686574a4da50546fcce8a28",
     "run_id": "46220113390",
