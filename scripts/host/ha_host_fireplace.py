@@ -203,26 +203,50 @@ class FireplaceEndpoints:
         error_message = "invalid_fireplace_action"
         raise self.invalid_input(error_message)
 
-    def cancel_for_power(self) -> None:
-        """Cancel delayed launches locally without delaying native power-off."""
+    def _power_failure(self, outcome: str, error: Exception) -> None:
+        """Keep local reconciliation diagnostics from delaying native shutdown."""
+        error_class = type(error).__name__
+        _LOGGER.warning("Fireplace power %s (%s)", outcome, error_class)
+        if self._audit is not None:
+            try:
+                self._audit(
+                    "fireplace_power_stop", outcome=outcome, error_class=error_class
+                )
+            except Exception as audit_error:  # noqa: BLE001 - diagnostics cannot block power-off.
+                _LOGGER.warning(
+                    "Fireplace power audit unavailable (%s)", type(audit_error).__name__
+                )
+
+    def cancel_for_power(self) -> int | None:
+        """Return a local fence token without delaying native power-off on failure."""
         if self._controller is not None:
             try:
-                self._controller.fence_for_power()
+                return self._controller.fence_for_power()
             except Exception as exc:  # noqa: BLE001 - native power-off must continue.
-                error_class = type(exc).__name__
-                _LOGGER.warning("Fireplace power fence unavailable (%s)", error_class)
-                if self._audit is not None:
-                    try:
-                        self._audit(
-                            "fireplace_power_stop",
-                            outcome="fence_unavailable",
-                            error_class=error_class,
-                        )
-                    except Exception as audit_error:  # noqa: BLE001 - diagnostics cannot block power-off.
-                        _LOGGER.warning(
-                            "Fireplace power fence audit unavailable (%s)",
-                            type(audit_error).__name__,
-                        )
+                self._power_failure("fence_unavailable", exc)
+        return None
+
+    def confirm_power_stopped(self, sequence: int | None) -> None:
+        """Settle only the matching, externally confirmed native unit shutdown."""
+        if self._controller is not None and sequence is not None:
+            try:
+                self._controller.confirm_power_stopped(sequence)
+            except Exception as exc:  # noqa: BLE001 - native power-off already completed.
+                self._power_failure("settlement_unavailable", exc)
+
+    def stop(
+        self,
+        run: Callable[..., Any],
+        running: Callable[[], bool],
+        quit_rpc: Callable[[], dict[str, Any]],
+        unit: str,
+    ) -> dict[str, Any]:
+        """Fence delayed media and settle only this confirmed native Kodi shutdown."""
+        fence = self.cancel_for_power()
+        result = stop_kodi(run, running, quit_rpc, unit)
+        if result.get("kodi") in {"stopped", "not_running"}:
+            self.confirm_power_stopped(fence)
+        return result
 
     def status(self) -> dict[str, Any]:
         """Return the published snapshot and wake reconciliation asynchronously."""
