@@ -1,9 +1,17 @@
 # Copyright (c) 2026 alex-mextner
 """Protect candidate-only discovery and the user's 52-minute recordings."""
 
+import base64
+import http.client
 import importlib.util
+import json
+import os
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "fireplace_discovery",
@@ -74,6 +82,433 @@ class CandidateDiscoveryControls(unittest.TestCase):
         )
         kept = next(x for x in queue["candidates"] if x["youtube_id"] == "Loo-v-Jbnwg")
         self.assertEqual(kept["notes"], "needs room proof")
+
+
+def watch_page(
+    ident: str, *, initial: dict | None = None, duration: object = "3154"
+) -> str:
+    """Build inert public page assignments with independently controlled panels."""
+    player = {
+        "videoDetails": {
+            "videoId": ident,
+            "lengthSeconds": duration,
+            "title": "Filmed room",
+            "author": "Camera operator",
+            "shortDescription": "One camera recording.",
+        }
+    }
+    page = "var ytInitialPlayerResponse = " + json.dumps(player) + ";"
+    if initial is not None:
+        page += "var ytInitialData = " + json.dumps(initial) + ";"
+    return page
+
+
+def complete_initial() -> dict:
+    """Represent the public watch-page root, with no AI disclosure panel."""
+    return {"contents": {"twoColumnWatchNextResults": {"results": {}}}}
+
+
+def search_page(*identifiers: str) -> str:
+    """Preserve the provider's original relevance order in a nested response."""
+    initial = {
+        "contents": [
+            {"videoRenderer": {"videoId": ident, "title": {"runs": [{"text": ident}]}}}
+            for ident in identifiers
+        ]
+    }
+    return "var ytInitialData = " + json.dumps(initial) + ";"
+
+
+class FixtureMetadata:
+    """Allow only the explicitly supplied public index and watch requests."""
+
+    def __init__(self, responses: dict) -> None:
+        self.responses = responses
+        self.requested = []
+        self.bytes = 0
+
+    def get(self, url: str) -> str:
+        self.requested.append(url)
+        value = self.responses[url]
+        if isinstance(value, Exception):
+            raise value
+        self.bytes += len(value.encode())
+        return value
+
+
+class DiscoveryFailureBoundaries(unittest.TestCase):
+    """Exercise the real discover/merge path through recoverable provider failures."""
+
+    first = "nHLrPFCkhN4"
+    second = "hxIOUY-lYls"
+    index = "https://www.youtube.com/results?search_query=fireplace"
+
+    def run_discovery(self, responses: dict, previous: dict | None = None) -> tuple:
+        client = FixtureMetadata(responses)
+        with (
+            patch.object(discovery, "PublicMetadata", return_value=client),
+            patch.object(discovery, "index_sources", return_value=[self.index]),
+        ):
+            queue = discovery.discover(previous or {}, set())
+        return queue, client
+
+    def watch(self, ident: str) -> str:
+        return "https://www.youtube.com/watch?v=" + ident + "&hl=en"
+
+    def test_previous_review_rows_survive_id_only_and_catalog_promotion(self) -> None:
+        rows = [
+            {"id": self.first, "notes": "operator review pending"},
+            {"id": "local-reviewed", "notes": "keep this non-YouTube evidence"},
+            {
+                "youtube_id": self.second,
+                "verification": {"status": "verified", "reviewed_at": "2026-11-28"},
+                "selectable": False,
+                "notes": "admitted elsewhere, retain its history",
+            },
+        ]
+        queue = discovery.merge_candidates({"candidates": rows}, [], {self.second})
+        self.assertEqual(queue["candidates"], rows)
+
+    def test_public_search_retains_the_first_twelve_relevant_results(self) -> None:
+        ids = [f"source{i:05d}" for i in range(20)]
+        items = discovery.scan_index(search_page(*ids), self.index)
+        self.assertEqual([item["id"] for item in items], ids[:12])
+
+    def test_missing_ai_panel_metadata_is_explicitly_retryable(self) -> None:
+        queue, _ = self.run_discovery(
+            {
+                self.index: search_page(self.first),
+                self.watch(self.first): watch_page(self.first),
+            }
+        )
+        item = queue["candidates"][0]
+        self.assertEqual(item["duration_seconds"], 3154)
+        self.assertIn("ai_disclosure_unchecked", item["reasons"])
+        self.assertFalse(item["selectable"])
+
+    def test_transient_candidate_is_reinspected_and_ai_disclosure_rejects_it(
+        self,
+    ) -> None:
+        previous = discovery.candidate_from_metadata(self.first, {}, {}, "operator")
+        previous["reasons"].append("watch_metadata_unavailable")
+        previous["first_seen_at"] = "2026-10-01T00:00:00+00:00"
+        previous["notes"] = "Retain my review note"
+        panel = complete_initial()
+        panel["engagementPanels"] = [
+            {
+                "howThisWasMadeSectionViewModel": {
+                    "bodyHeader": {"content": "Made with AI"}
+                }
+            }
+        ]
+        queue, client = self.run_discovery(
+            {
+                self.index: search_page(self.first),
+                self.watch(self.first): watch_page(self.first, initial=panel),
+            },
+            {"candidates": [previous]},
+        )
+        self.assertIn(self.watch(self.first), client.requested)
+        item = queue["candidates"][0]
+        self.assertEqual(item["verification"]["status"], "rejected")
+        self.assertIn("creator_ai_disclosure", item["reasons"])
+        self.assertNotIn("watch_metadata_unavailable", item["reasons"])
+        self.assertNotIn("ai_disclosure_unchecked", item["reasons"])
+        self.assertEqual(item["first_seen_at"], previous["first_seen_at"])
+        self.assertEqual(item["notes"], previous["notes"])
+
+    def test_human_review_is_never_reinspected_or_overwritten(self) -> None:
+        previous = {
+            "youtube_id": self.first,
+            "selectable": False,
+            "reasons": ["watch_metadata_unavailable"],
+            "verification": {"status": "rejected", "reviewed_at": "2026-11-28"},
+            "notes": "Native frames confirmed a short loop",
+        }
+        queue, client = self.run_discovery(
+            {self.index: search_page(self.first)}, {"candidates": [previous]}
+        )
+        self.assertEqual(queue["candidates"], [previous])
+        self.assertEqual(client.requested, [self.index])
+
+    def test_truncated_watch_response_keeps_the_next_candidate(self) -> None:
+        queue, _ = self.run_discovery(
+            {
+                self.index: search_page(self.first, self.second),
+                self.watch(self.first): http.client.IncompleteRead(b"partial", 100),
+                self.watch(self.second): watch_page(
+                    self.second, initial=complete_initial()
+                ),
+            }
+        )
+        self.assertEqual(
+            {item["youtube_id"] for item in queue["candidates"]},
+            {self.first, self.second},
+        )
+        failed = next(
+            item for item in queue["candidates"] if item["youtube_id"] == self.first
+        )
+        self.assertIn("watch_metadata_unavailable", failed["reasons"])
+        self.assertEqual(queue["last_run"]["status"], "completed")
+
+    def test_changed_watch_shape_is_isolated_per_recording(self) -> None:
+        queue, _ = self.run_discovery(
+            {
+                self.index: search_page(self.first, self.second),
+                self.watch(self.first): watch_page(
+                    self.first, initial=complete_initial(), duration=[]
+                ),
+                self.watch(self.second): watch_page(
+                    self.second, initial=complete_initial()
+                ),
+            }
+        )
+        items = {item["youtube_id"]: item for item in queue["candidates"]}
+        self.assertIn("watch_metadata_unavailable", items[self.first]["reasons"])
+        self.assertEqual(items[self.second]["duration_seconds"], 3154)
+
+    def test_truncated_index_does_not_discard_other_indexes(self) -> None:
+        second_index = "https://www.youtube.com/results?search_query=room"
+        client = FixtureMetadata(
+            {
+                self.index: http.client.IncompleteRead(b"partial", 20),
+                second_index: search_page(self.first),
+                self.watch(self.first): watch_page(
+                    self.first, initial=complete_initial()
+                ),
+            }
+        )
+        with (
+            patch.object(discovery, "PublicMetadata", return_value=client),
+            patch.object(
+                discovery, "index_sources", return_value=[self.index, second_index]
+            ),
+        ):
+            queue = discovery.discover({}, set())
+        self.assertEqual(queue["candidates"][0]["youtube_id"], self.first)
+        self.assertEqual(queue["last_run"]["status"], "completed")
+        self.assertEqual(len(queue["last_run"]["errors"]), 1)
+
+    def test_documented_altered_content_label_is_not_a_clean_result(self) -> None:
+        panel = {
+            "howThisWasMadeSectionViewModel": {
+                "bodyHeader": {"content": "Altered or synthetic content"}
+            }
+        }
+        self.assertTrue(discovery.creator_discloses_ai(panel))
+
+
+def workflow_python(step_name: str) -> str:
+    """Execute the actual workflow boundary, without copying its implementation."""
+    path = Path(__file__).parents[2] / ".github/workflows/discover-fireplace-media.yml"
+    lines = path.read_text().splitlines()
+    start = next(
+        i for i, line in enumerate(lines) if line.strip() == "- name: " + step_name
+    )
+    block, collecting = [], False
+    for line in lines[start + 1 :]:
+        if line.strip() == "python3 - <<'PY'":
+            collecting = True
+        elif collecting and line.strip() == "PY":
+            return "\n".join(block) + "\n"
+        elif collecting:
+            block.append(line[10:])
+    message = "workflow Python block was not found"
+    raise AssertionError(message)
+
+
+class GitHubQueueFixture:
+    """Model only documented metadata/blob reads and guarded queue writes."""
+
+    repo = "alex-mextner/ha-configs-rs-bg-spomenik"
+    head = "a" * 40
+    blob = "e" * 40
+
+    def __init__(self, previous: dict) -> None:
+        self.raw = json.dumps(previous, ensure_ascii=False).encode()
+        self.writes = []
+
+    def output(self, argv: list, **kwargs: object) -> str:
+        endpoint = argv[2].removeprefix("repos/" + self.repo + "/")
+        if "--method" in argv:
+            body = json.loads(kwargs["input"])
+            self.writes.append((endpoint, body))
+            return json.dumps(
+                {
+                    "sha": {"git/blobs": "b", "git/trees": "c", "git/commits": "d"}[
+                        endpoint
+                    ]
+                    * 40
+                }
+            )
+        if endpoint.startswith("git/matching-refs/"):
+            return json.dumps(
+                [
+                    {
+                        "ref": "refs/heads/automation/fireplace-candidates",
+                        "object": {"sha": self.head},
+                    }
+                ]
+            )
+        if endpoint.startswith("contents/fireplace-candidates.json"):
+            inline = len(self.raw) <= 1024**2
+            return json.dumps(
+                {
+                    "sha": self.blob,
+                    "size": len(self.raw),
+                    "encoding": "base64" if inline else "none",
+                    "content": base64.b64encode(self.raw).decode() if inline else "",
+                }
+            )
+        if endpoint == "git/blobs/" + self.blob:
+            return json.dumps(
+                {
+                    "sha": self.blob,
+                    "size": len(self.raw),
+                    "encoding": "base64",
+                    "content": base64.b64encode(self.raw).decode(),
+                }
+            )
+        if endpoint == "git/commits/" + self.head:
+            return json.dumps({"tree": {"sha": "f" * 40}})
+        raise AssertionError("Unexpected API request: " + endpoint)
+
+    def run(self, argv: list, **kwargs: object) -> SimpleNamespace:
+        self.writes.append((argv[2], json.loads(kwargs["input"])))
+        return SimpleNamespace(returncode=0)
+
+
+class ActualWorkflowQueueBoundary(unittest.TestCase):
+    """Run the real publication/read scripts with an immutable GitHub preimage."""
+
+    def fresh(self) -> dict:
+        return discovery.candidate_from_metadata(
+            "nHLrPFCkhN4",
+            {"videoDetails": {"title": "Room", "lengthSeconds": "3154"}},
+            complete_initial(),
+            "operator",
+        )
+
+    def execute(self, name: str, fixture: GitHubQueueFixture, folder: Path) -> None:
+        with (
+            chdir(folder),
+            patch("subprocess.check_output", side_effect=fixture.output),
+            patch("subprocess.run", side_effect=fixture.run),
+            patch.dict(
+                os.environ,
+                {
+                    "GITHUB_REPOSITORY": fixture.repo,
+                    "GITHUB_RUN_ID": "123",
+                    "GITHUB_SHA": "9" * 40,
+                    "RUNNER_TEMP": str(folder),
+                },
+            ),
+        ):
+            code = workflow_python(name)
+            exec(compile(code, "actual-discovery-workflow", "exec"), {})  # noqa: S102
+
+    def prepare(self, folder: Path, rows: list) -> None:
+        queue = folder / "queue"
+        queue.mkdir()
+        (queue / "queue-base.json").write_text(
+            json.dumps(
+                {
+                    "branch": "automation/fireplace-candidates",
+                    "head": GitHubQueueFixture.head,
+                }
+            )
+        )
+        (queue / "fireplace-candidates.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "candidates": rows,
+                    "last_run": {
+                        "status": "completed",
+                        "full_media_downloaded": False,
+                        "source_sha": "9" * 40,
+                        "run_id": "123",
+                    },
+                }
+            )
+        )
+
+    def test_reviewed_and_id_only_history_can_be_published_unchanged(self) -> None:
+        previous = [
+            {"id": "historic-local", "notes": "operator notes"},
+            {
+                "youtube_id": "hxIOUY-lYls",
+                "verification": {"status": "verified", "reviewed_at": "2026-11-28"},
+                "notes": "kept",
+            },
+        ]
+        fixture = GitHubQueueFixture({"candidates": previous})
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            self.prepare(folder, [*previous, self.fresh()])
+            self.execute(
+                "Append reviewed-history-preserving queue on its own branch",
+                fixture,
+                folder,
+            )
+        self.assertEqual(len(fixture.writes), 4)
+
+    def test_changed_human_history_is_rejected_before_any_github_write(self) -> None:
+        previous = {
+            "youtube_id": "hxIOUY-lYls",
+            "selectable": False,
+            "verification": {"status": "rejected"},
+            "notes": "Native repeat evidence",
+        }
+        changed = {**previous, "notes": "Evidence silently overwritten"}
+        fixture = GitHubQueueFixture({"candidates": [previous]})
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            self.prepare(folder, [changed, self.fresh()])
+            with self.assertRaises((AssertionError, ValueError)):
+                self.execute(
+                    "Append reviewed-history-preserving queue on its own branch",
+                    fixture,
+                    folder,
+                )
+        self.assertEqual(fixture.writes, [])
+
+    def test_queue_above_inline_limit_reads_the_full_documented_blob(self) -> None:
+        previous = {"candidates": [{"id": "historical", "notes": "x" * 1100000}]}
+        fixture = GitHubQueueFixture(previous)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            self.execute("Read the existing review queue", fixture, folder)
+            self.assertEqual(
+                (folder / "fireplace-discovery/previous.json").read_bytes(), fixture.raw
+            )
+        self.assertEqual(fixture.writes, [])
+
+    def test_oversize_queue_is_rejected_instead_of_becoming_empty(self) -> None:
+        fixture = GitHubQueueFixture(
+            {"candidates": [{"id": "historical", "notes": "x" * (2 * 1024**2)}]}
+        )
+        with (
+            TemporaryDirectory() as temp,
+            self.assertRaises((AssertionError, ValueError)),
+        ):
+            self.execute("Read the existing review queue", fixture, Path(temp))
+        self.assertEqual(fixture.writes, [])
+
+    def test_discovery_cannot_publish_new_claimed_verification(self) -> None:
+        item = self.fresh()
+        item["verification"]["real_recording"] = True
+        fixture = GitHubQueueFixture({"candidates": []})
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            self.prepare(folder, [item])
+            with self.assertRaises((AssertionError, ValueError)):
+                self.execute(
+                    "Append reviewed-history-preserving queue on its own branch",
+                    fixture,
+                    folder,
+                )
+        self.assertEqual(fixture.writes, [])
 
 
 if __name__ == "__main__":

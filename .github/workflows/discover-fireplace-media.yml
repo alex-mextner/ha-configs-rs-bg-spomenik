@@ -5,7 +5,13 @@ on:
     - cron: "31 9 1 * *"
   workflow_dispatch:
   push:
-    branches: [research/fireplace-media-20261129]
+    branches: [main, research/fireplace-media-20261129, fix/fireplace-discovery-fixes-20261129]
+    paths:
+      - .github/workflows/discover-fireplace-media.yml
+      - scripts/ci/discover_fireplace_media.py
+      - tests/fireplace_media/test_discover_fireplace_media.py
+
+  pull_request:
     paths:
       - .github/workflows/discover-fireplace-media.yml
       - scripts/ci/discover_fireplace_media.py
@@ -19,15 +25,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  discover:
+  controls:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
       - name: Check candidate-only policy and history preservation
         run: python3 -m unittest discover -s tests/fireplace_media -p test_discover_fireplace_media.py -v
+
+  discover:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
       - name: Read the existing review queue
         env:
           GH_TOKEN: ${{ github.token }}
