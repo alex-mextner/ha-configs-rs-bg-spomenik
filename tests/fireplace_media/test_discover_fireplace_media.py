@@ -327,6 +327,95 @@ class DiscoveryFailureBoundaries(unittest.TestCase):
         self.assertTrue(discovery.creator_discloses_ai(panel))
 
 
+class DiscoveryOriginDiversity(unittest.TestCase):
+    """Keep a busy feed from consuming the entire candidate review budget."""
+
+    def discover_groups(
+        self,
+        groups: list[list[str]],
+        previous: dict | None = None,
+        known: set[str] | None = None,
+    ) -> tuple:
+        """Serve the real five indexes and watch pages without network access."""
+        origins = discovery.index_sources()
+        self.assertEqual(len(groups), len(origins))
+        responses = {}
+        for origin, identifiers in zip(origins, groups, strict=True):
+            if "/feeds/" in origin:
+                responses[origin] = (
+                    "<feed>"
+                    + "".join(
+                        "<entry><yt:videoId>"
+                        + ident
+                        + "</yt:videoId><title>"
+                        + ident
+                        + "</title></entry>"
+                        for ident in identifiers
+                    )
+                    + "</feed>"
+                )
+            else:
+                responses[origin] = search_page(*identifiers)
+            for ident in identifiers:
+                responses["https://www.youtube.com/watch?v=" + ident + "&hl=en"] = (
+                    watch_page(ident, initial=complete_initial())
+                )
+        client = FixtureMetadata(responses)
+        with patch.object(discovery, "PublicMetadata", return_value=client):
+            queue = discovery.discover(previous or {}, known or set())
+        return queue, client, origins
+
+    def test_busy_feed_cannot_starve_available_room_searches(self) -> None:
+        groups = [[f"origin{i}{j:04d}" for j in range(12)] for i in range(5)]
+        queue, client, origins = self.discover_groups(groups)
+        rows = queue["candidates"]
+        self.assertEqual(
+            [row["youtube_id"] for row in rows],
+            [group[0] for group in groups] + [groups[0][1]],
+        )
+        self.assertEqual(
+            [row["discovery_origin"] for row in rows], [*origins, origins[0]]
+        )
+        self.assertEqual(client.requested[:5], origins)
+        self.assertEqual(len(client.requested), 11)
+        self.assertEqual(queue["last_run"]["indexed"], 60)
+        self.assertEqual(queue["last_run"]["new_candidates"], 6)
+        self.assertEqual(queue["last_run"]["metadata_retries"], 0)
+        self.assertTrue(all(not row["selectable"] for row in rows))
+        self.assertTrue(
+            all(row["verification"]["status"] == "candidate" for row in rows)
+        )
+
+    def test_known_and_shared_ids_do_not_spend_other_origins_turns(self) -> None:
+        known, old, shared = "catalog0001", "history0001", "shared00001"
+        feed = [f"feednew{i:04d}" for i in range(8)]
+        groups = [
+            [known, old, shared, *feed],
+            [shared, "second00001"],
+            [old, known, "third000001"],
+            [],
+            [known, "fourth00001"],
+        ]
+        history = {"id": old, "notes": "Preserve the existing manual review"}
+        queue, client, origins = self.discover_groups(
+            groups, {"candidates": [history]}, {known}
+        )
+        self.assertEqual(queue["candidates"][0], history)
+        self.assertEqual(
+            [row["youtube_id"] for row in queue["candidates"][1:]],
+            [shared, "second00001", "third000001", "fourth00001", *feed[:2]],
+        )
+        self.assertEqual(
+            [row["discovery_origin"] for row in queue["candidates"][1:]],
+            [origins[0], origins[1], origins[2], origins[4], origins[0], origins[0]],
+        )
+        watched = client.requested[5:]
+        self.assertEqual(len(watched), len(set(watched)))
+        self.assertEqual(len(watched), 6)
+        self.assertNotIn("https://www.youtube.com/watch?v=" + old + "&hl=en", watched)
+        self.assertNotIn("https://www.youtube.com/watch?v=" + known + "&hl=en", watched)
+
+
 def workflow_python(step_name: str) -> str:
     """Execute the actual workflow boundary, without copying its implementation."""
     path = Path(__file__).parents[2] / ".github/workflows/discover-fireplace-media.yml"
