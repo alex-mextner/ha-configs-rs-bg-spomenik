@@ -221,8 +221,10 @@ class OwnedPlayback:
             try:
                 return self._read_once(deadline)
             except FireplaceError as error:
-                transient = isinstance(error, RpcTransportError) or str(error) == (
-                    "video_properties_unavailable"
+                transient = isinstance(error, RpcTransportError) or (
+                    str(error) == "video_properties_unavailable"
+                    and self._startup_phase
+                    in {"open_confirmation", "arm_validation", "repeat_proof"}
                 )
                 if not self._starting or not transient:
                     raise
