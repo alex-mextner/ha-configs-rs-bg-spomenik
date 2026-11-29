@@ -169,3 +169,25 @@ restart or pause longer than an hour. Favorite weighting and cache aliases canno
 override that choice. If only the previous recording remains eligible, the
 existing one-hour replay boundary still applies. The manual A–B–A cycle remains
 available without an artificial hour-long refusal.
+
+### Observation and shutdown boundaries
+
+A transient progress-read failure is a missing sample, not permission to disable
+natural-EOF continuation. The active-only watchdog retries after its normal
+interval, discarding the incomplete stall sample. A native resume with a
+transient follow-up read also remains eligible for a later exact-file check.
+A failed manual replacement keeps its correlated error receipt, while the
+unchanged owned recording retains its watchdog.
+
+A controller-issued Stop of a stalled intermediate attempt is recognized only
+for that exact dispatch identity and intent. Its native callback does not cancel
+the next eligible fallback. Aliases of already dispatched footage do not shorten
+the last independent recording's progress allowance; an alias may still serve
+as a fallback when preparation failed before dispatch.
+
+Preference commands return `busy` promptly during a launch instead of applying
+to a recording that replaced the one the user was looking at. An idle power-off
+keeps the idle receipt. An active power-off first fences locally, then settles
+ownership only from the matching confirmed Kodi shutdown result. A newer human
+intent invalidates an older shutdown completion; no media RPC is performed by
+this local settlement. Existing favorite/normal/exclude meanings are unchanged.

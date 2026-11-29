@@ -127,6 +127,11 @@ class FireplaceEvents:
             identity = self._event_identity(event)
             if identity is None:
                 return {"accepted": False}
+            if event["event"] in {
+                "stopped",
+                "replaced",
+            } and self._stopping_identity == (identity, self._intent_seq):
+                return {"accepted": True}
             # Player.Open replaces the old player. Its retirement callback belongs
             # to that dispatched replacement, never to the new pending lease.
             if (
@@ -415,19 +420,30 @@ class FireplaceEvents:
         elif kind == "paused":
             identity["autoplay_paused"] = True
         elif not identity.get("manual_intervened") and identity.get("autoplay_armed"):
-            proof = self._owner.observe()
-            if (
-                proof["owned"]
-                and proof["file_matches"]
-                and proof.get("repeat") == "off"
-                and self._event_generation_current(identity)
-            ):
-                identity["autoplay_paused"] = proof["state"] == "paused"
-                if kind == "seek":
-                    self._policy.remember(identity["content_id"])
-                if not identity["autoplay_paused"]:
-                    self._schedule_watchdog(identity)
+            self._resume_control(identity, kind)
         self._store()
+
+    def _resume_control(self, identity: dict[str, Any], kind: str) -> None:
+        """Verify resume/seek without turning a missing sample into a permanent veto."""
+        proof = self._owner.observe()
+        if proof.get("error") == "observation_failed" and proof.get("owned"):
+            # The correlated native resume is valid even if its diagnostic
+            # read is temporarily unavailable. Verify again sparsely; a new
+            # pause, file change or intent still fences all effects.
+            if kind == "resumed":
+                identity["autoplay_paused"] = False
+            self._schedule_watchdog(identity)
+        elif (
+            proof["owned"]
+            and proof["file_matches"]
+            and proof.get("repeat") == "off"
+            and self._event_generation_current(identity)
+        ):
+            identity["autoplay_paused"] = proof["state"] == "paused"
+            if kind == "seek":
+                self._policy.remember(identity["content_id"])
+            if not identity["autoplay_paused"]:
+                self._schedule_watchdog(identity)
 
     def _watchdog_current(
         self, identity: dict[str, Any], event: dict[str, Any]
@@ -484,7 +500,16 @@ class FireplaceEvents:
         if not self._watchdog_current(identity, event):
             return
         expected_intent = event["intent_seq"], event["manual_epoch"]
-        position = self._watchdog_position(identity, expected_intent)
+        try:
+            position = self._watchdog_position(identity, expected_intent)
+        except Exception as error:  # noqa: BLE001 - a diagnostic read is never an EOF veto.
+            _LOGGER.warning(
+                "Fireplace progress observation unavailable (%s)", type(error).__name__
+            )
+            if self._watchdog_current(identity, event):
+                self._watchdog_sample = None
+                self._schedule_watchdog(identity)
+            return
         if not self._watchdog_current(identity, event):
             return
         if position is None:

@@ -12,11 +12,11 @@ from unittest.mock import patch
 
 import test_rotation as fixtures
 import test_source_admission as admission
-from test_manifest_http import bridge, load
+import test_stall_recovery as stalls
+from test_manifest_http import bridge
 from test_runtime_review import event
-from test_stall_recovery import ClockKodi, SilentStallTests, Timers
 
-endpoints = load("ha_host_fireplace")
+endpoints = bridge._fireplace_http
 
 
 class AdmissionLock:
@@ -42,16 +42,16 @@ class ReviewCloseoutTests(fixtures.FixtureBase):
 
     multi = fixtures.RotationCases.multi
     make = admission.AdmissionTests.make
-    begin = SilentStallTests.begin
-    event = SilentStallTests.event
-    deliver = SilentStallTests.deliver
-    advance = SilentStallTests.advance
-    opens = SilentStallTests.opens
+    begin = stalls.SilentStallTests.begin
+    event = stalls.SilentStallTests.event
+    deliver = stalls.SilentStallTests.deliver
+    advance = stalls.SilentStallTests.advance
+    opens = stalls.SilentStallTests.opens
 
     def setUp(self) -> None:
         super().setUp()
-        self.kodi = ClockKodi()
-        self.timers = Timers()
+        self.kodi = stalls.ClockKodi()
+        self.timers = stalls.Timers()
         timer = patch.object(
             fixtures.fireplace._rotation.threading, "Timer", self.timers.timer
         )
@@ -351,6 +351,51 @@ class ReviewCloseoutTests(fixtures.FixtureBase):
         self.assertFalse(controller.status()["owned"])
         self.assertEqual(self.kodi.calls, before)
         self.assertIsNone(json.loads(controller._state_path.read_text())["active"])
+
+    def test_confirmed_shutdown_settles_after_an_older_resolver_unwinds(self) -> None:
+        controller = self.multi()
+        controller.start("before-blocked-replacement")
+        entered, release = threading.Event(), threading.Event()
+        failures = []
+
+        def blocked(source, _deadline) -> dict[str, Any]:
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError
+            return {"file": source["path"]}
+
+        def launch() -> None:
+            try:
+                controller.next("pending-at-shutdown")
+            except fixtures.fireplace.FireplaceError as error:
+                failures.append(str(error))
+
+        controller._resolver = blocked
+        worker = threading.Thread(target=launch)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.kodi.file, self.kodi.speed = None, 0
+            before = list(self.kodi.calls)
+            with (
+                patch.object(bridge, "_fireplace_endpoints", self.endpoint(controller)),
+                patch.object(bridge, "kodi_running", return_value=False),
+                patch.object(
+                    bridge,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, "inactive\n", ""),
+                ),
+            ):
+                self.assertEqual(bridge.stop_kodi()["kodi"], "not_running")
+            self.assertEqual(self.kodi.calls, before)
+        finally:
+            release.set()
+            worker.join(4)
+        self.assertTrue(failures)
+        self.assertEqual(controller.status()["state"], "idle")
+        self.assertFalse(controller.status()["owned"])
+        self.assertIsNone(json.loads(controller._state_path.read_text())["pending"])
+        self.assertEqual(self.opens(), 1)
 
     def test_stale_unit_stop_completion_cannot_clear_a_newer_playing_intent(
         self,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 import queue
 import random
@@ -228,6 +229,9 @@ def resolve_source(
                 raise SourceUnavailable(error_message) from error
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
 class RotatingFireplaceController(_events.FireplaceEvents):
     """Coordinate source selection, bounded opening and durable ownership proof."""
 
@@ -302,6 +306,9 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         self._last_time = self._last_title = self._progress = None
         self._failed_request = self._launching = self._opening = False
         self._launch_admitted = False
+        self._launch_sequence = None
+        self._stopping_identity = None
+        self._confirmed_power_stop = None
         self._fallback_repeat = None
         self._stop_requested = False
         self._power_fenced = False
@@ -781,6 +788,17 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             return self._open_candidate(params, deadline)
         if method == "Player.GetProperties" and "speed" in params.get("properties", []):
             params["properties"] = list(dict.fromkeys([*params["properties"], "time"]))
+        if (
+            method == "Player.Stop"
+            and self._launching
+            and self._pending is not None
+            and self._pending is self._matched
+        ):
+            # Scope this acknowledgement to the exact internal Stop dispatch.
+            # A human Stop intent changes the sequence and still wins.
+            with self._cancel_lock:
+                self._check_cancelled()
+                self._stopping_identity = self._pending, self._intent_seq
         result = self._rpc(method, params, deadline)
         if method == "Player.GetItem":
             return self._match_item(result)
@@ -945,7 +963,10 @@ class RotatingFireplaceController(_events.FireplaceEvents):
 
     def preference(self, source_id: str | None, value: str) -> dict[str, Any]:
         """Save an explicit preference for this recording and its alternate uploads."""
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            error_message = "busy"
+            raise self.Error(error_message)
+        try:
             if self._load_error:
                 raise self.Error(self._load_error)
             self._refresh_catalog()
@@ -962,6 +983,8 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 error_message = "invalid_preference"
                 raise self.Error(error_message) from error
             return {"source_id": source_id, "preference": value}
+        finally:
+            self._lock.release()
 
     def _restore_active_generation(self) -> None:
         if self._opening or self._load_error or self._active is None:
@@ -974,6 +997,9 @@ class RotatingFireplaceController(_events.FireplaceEvents):
     def _failure(
         self, request: dict[str, Any], code: str, *, uncertain: bool = False
     ) -> None:
+        with self._cancel_lock:
+            if self._launch_sequence != self._intent_seq:
+                return
         if not uncertain:
             self._restore_active_generation()
             if self._pending is not None and self._pending.get("phase") in {
@@ -990,7 +1016,10 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             error=code,
             owned=self._owner.status()["owned"],
         )
-        self._publish(value)
+        with self._cancel_lock:
+            if self._launch_sequence != self._intent_seq:
+                return
+            self._publish(value)
         self.start_monitor()
 
     def _preparation_diagnostic(
@@ -1184,6 +1213,18 @@ class RotatingFireplaceController(_events.FireplaceEvents):
         self._store()
         return None
 
+    def _has_remaining_candidate(
+        self, candidates: list[dict[str, Any]], dispatched: set[str]
+    ) -> bool:
+        """Count further recordings while retaining aliases before dispatch."""
+        return any(
+            source["content_id"] not in dispatched
+            and self._policy.eligible(
+                source, cooldown=self._automatic_epoch is not None
+            )
+            for source in candidates
+        )
+
     def _run_candidates(
         self,
         candidates: list[dict[str, Any]],
@@ -1211,7 +1252,11 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             opened_source = True
             dispatched_content.add(source["content_id"])
             value = self._await_progress(
-                opened, deadline, final=index == len(candidates) - 1
+                opened,
+                deadline,
+                final=not self._has_remaining_candidate(
+                    candidates[index + 1 :], dispatched_content
+                ),
             )
             if value is not None:
                 return value
@@ -1276,6 +1321,8 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             if automatic is None:
                 self._session_recoveries = 0
             self._intent_seq += 1
+            self._launch_sequence = self._intent_seq
+            self._stopping_identity = self._confirmed_power_stop = None
             self._stop_requested = False
             self._power_fenced = False
             self._preparation_cancelled = False
@@ -1304,6 +1351,12 @@ class RotatingFireplaceController(_events.FireplaceEvents):
                 self._automatic_epoch = None
                 self._auto_idle_repeat = None
                 self._required_file = None
+                self._stopping_identity = None
+            self._settle_power_shutdown()
+            if self._active is not None:
+                # A rejected replacement must not orphan the existing timer's
+                # previous intent sequence while the same recording continues.
+                self._schedule_watchdog(self._active)
             # A callback may arrive while launch owns the lock. Wake only after
             # admission closes so the real worker can settle the queued evidence.
             self._wake.set()
@@ -1324,11 +1377,11 @@ class RotatingFireplaceController(_events.FireplaceEvents):
             self._failed_request = False
             self._fallback_repeat = self._auto_idle_repeat
             self._launching, self._opening = True, False
-            starting = {**self._empty(), **request, "state": "starting"}
-            self._publish(starting)
             if not candidates:
                 error_message = self._no_source_error()
                 raise self.Error(error_message)  # noqa: TRY301
+            starting = {**self._empty(), **request, "state": "starting"}
+            self._publish(starting)
             self._pending = None
             self._store()
             return self._run_candidates(candidates, request, starting, deadline)
@@ -1595,24 +1648,67 @@ class RotatingFireplaceController(_events.FireplaceEvents):
 
         return True
 
-    def fence_for_power(self) -> None:
+    def fence_for_power(self) -> int:
         """Fence this intent before power-off without waiting for Kodi or launch."""
-        self._cancelled.set()
-        self._cancel_watchdog()
         with self._cancel_lock:
             self._intent_seq += 1
+            self._cancelled.set()
+            self._cancel_watchdog()
             self._stop_requested = self._power_fenced = True
+            self._confirmed_power_stop = self._stopping_identity = None
             value = self.status()
-            value.update(
-                state="unknown",
-                progressing=False,
-                observed_at=None,
-                error="stop_pending",
-            )
-            self._publish(value)
-            # A storage error must still leave the in-memory fence engaged. The
-            # HTTP adapter records the class and lets native power-off continue.
+            if self._active or self._pending or self._launch_admitted or value["owned"]:
+                value.update(
+                    state="unknown",
+                    progressing=False,
+                    observed_at=None,
+                    error="stop_pending",
+                )
+                self._publish(value)
+            # Storage failure leaves the in-memory fence engaged and cannot
+            # justify native playback or abort the outer Kodi power-off.
             self._write_generation(str(uuid4()))
+            return self._intent_seq
+
+    def confirm_power_stopped(self, sequence: int | None) -> bool:
+        """Accept only the native unit-stop result belonging to this power fence."""
+        with self._cancel_lock:
+            if (
+                type(sequence) is not int
+                or sequence != self._intent_seq
+                or not self._power_fenced
+            ):
+                return False
+            self._confirmed_power_stop = sequence
+        # A source resolver may still be unwinding. Its finally performs the same
+        # local settlement after releasing the launch lock, without native RPC.
+        return self._settle_power_shutdown()
+
+    def _settle_power_shutdown(self) -> bool:
+        if self._confirmed_power_stop is None or not self._lock.acquire(blocking=False):
+            return False
+        try:
+            with self._cancel_lock:
+                if (
+                    self._confirmed_power_stop != self._intent_seq
+                    or not self._power_fenced
+                ):
+                    return False
+                self._owner.release_after_shutdown()
+                self._active = self._pending = self._matched = self._target = None
+                self._ended_identity = self._delivery_ended = None
+                self._store()
+                self._failed_request = False
+                self._publish(self._empty())
+                self._confirmed_power_stop = None
+                return True
+        except Exception as error:  # noqa: BLE001 - diagnostics cannot block unit shutdown.
+            _LOGGER.warning(
+                "Fireplace shutdown settlement unavailable (%s)", type(error).__name__
+            )
+            return False
+        finally:
+            self._lock.release()
 
     def stop(self) -> dict[str, Any]:
         """Cancel preparation and clean up only the current owned attempt."""

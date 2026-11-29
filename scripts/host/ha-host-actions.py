@@ -949,8 +949,7 @@ def kodi_jsonrpc_quit() -> dict[str, Any]:
 
 def stop_kodi() -> dict[str, Any]:
     """Retain graceful shutdown and cancellation of an unfinished unit start."""
-    _fireplace_endpoints.cancel_for_power()
-    return _fireplace_http.stop_kodi(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
+    return _fireplace_endpoints.stop(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
 
 
 def projector_on() -> dict[str, Any]:
