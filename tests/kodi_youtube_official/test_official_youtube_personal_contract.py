@@ -3,13 +3,22 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import test_official_youtube_recommendations_contract as upstream
+_SPEC = importlib.util.spec_from_file_location(
+    "youtube_recommendation_fixture",
+    Path(__file__).with_name("test_official_youtube_recommendations_contract.py"),
+)
+if _SPEC is None or _SPEC.loader is None:
+    message = "Recommendation fixture is unavailable"
+    raise ImportError(message)
+upstream = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(upstream)
 
 
 class MemoryCache:
@@ -188,7 +197,7 @@ class PersonalResourceContract(unittest.TestCase):
             calls.append(row)
             if kwargs.get("path") != "browse":
                 if not api_available:
-                    return {"error": {"reason": "personal_api_unavailable"}}
+                    return {}
                 return {
                     "kind": "youtube#playlistListResponse",
                     "items": [
@@ -317,6 +326,29 @@ class PersonalResourceContract(unittest.TestCase):
     def test_logged_out_mine_never_sends_a_personal_request(self) -> None:
         fixture = self.fixture(logged_in=False)
         self.assertFalse(fixture.manager.get_playlist_items(batch_id=("HL", 0)))
+        self.assertEqual(fixture.calls, [])
+
+    def test_logged_out_mine_library_never_sends_a_personal_request(self) -> None:
+        fixture = self.fixture(logged_in=False)
+        self.assertIsNone(fixture.manager.get_my_playlists("mine", ""))
+        self.assertEqual(fixture.calls, [])
+
+    def test_other_channel_library_keeps_existing_missing_key_route(self) -> None:
+        fixture = self.fixture(channel="UCother")
+        self.assertIsNone(fixture.manager.get_my_playlists("UCother", ""))
+        self.assertEqual(len(fixture.calls), 1)
+        self.assertEqual(fixture.calls[0]["path"], "playlists")
+        self.assertEqual(fixture.calls[0]["params"]["channelId"], "UCother")
+        self.assertNotIn("post_data", fixture.calls[0])
+
+    def test_other_channel_related_playlists_preserve_cached_metadata(self) -> None:
+        fixture = self.fixture(channel="UCother")
+        related = {"uploads": "UUfixture"}
+        fixture.cache.values["UCother"] = {
+            "contentDetails": {"relatedPlaylists": related}
+        }
+        self.assertEqual(fixture.manager.get_related_playlists("UCother"), related)
+        self.assertEqual(fixture.identifiers, [])
         self.assertEqual(fixture.calls, [])
 
     def test_existing_data_api_library_contract_is_unchanged(self) -> None:

@@ -30,8 +30,9 @@ CONTRACTS = {
             "test_mine_library_without_api_uses_existing_authenticated_aggregation",
             "test_mine_library_continuation_preserves_server_token",
             "test_private_ordinary_playlist_fallback_uses_available_login",
+            "test_logged_out_mine_library_never_sends_a_personal_request",
         },
-        12,
+        15,
     ),
     "adaptive": (
         "test_official_youtube_adaptive_contract.py",

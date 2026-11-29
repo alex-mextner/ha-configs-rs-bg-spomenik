@@ -81,8 +81,20 @@ The new tests ran against both pristine 7.4.4 and the released three-member repa
 in [run 46244014227](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/actions/runs/46244014227),
 commit `4a0b4ddc9b67020e6b5a07d4fe6db585283896eb`. Both archives produced the same
 eight named behavioral failures and four passing controls, with no fixture errors.
-The repaired archive must pass all twelve cases before publication. Live personal
-list counts and continuation still require post-install native Kodi acceptance.
+The follow-up adds signed-out library and other-channel controls. Its expanded
+fifteen-case suite requires nine named pristine failures and six passing controls,
+then all fifteen cases must pass against the candidate. Package-style discovery
+also runs without archive fixtures; it must skip the optional contracts cleanly.
+The discovery regression failed with `ModuleNotFoundError` in
+[run 46246934665](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/actions/runs/46246934665)
+before the sibling-fixture import was corrected.
+
+These personal-resource tests execute `ResourceManager` and the upstream data
+client. They do not execute the complete provider/v3/Kodi listing path. Synthetic
+continuation fixtures establish extracted-token forwarding and authentication;
+real response layouts, rendered personal items and continuation still require
+post-install native Kodi acceptance. An empty page or a lone **Go back** does not
+satisfy that acceptance.
 
 ## Upstream choice
 
@@ -142,8 +154,8 @@ the tests and builder, including on pull requests. It requires:
 - Adaptive baseline: exactly five named failures out of ten tests, no errors or skips.
 - Recommendation baseline: exactly five named failures out of seven tests, no errors or skips.
 - Subscription baseline: exactly eight named failures out of thirteen tests, no errors or skips.
-- Personal-resource baseline: exactly eight named failures out of twelve tests, no errors or skips.
-- Candidate: all forty-two tests pass.
+- Personal-resource baseline: exactly nine named failures out of fifteen tests, no errors or skips.
+- Candidate: all forty-five tests pass.
 - Identical archive membership; only the four declared source members differ; GPL bytes match.
 - Failed publication leaves no archive; a racing publisher cannot overwrite an existing archive.
 - An altered upstream ZIP and each of the four altered source preimages are rejected.
@@ -237,10 +249,20 @@ ask the user to log in again.
 Playback acceptance must use the official
 `plugin://plugin.video.youtube/play/?video_id=<public-id>` route. Record the repaired
 member digest, actual local addon proxy/MPD source and a bounded new log interval.
-Capture advancing native time for at least 75 seconds, video/audio metadata,
-unmuted state and the output route. This bounded test spans the observed 60.5-second
-failure; it does not establish playback for every video or indefinite playback. Check the interval for HTTP 403,
+Capture advancing native time continuously for at least 180 seconds, video/audio
+metadata, unmuted state and the output route. Capture actual video frames at
+separated points and verify that the pictured video advances. This spans the
+observed 60.5-second failure; it does not establish playback for every video or
+indefinite playback. Check the interval for HTTP 403,
 adaptive download exhaustion and stalls. A title alone, a working fireplace through
 SmartTube, or a running audio device cannot establish official-addon playback or
 that a person heard the speakers. No playback, service restart or volume action is
 part of the overnight package preparation.
+
+The first released three-member repair has a partial native result from
+29 November: one official-plugin public-video launch produced 76.664 seconds of
+advancing time, H264 video, two-channel AAC audio and an unchanged unmuted output.
+The selected media used DASH. That bounded observation is evidence beyond the
+original freeze point, but it did not complete the required 180 seconds or the
+comparison of separated actual frames. The full acceptance remains outstanding
+until those observations are recorded after the final source installation.
