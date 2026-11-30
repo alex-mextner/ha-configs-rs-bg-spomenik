@@ -728,47 +728,68 @@ class ProvisioningTests(unittest.TestCase):
                     self.assertEqual(
                         events[0]["provider_code"], "TRIGGERS_LIMIT_REACHED"
                     )
-                    self.assertEqual(events[0]["message"], limit["message"])
+                    self.assertNotIn("message", events[0])
 
-    def test_cloud_error_evidence_redacts_secrets_and_ignores_extra_body_fields(
-        self,
-    ) -> None:
+    def test_cloud_error_evidence_omits_messages_and_extra_body_fields(self) -> None:
         class Response:
             status = 200
 
-            def __init__(self) -> None:
+            def __init__(self, message: str) -> None:
                 self.headers = {}
+                self.message = message
 
             async def json(self) -> dict[str, Any]:
                 return {
                     "status": "error",
                     "code": "UNKNOWN_ERROR",
-                    "message": "Request failed. Bearer do-not-log-this-token token=also-private",
+                    "message": self.message,
                     "cookie": "never-serialize-this-cookie",
                     "request_id": "42a4ce49-7175-416b-80b4-8fcedc6d4b3c",
                 }
 
         class Session:
-            async def request(self, *_args: object, **_kwargs: object) -> Response:
-                return Response()
+            def __init__(self, message: str) -> None:
+                self.message = message
 
-        events = []
-        client = module.NativeClient(
-            Session(), lambda stage, **data: events.append({"stage": stage, **data})
-        )
-        with self.assertRaises(module.ConflictError):
-            asyncio.run(client.request("post", "/m/v4/user/scenarios", {}))
-        self.assertTrue(events)
-        serialized = json.dumps(events)
-        for value in (
-            "do-not-log-this-token",
-            "also-private",
-            "never-serialize-this-cookie",
-        ):
-            self.assertNotIn(value, serialized)
-        self.assertEqual(
-            events[0]["provider_request_id"], "42a4ce49-7175-416b-80b4-8fcedc6d4b3c"
-        )
+            async def request(self, *_args: object, **_kwargs: object) -> Response:
+                return Response(self.message)
+
+        cases = [
+            (
+                "Request failed. Bearer private-value token=also-private",
+                "private-value",
+            ),
+            ('Auth failed: {"password": "hunter2"}', "hunter2"),
+            ('Auth failed: {"cookie":"sid=abc123"}', "abc123"),
+            (
+                'Auth failed: {"authorization":"Basic short-credential"}',
+                "short-credential",
+            ),
+        ]
+        for message, credential in cases:
+            with self.subTest(credential=credential):
+                events = []
+                client = module.NativeClient(
+                    Session(message),
+                    lambda stage, saved=events, **data: saved.append(
+                        {"stage": stage, **data}
+                    ),
+                )
+                with self.assertRaises(module.ConflictError):
+                    asyncio.run(client.request("post", "/m/v4/user/scenarios", {}))
+                self.assertTrue(events)
+                serialized = json.dumps(events)
+                for value in (
+                    credential,
+                    "also-private",
+                    "never-serialize-this-cookie",
+                ):
+                    self.assertNotIn(value, serialized)
+                self.assertNotIn("message", events[0])
+                self.assertEqual(
+                    events[0]["provider_request_id"],
+                    "42a4ce49-7175-416b-80b4-8fcedc6d4b3c",
+                )
 
     def test_shipped_manifest_has_complete_disjoint_tv_and_projector_commands(
         self,

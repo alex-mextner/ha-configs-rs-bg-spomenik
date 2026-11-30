@@ -98,7 +98,7 @@ class UncertainWriteError(RuntimeError):
 
 
 class RejectedWriteError(ConflictError):
-    """A validated authorization or rate-limit response rejected the mutation."""
+    """A validated provider response rejected the mutation."""
 
     def __init__(
         self,
@@ -765,20 +765,6 @@ async def reconcile(  # noqa: PLR0913 -- explicit persistence and audit boundari
     return result
 
 
-def sanitized_cloud_message(value: object) -> str | None:
-    """Retain provider explanations while removing credential-shaped content."""
-    if not isinstance(value, str):
-        return None
-    text = re.sub(r"(?i)\bbearer\s+\S+", "Bearer [redacted]", value)
-    text = re.sub(
-        r"(?i)\b(?:authorization|cookie|password|secret|(?:[a-z]+[_-])?token|session[_-]?id)"
-        r"\s*[:=]\s*[^\r\n]+",
-        "[redacted]",
-        text,
-    )
-    return re.sub(r"\b[A-Za-z0-9_+/=-]{32,}\b", "[redacted]", text)[:1000]
-
-
 def cloud_response_evidence(status: int, body: object) -> JsonObject:
     """Select only sanitized application error metadata, never raw response data."""
     data = body if isinstance(body, dict) else {}
@@ -792,7 +778,6 @@ def cloud_response_evidence(status: int, body: object) -> JsonObject:
         "provider_code": code
         if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,100}", code)
         else None,
-        "message": sanitized_cloud_message(data.get("message")),
         "provider_request_id": request_id
         if isinstance(request_id, str)
         and re.fullmatch(
