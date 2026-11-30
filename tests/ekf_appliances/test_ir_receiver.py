@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Regression checks for migration of the existing physical universal remote."""
 
 from __future__ import annotations

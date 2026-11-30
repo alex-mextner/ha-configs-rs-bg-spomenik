@@ -79,6 +79,8 @@ jobs:
           # That private run is also required at this exact public candidate SHA.
           PYTHONPATH="$PWD:$PWD/scripts:$PWD/scripts/host:$PWD/tests/ekf_appliances:$PWD/docker/chatgpt-web" python3 -m pytest -q --import-mode=importlib \
             --junitxml=.cache/test-results/remote-routing.xml \
+            tests/ekf_appliances/test_alice_media_control.py \
+            tests/alice_media/test_provision_alice_media.py \
             tests/ekf_appliances/test_config_flow.py \
             tests/ekf_appliances/test_feedback_freshness.py \
             tests/ekf_appliances/test_integration.py \
