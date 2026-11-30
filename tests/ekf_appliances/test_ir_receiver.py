@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Regression checks for migration of the existing physical universal remote."""
 
 from __future__ import annotations
@@ -527,8 +528,24 @@ class TestReceiver(unittest.IsolatedAsyncioTestCase):
     async def test_probe_does_not_validate_self_reflection_after_direct_send(
         self,
     ) -> None:
+        ready = asyncio.Event()
+
+        def probe_ready(_event: str | None) -> None:
+            if (
+                self.receiver.probe_waiter is not None
+                and self.receiver.armed
+                and self.receiver.status == "study_requested"
+            ):
+                ready.set()
+
+        self.addCleanup(self.receiver.add_callback(probe_ready))
         task = asyncio.create_task(self.receiver.async_probe(0.03))
-        await asyncio.sleep(0.01)
+        # The direct send must follow the completed study write, even when the
+        # event loop takes longer than a fixed sleep to start the probe.
+        async with asyncio.timeout(1):
+            await ready.wait()
+        self.assertIsNotNone(self.receiver.probe_waiter)
+        self.assertTrue(self.receiver.armed)
         self.receiver._service_called(
             SimpleNamespace(
                 data={
