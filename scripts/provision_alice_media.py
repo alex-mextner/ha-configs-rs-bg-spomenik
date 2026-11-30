@@ -906,17 +906,23 @@ async def reconcile_account(
     account: JsonObject,
     emit: Callable[..., None],
 ) -> JsonObject:
-    """Hold the verified account lock across receipt reads and all cloud writes."""
-    lock = acquire_account_lock(args.config, account) if args.apply else None
+    """Use one authoritative receipt and lock for the authenticated account."""
+    receipt = account_receipt_path(args.config, account)
+    lock = (
+        acquire_account_lock(args.config, account)
+        if args.apply or receipt.parent.exists()
+        else None
+    )
     try:
-        if args.apply:
-            private_directory(args.journal.parent)
-        private_file(args.journal)
-        journal = json.loads(args.journal.read_text()) if args.journal.exists() else {}
+        journal = {}
+        if lock is not None:
+            private_file(receipt)
+            journal = json.loads(receipt.read_text()) if receipt.exists() else {}
         bind_account(journal, account)
+        emit("receipt_selected", path=str(receipt))
 
         def save(value: JsonObject) -> None:
-            atomic_json(args.journal, value)
+            atomic_json(receipt, value)
 
         def backup(snapshot: list[JsonObject]) -> None:
             stamp = (
@@ -924,7 +930,7 @@ async def reconcile_account(
                 + "-"
                 + uuid.uuid4().hex[:8]
             )
-            path = args.journal.parent / ("before-" + stamp + ".json")
+            path = receipt.parent / ("before-" + stamp + ".json")
             atomic_json(path, {"account": account, "scenarios": snapshot})
             emit("backup_created", path=str(path), scenarios=len(snapshot))
 
@@ -1000,14 +1006,20 @@ def private_directory(path: Path) -> None:
         raise ConflictError(message)
 
 
-def acquire_account_lock(config: Path, account: JsonObject) -> int:
-    """Serialize one verified account independently of the receipt location."""
+def account_receipt_path(config: Path, account: JsonObject) -> Path:
+    """Select the only receipt path for a verified UID in this HA configuration."""
     identity = digest({"uid": account["uid"]})
-    path = (
+    return (
         config.resolve()
-        / "backups/alice-media-scenarios/locks"
-        / ("account-" + identity + ".lock")
+        / "backups/alice-media-scenarios"
+        / ("account-" + identity)
+        / "receipt.json"
     )
+
+
+def acquire_account_lock(config: Path, account: JsonObject) -> int:
+    """Serialize receipt access and cloud writes for one verified account."""
+    path = account_receipt_path(config, account).with_name("receipt.lock")
     private_directory(path.parent)
     private_file(path)
     descriptor = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -1046,7 +1058,6 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=Path("/config"))
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--legacy-manifest", type=Path)
-    parser.add_argument("--journal", type=Path)
     parser.add_argument("--entry-id", required=True)
     parser.add_argument("--expected-login", required=True)
     parser.add_argument("--expected-uid", required=True)
@@ -1061,9 +1072,6 @@ def main() -> int:
         args.legacy_manifest = (
             args.legacy_manifest
             or args.config / "scripts/alice_media_legacy_scenarios.json"
-        )
-        args.journal = (
-            args.journal or args.config / "backups/alice-media-scenarios/receipt.json"
         )
         result = asyncio.run(run(args, emit))
         emit(

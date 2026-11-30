@@ -2,7 +2,7 @@
 
 These commands use an available Yandex Station connected through Yandex.Station.
 The new scenario bridge requires the requesting Station; it does not support Alice on a phone.
-Say “Алиса” followed by a phrase below. The television controls Chromecast; the projector controls Kodi.
+Say «Алиса» followed by a phrase below. The television controls Chromecast; the projector controls Kodi.
 
 | Action | Television | Projector |
 |---|---|---|
@@ -20,7 +20,7 @@ Say “Алиса” followed by a phrase below. The television controls Chromec
 
 The [command manifest](../packages/alice_media_commands.json) contains all 24 commands per target
 and their exact aliases, including stop, next/previous, information and seek. Seek behavior depends on the player/app.
-Navigation preserves the named target and speaker focus; an off/unavailable target is rejected without waking it.
+Navigation preserves the requested television/projector target and speaker focus; an off/unavailable target is rejected without waking it.
 Power commands use the existing paired lifecycle. See [remote routing](universal-remote-routing-20261115.md).
 
 ## Setup and maintenance
@@ -37,7 +37,7 @@ python3 /config/scripts/provision_alice_media.py \
 ```
 
 Add `--repair-legacy` for the four exact legacy TV playback scenarios in the supplied legacy manifest.
-Keep `/config/backups/alice-media-scenarios/receipt.json`: it records ownership and uncertain writes.
-Reruns reconcile existing scenarios; account locking is independent of the chosen journal path.
+Keep `/config/backups/alice-media-scenarios/account-<UID digest>/receipt.json` and its adjacent `receipt.lock`.
+The verified account UID selects this stable state directory; custom journal paths are not accepted.
 A plan/readback does not execute scenarios or prove physical voice/playback behavior.
 The automated HA tests capture device calls; do not send navigation, transport or power test commands during viewing.

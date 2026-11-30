@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import copy
 import importlib.util
@@ -11,8 +12,11 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "scripts/provision_alice_media.py"
@@ -464,12 +468,16 @@ class ProvisioningTests(unittest.TestCase):
                 else:
                     self.fail("HTTP failure was accepted")
 
-    def test_same_verified_account_contends_across_different_receipts(self) -> None:
+    def test_same_verified_account_uses_one_receipt_and_lock(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)
-            first_receipt = config / "one/receipt.json"
-            second_receipt = config / "two/receipt.json"
-            self.assertNotEqual(first_receipt, second_receipt)
+            first_receipt = module.account_receipt_path(config, ACCOUNT)
+            second_receipt = module.account_receipt_path(config / ".", ACCOUNT)
+            self.assertEqual(first_receipt, second_receipt)
+            self.assertNotEqual(
+                first_receipt,
+                module.account_receipt_path(config, {**ACCOUNT, "uid": "456"}),
+            )
             first = module.acquire_account_lock(config, ACCOUNT)
             try:
                 with self.assertRaises(BlockingIOError):
@@ -478,6 +486,129 @@ class ProvisioningTests(unittest.TestCase):
                 os.close(second)
             finally:
                 os.close(first)
+
+    def account_args(self, config: Path) -> argparse.Namespace:
+        manifest = config / "commands.json"
+        manifest.write_text(json.dumps({TV_MARKER: MANIFEST[TV_MARKER]}))
+        return argparse.Namespace(
+            config=config,
+            manifest=manifest,
+            repair_legacy=False,
+            apply=True,
+            journal=config / "old-shared/receipt.json",
+        )
+
+    def test_different_accounts_preserve_separate_pending_and_owned_receipts(
+        self,
+    ) -> None:
+        async def overlap(config: Path) -> None:
+            ready = asyncio.Event()
+            arrived = 0
+
+            class OverlappingCloud(MemoryCloud):
+                first_snapshot = True
+
+                async def snapshot(self) -> list[dict[str, Any]]:
+                    nonlocal arrived
+                    if self.first_snapshot:
+                        self.first_snapshot = False
+                        arrived += 1
+                        if arrived == 2:
+                            ready.set()
+                        await asyncio.wait_for(ready.wait(), timeout=1)
+                    return await super().snapshot()
+
+            first_cloud = OverlappingCloud(failure="no_commit")
+            second_cloud = OverlappingCloud()
+            args = self.account_args(config)
+            second_account = {**ACCOUNT, "uid": "456", "login": "second-owner"}
+            results = await asyncio.gather(
+                module.reconcile_account(
+                    args, first_cloud, ACCOUNT, lambda *_args, **_kwargs: None
+                ),
+                module.reconcile_account(
+                    args, second_cloud, second_account, lambda *_args, **_kwargs: None
+                ),
+                return_exceptions=True,
+            )
+            self.assertIsInstance(results[0], module.UncertainWriteError)
+            self.assertIsInstance(results[1], dict)
+            for account, field in ((ACCOUNT, "pending"), (second_account, "owned")):
+                receipt = (
+                    config
+                    / "backups/alice-media-scenarios"
+                    / ("account-" + module.digest({"uid": account["uid"]}))
+                    / "receipt.json"
+                )
+                saved = json.loads(receipt.read_text())
+                self.assertEqual(saved["account"], account)
+                self.assertTrue(saved[field])
+            self.assertFalse(args.journal.exists())
+
+        with tempfile.TemporaryDirectory() as directory:
+            asyncio.run(overlap(Path(directory)))
+
+    def test_alternate_receipt_cannot_bypass_delayed_create_intent(self) -> None:
+        cloud = MemoryCloud(failure="no_commit")
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.account_args(Path(directory))
+            for path in ("one/receipt.json", "two/receipt.json"):
+                args.journal = args.config / path
+                with self.assertRaises(module.UncertainWriteError):
+                    asyncio.run(
+                        module.reconcile_account(
+                            args, cloud, ACCOUNT, lambda *_args, **_kwargs: None
+                        )
+                    )
+            self.assertEqual(cloud.creates, 1)
+            cloud.rows["late-commit"] = {
+                **module.build_payload(TV_MARKER, MANIFEST[TV_MARKER]),
+                "id": "late-commit",
+                "is_active": True,
+            }
+            result = asyncio.run(
+                module.reconcile_account(
+                    args, cloud, ACCOUNT, lambda *_args, **_kwargs: None
+                )
+            )
+            self.assertEqual(result["created"], 0)
+            self.assertEqual(cloud.creates, 1)
+            self.assertEqual(len(cloud.rows), 1)
+
+    def test_fresh_account_plan_creates_no_persistent_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.account_args(Path(directory))
+            args.apply = False
+            result = asyncio.run(
+                module.reconcile_account(
+                    args, MemoryCloud(), ACCOUNT, lambda *_args, **_kwargs: None
+                )
+            )
+            self.assertEqual(result["planned_create"], 1)
+            self.assertFalse((args.config / "backups").exists())
+
+    def test_cli_rejects_journal_override_before_authentication(self) -> None:
+        arguments = [
+            "provision_alice_media.py",
+            "--entry-id",
+            "station-entry",
+            "--expected-login",
+            "owner",
+            "--expected-uid",
+            "123",
+            "--journal",
+            "alternate-receipt.json",
+        ]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(module.tempfile, "mkdtemp", return_value=directory),
+            patch.object(module.sys, "argv", arguments),
+            patch.object(module, "run") as run,
+            redirect_stdout(StringIO()),
+            redirect_stderr(StringIO()),
+        ):
+            self.assertEqual(module.main(), 2)
+            run.assert_not_called()
 
     def test_shipped_manifest_has_complete_disjoint_tv_and_projector_commands(
         self,
