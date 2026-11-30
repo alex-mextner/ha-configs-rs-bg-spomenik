@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from aiohttp import ClientResponse
 
 JsonObject = dict[str, Any]
-MAX_PHRASES = 5
+MAX_PHRASES = 4
 
 
 class YandexSessionProtocol(Protocol):
@@ -100,11 +100,18 @@ class UncertainWriteError(RuntimeError):
 class RejectedWriteError(ConflictError):
     """A validated authorization or rate-limit response rejected the mutation."""
 
-    def __init__(self, status: int, retry_not_before: float = 0.0) -> None:
-        """Keep only the safe HTTP status and provider retry deadline."""
+    def __init__(
+        self,
+        status: int,
+        retry_not_before: float = 0.0,
+        *,
+        provider_code: str | None = None,
+    ) -> None:
+        """Keep safe HTTP/provider rejection evidence and the retry deadline."""
         self.status = status
         self.retry_not_before = retry_not_before
-        super().__init__("cloud_request_rejected_" + str(status))
+        self.provider_code = provider_code
+        super().__init__("cloud_request_rejected_" + (provider_code or str(status)))
 
 
 def retry_after_deadline(raw: str | None) -> float:
@@ -621,6 +628,7 @@ async def write_change(
         emit(
             "write_rejected",
             http_status=error.status,
+            provider_code=error.provider_code,
             retry_not_before=journal["retry_not_before"],
             intent_cleared=True,
         )
@@ -757,6 +765,67 @@ async def reconcile(  # noqa: PLR0913 -- explicit persistence and audit boundari
     return result
 
 
+def sanitized_cloud_message(value: object) -> str | None:
+    """Retain provider explanations while removing credential-shaped content."""
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"(?i)\bbearer\s+\S+", "Bearer [redacted]", value)
+    text = re.sub(
+        r"(?i)\b(?:authorization|cookie|password|secret|(?:[a-z]+[_-])?token|session[_-]?id)"
+        r"\s*[:=]\s*[^\r\n]+",
+        "[redacted]",
+        text,
+    )
+    return re.sub(r"\b[A-Za-z0-9_+/=-]{32,}\b", "[redacted]", text)[:1000]
+
+
+def cloud_response_evidence(status: int, body: object) -> JsonObject:
+    """Select only sanitized application error metadata, never raw response data."""
+    data = body if isinstance(body, dict) else {}
+    code = data.get("code")
+    request_id = data.get("request_id")
+    return {
+        "http_status": status,
+        "app_status": data.get("status")
+        if data.get("status") in ("ok", "error")
+        else None,
+        "provider_code": code
+        if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,100}", code)
+        else None,
+        "message": sanitized_cloud_message(data.get("message")),
+        "provider_request_id": request_id
+        if isinstance(request_id, str)
+        and re.fullmatch(
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", request_id
+        )
+        else None,
+        "body_type": type(body).__name__,
+    }
+
+
+def definite_write_rejection(
+    method: str, status: int, body: object, retry_after: str | None
+) -> RejectedWriteError | None:
+    """Recognize explicit rejection; unknown/duplicate-phrase errors stay uncertain."""
+    if method not in {"post", "put"}:
+        return None
+    if status in {
+        HTTPStatus.UNAUTHORIZED,
+        HTTPStatus.FORBIDDEN,
+        HTTPStatus.TOO_MANY_REQUESTS,
+    }:
+        return RejectedWriteError(status, retry_after_deadline(retry_after))
+    if (
+        status == HTTPStatus.OK
+        and isinstance(body, dict)
+        and body.get("status") == "error"
+        and body.get("code") == "TRIGGERS_LIMIT_REACHED"
+    ):
+        # The first-party validator rejects structurally impossible >4-phrase payloads.
+        return RejectedWriteError(status, provider_code="TRIGGERS_LIMIT_REACHED")
+    return None
+
+
 class NativeClient:
     """Small allowlisted adapter. No device/scenario execution endpoint exists here."""
 
@@ -788,22 +857,29 @@ class NativeClient:
             kwargs["json"] = payload
         # Even a credential refresh must not replay an uncertain mutation.
         response = await self.session.request(method, API + route, retry=0, **kwargs)
-        if method in {"post", "put"} and response.status in {
-            HTTPStatus.UNAUTHORIZED,
-            HTTPStatus.FORBIDDEN,
-            HTTPStatus.TOO_MANY_REQUESTS,
-        }:
-            raise RejectedWriteError(
-                response.status,
-                retry_after_deadline(response.headers.get("Retry-After")),
-            )
+        try:
+            result = await response.json()
+        except Exception:  # noqa: BLE001 -- malformed/lost response bodies stay uncertain
+            result = None
+        if (
+            response.status == HTTPStatus.OK
+            and isinstance(result, dict)
+            and result.get("status") == "ok"
+        ):
+            return result
+        # Preserve actionable nonsecret evidence before any exception is raised.
+        self.emit(
+            "cloud_error_response", **cloud_response_evidence(response.status, result)
+        )
+        rejection = definite_write_rejection(
+            method, response.status, result, response.headers.get("Retry-After")
+        )
+        if rejection is not None:
+            raise rejection
         if response.status != HTTPStatus.OK:
             raise ConflictError("cloud_http_" + str(response.status))
-        result = await response.json()
-        if result.get("status") != "ok":
-            msg = "cloud_response_not_ok"
-            raise ConflictError(msg)
-        return result
+        msg = "cloud_response_not_ok"
+        raise ConflictError(msg)
 
     async def snapshot(self) -> list[JsonObject]:
         """Read every current scenario definition, without launching anything."""

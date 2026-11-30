@@ -644,6 +644,132 @@ class ProvisioningTests(unittest.TestCase):
             self.assertEqual(module.main(), 2)
             run.assert_not_called()
 
+    def test_manifest_refuses_more_than_four_voice_phrases(self) -> None:
+        manifest = copy.deepcopy(MANIFEST)
+        manifest[TV_MARKER]["phrases"] = [
+            "Первый выбор",
+            "Второй выбор",
+            "Третий выбор",
+            "Четвертый выбор",
+            "Пятый выбор",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            with self.assertRaises(module.ConflictError):
+                module.load_manifest(path)
+
+    def test_only_proven_application_limit_rejection_clears_write_uncertainty(
+        self,
+    ) -> None:
+        class Response:
+            def __init__(self, status, body) -> None:
+                self.status, self.body = status, body
+                self.headers = {}
+
+            async def json(self) -> object:
+                if isinstance(self.body, Exception):
+                    raise self.body
+                return self.body
+
+        class Session:
+            def __init__(self, status, body) -> None:
+                self.response = Response(status, body)
+
+            async def request(self, *_args: object, **_kwargs: object) -> Response:
+                return self.response
+
+        limit = {
+            "status": "error",
+            "code": "TRIGGERS_LIMIT_REACHED",
+            "message": "Для сценария уже добавлены четыре фразы.",
+            "request_id": "42a4ce49-7175-416b-80b4-8fcedc6d4b3c",
+        }
+        cases = [
+            ("post", 200, limit, True),
+            ("put", 200, limit, True),
+            ("get", 200, limit, False),
+            ("post", 500, limit, False),
+            (
+                "post",
+                200,
+                {**limit, "code": "VOICE_TRIGGER_PHRASE_IS_ALREADY_TAKEN"},
+                False,
+            ),
+            ("post", 200, {"status": "error", "code": "UNKNOWN_ERROR"}, False),
+            ("post", 200, {"code": "TRIGGERS_LIMIT_REACHED"}, False),
+            ("post", 200, ValueError("invalid JSON body"), False),
+        ]
+        for method, status, body, rejected in cases:
+            with self.subTest(
+                method=method, status=status, body_type=type(body).__name__
+            ):
+                events = []
+                client = module.NativeClient(
+                    Session(status, body),
+                    lambda stage, saved=events, **data: saved.append(
+                        {"stage": stage, **data}
+                    ),
+                )
+                with self.assertRaises(module.ConflictError) as caught:
+                    asyncio.run(client.request(method, "/m/v4/user/scenarios", {}))
+                self.assertEqual(
+                    isinstance(caught.exception, module.RejectedWriteError), rejected
+                )
+                self.assertTrue(
+                    events, "error evidence must precede the raised exception"
+                )
+                self.assertEqual(events[0]["http_status"], status)
+                if rejected:
+                    self.assertEqual(
+                        caught.exception.provider_code, "TRIGGERS_LIMIT_REACHED"
+                    )
+                    self.assertEqual(events[0]["app_status"], "error")
+                    self.assertEqual(
+                        events[0]["provider_code"], "TRIGGERS_LIMIT_REACHED"
+                    )
+                    self.assertEqual(events[0]["message"], limit["message"])
+
+    def test_cloud_error_evidence_redacts_secrets_and_ignores_extra_body_fields(
+        self,
+    ) -> None:
+        class Response:
+            status = 200
+
+            def __init__(self) -> None:
+                self.headers = {}
+
+            async def json(self) -> dict[str, Any]:
+                return {
+                    "status": "error",
+                    "code": "UNKNOWN_ERROR",
+                    "message": "Request failed. Bearer do-not-log-this-token token=also-private",
+                    "cookie": "never-serialize-this-cookie",
+                    "request_id": "42a4ce49-7175-416b-80b4-8fcedc6d4b3c",
+                }
+
+        class Session:
+            async def request(self, *_args: object, **_kwargs: object) -> Response:
+                return Response()
+
+        events = []
+        client = module.NativeClient(
+            Session(), lambda stage, **data: events.append({"stage": stage, **data})
+        )
+        with self.assertRaises(module.ConflictError):
+            asyncio.run(client.request("post", "/m/v4/user/scenarios", {}))
+        self.assertTrue(events)
+        serialized = json.dumps(events)
+        for value in (
+            "do-not-log-this-token",
+            "also-private",
+            "never-serialize-this-cookie",
+        ):
+            self.assertNotIn(value, serialized)
+        self.assertEqual(
+            events[0]["provider_request_id"], "42a4ce49-7175-416b-80b4-8fcedc6d4b3c"
+        )
+
     def test_shipped_manifest_has_complete_disjoint_tv_and_projector_commands(
         self,
     ) -> None:
