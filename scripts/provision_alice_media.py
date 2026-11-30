@@ -353,8 +353,11 @@ def matches(scenario: JsonObject, payload: JsonObject) -> bool:
 
 
 def bind_account(journal: JsonObject, account: JsonObject) -> None:
-    """Prevent an existing receipt from being reused under another account."""
-    if journal.get("account") not in (None, account):
+    """Bind ownership to the verified UID and refresh replaceable entry metadata."""
+    previous = journal.get("account")
+    if previous is not None and (
+        not isinstance(previous, dict) or previous.get("uid") != account["uid"]
+    ):
         msg = "journal_belongs_to_different_yandex_account"
         raise ConflictError(msg)
     journal["account"] = copy.deepcopy(account)

@@ -575,6 +575,39 @@ class ProvisioningTests(unittest.TestCase):
             self.assertEqual(cloud.creates, 1)
             self.assertEqual(len(cloud.rows), 1)
 
+    def test_same_uid_new_entry_recovers_pending_without_another_create(self) -> None:
+        cloud = MemoryCloud(failure="no_commit")
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.account_args(Path(directory))
+            with self.assertRaises(module.UncertainWriteError):
+                asyncio.run(
+                    module.reconcile_account(
+                        args, cloud, ACCOUNT, lambda *_args, **_kwargs: None
+                    )
+                )
+            cloud.rows["late-commit"] = {
+                **module.build_payload(TV_MARKER, MANIFEST[TV_MARKER]),
+                "id": "late-commit",
+                "is_active": True,
+            }
+            verified_account = {
+                **ACCOUNT,
+                "entry_id": "replacement-entry",
+                "login": "renamed-owner",
+            }
+            result = asyncio.run(
+                module.reconcile_account(
+                    args, cloud, verified_account, lambda *_args, **_kwargs: None
+                )
+            )
+            self.assertEqual(result["created"], 0)
+            self.assertEqual(cloud.creates, 1)
+            receipt = module.account_receipt_path(args.config, verified_account)
+            saved = json.loads(receipt.read_text())
+            self.assertEqual(saved["account"], verified_account)
+            self.assertEqual(saved["pending"], {})
+            self.assertTrue(saved["owned"])
+
     def test_fresh_account_plan_creates_no_persistent_state(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             args = self.account_args(Path(directory))
@@ -603,6 +636,7 @@ class ProvisioningTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             patch.object(module.tempfile, "mkdtemp", return_value=directory),
             patch.object(module.sys, "argv", arguments),
+            patch.object(module.os, "umask"),
             patch.object(module, "run") as run,
             redirect_stdout(StringIO()),
             redirect_stderr(StringIO()),
