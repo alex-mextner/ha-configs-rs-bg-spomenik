@@ -169,7 +169,7 @@ class ProvisioningTests(unittest.TestCase):
                 list(repairs),
                 journal,
                 lambda data: saves.append(copy.deepcopy(data)),
-                lambda *_args, **_kwargs: None,
+                emit=lambda *_args, **_kwargs: None,
                 apply=True,
             )
         )
@@ -212,7 +212,7 @@ class ProvisioningTests(unittest.TestCase):
                 [],
                 journal,
                 lambda _: self.fail("plan wrote journal"),
-                lambda *_args, **_kwargs: None,
+                emit=lambda *_args, **_kwargs: None,
                 apply=False,
             )
         )
@@ -397,7 +397,7 @@ class ProvisioningTests(unittest.TestCase):
                 [],
                 journal,
                 lambda _state: self.fail("plan wrote state"),
-                lambda *_args, **_kwargs: None,
+                emit=lambda *_args, **_kwargs: None,
                 apply=False,
             )
         )

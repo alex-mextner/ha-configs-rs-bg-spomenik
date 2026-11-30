@@ -700,14 +700,14 @@ def verify_preserved(
             raise ConflictError(message)
 
 
-async def reconcile(  # noqa: PLR0913, PLR0917 -- explicit persistence and audit boundaries
+async def reconcile(  # noqa: PLR0913 -- explicit persistence and audit boundaries
     api: NativeClient,
     manifest: dict[str, JsonObject],
     repairs: list[JsonObject],
     journal: JsonObject,
     save: Callable[[JsonObject], None],
-    emit: Callable[..., None],
     *,
+    emit: Callable[..., None],
     apply: bool = False,
     backup: Callable[[list[JsonObject]], None] | None = None,
 ) -> JsonObject:
@@ -934,7 +934,7 @@ async def reconcile_account(
             json.loads(args.legacy_manifest.read_text()) if args.repair_legacy else [],
             journal,
             save,
-            emit,
+            emit=emit,
             apply=args.apply,
             backup=backup,
         )
