@@ -29,3 +29,18 @@
       target:
         entity_id: switch.motion_detection
   mode: single
+- id: studio_ultra_lamp_aqara_single
+  alias: Студия — ультра лампа по короткому нажатию
+  description: ''
+  triggers:
+    - trigger: device
+      domain: zha
+      device_id: e80820f94c18819787d57adc89d936fb
+      type: remote_button_short_press
+      subtype: remote_button_short_press
+  conditions: []
+  actions:
+    - action: light.toggle
+      target:
+        entity_id: light.studiia_ultra_lampa_socket_1
+  mode: single
