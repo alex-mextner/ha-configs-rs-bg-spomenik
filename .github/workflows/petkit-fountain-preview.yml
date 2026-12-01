@@ -1,0 +1,85 @@
+name: PETKIT native card preview
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ui-petkit.yaml
+      - packages/petkit_fountain.yaml
+      - tests/petkit_fountain/**
+      - .github/workflows/petkit-fountain-preview.yml
+  push:
+    branches: [main]
+    paths:
+      - ui-petkit.yaml
+      - packages/petkit_fountain.yaml
+      - tests/petkit_fountain/**
+      - .github/workflows/petkit-fountain-preview.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  component-preview:
+    name: PETKIT official native cards from observed state
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the immutable official frontend renderer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: home-assistant/frontend
+          ref: 8f0a6539ac2ad57efd76f8a57e931ee61dc09063
+          path: .cache/petkit-preview-frontend
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .cache/petkit-preview-frontend/.nvmrc
+      - name: Build the supported official embed and install the CI browser
+        working-directory: .cache/petkit-preview-frontend
+        shell: bash
+        env:
+          NODE_OPTIONS: --max_old_space_size=6144
+          IS_TEST: "true"
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="/tmp/ha-petkit-frontend-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          trap 'rc=$?; printf "%s finished rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          printf '%s starting renderer=%s log=%s\n' "$(date -Is)" "$(git rev-parse HEAD)" "$task_log"
+          corepack enable
+          pnpm install --frozen-lockfile
+          ./node_modules/.bin/gulp build-demo-e2e
+          npm install --prefix "$RUNNER_TEMP/petkit-card-browser" --no-save --package-lock=false --ignore-scripts playwright@1.65.1
+          "$RUNNER_TEMP/petkit-card-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Render both real dashboard tabs at mobile and desktop widths
+        env:
+          NODE_PATH: ${{ runner.temp }}/petkit-card-browser/node_modules
+        run: >-
+          node tests/petkit_fountain/render_preview.mjs
+          --frontend-root .cache/petkit-preview-frontend/demo/dist
+          --snapshot tests/petkit_fountain/observed_states.json
+          --dashboard ui-petkit.yaml
+          --output "${{ runner.temp }}/petkit-card-preview"
+      - name: Save screenshots, exact renderer integrity, and execution logs
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: petkit-native-card-preview
+          path: |
+            ${{ runner.temp }}/petkit-card-preview/
+            /tmp/ha-petkit-frontend-*.log
+          if-no-files-found: error
+          retention-days: 14
