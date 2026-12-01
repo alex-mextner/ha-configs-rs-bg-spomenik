@@ -5,16 +5,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import nullcontext, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 from aiohttp import web
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.tts import async_get_media_source_audio
 from homeassistant.components.tts.media_source import generate_media_source_id
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import SupportsResponse, callback
+from homeassistant.core import SupportsResponse, callback, valid_entity_id
+from homeassistant.exceptions import Unauthorized, UnknownUser
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry, discovery, entity_registry
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -42,7 +46,7 @@ from .providers import (
     validate_native_response,
 )
 from .rejection import CUE_BUDGET, RejectionQueue, play_rejection
-from .service_calls import ServiceCalls
+from .service_calls import ServiceCalls, ServiceTimeoutError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -61,6 +65,7 @@ if TYPE_CHECKING:
 DOMAIN = "remote_announcements"
 ATTEMPT_BUDGET = 2.0
 RECOVERY_RESERVE = 0.6
+REMUTE_GRACE = 2.0
 COMPLETION_MARGIN = 0.2
 AISIS_MINIMUM_VOLUME = 0.0
 _LOGGER = logging.getLogger(__name__)
@@ -76,6 +81,7 @@ CONFIG_SCHEMA = vol.Schema(
                 vol.Required("aisis_connected_entity"): cv.entity_id,
                 vol.Required("area"): cv.string,
                 vol.Optional("tts_entity", default="tts.bracho_bracho"): cv.entity_id,
+                vol.Optional("playback_entities"): cv.entity_ids,
                 vol.Optional("volume_floor", default=0.5): vol.All(
                     vol.Coerce(float), vol.Range(min=0, max=1)
                 ),
@@ -127,6 +133,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
+    manager.register_volume_service()
+
     async def start(_event: Event | None = None) -> None:
         """Seed the initial target before enabling change announcements."""
         manager.gate.changed(manager.current_target())
@@ -145,6 +153,63 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     else:
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, start)
     return True
+
+
+@dataclass(frozen=True)
+class VolumeRestore:
+    """Describe the remembered level and the transient level until readback."""
+
+    original: float
+    applied: float
+    expect_mute: bool = False
+    admitted: float = field(default_factory=time.time, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class ManualVolume:
+    """Fence automatic playback until a human level is observed."""
+
+    selected: float
+    previous_levels: frozenset[float]
+    before: State | None
+    admitted: float = field(default_factory=time.time, compare=False, repr=False)
+
+    def confirmed(self, state: State, previous: State | None) -> bool:
+        """Ignore cached, unrelated and older write echoes."""
+        if state.last_updated_timestamp < self.admitted:
+            return False
+        level = state.attributes.get("volume_level")
+        if not reliable_volume(state):
+            return False
+        previous = previous or self.before
+        if (
+            previous
+            and reliable_volume(previous)
+            and (
+                can_restore_volume(
+                    level, previous.attributes["volume_level"], muted=False
+                )
+                and state.attributes.get("is_volume_muted")
+                == previous.attributes.get("is_volume_muted")
+            )
+        ):
+            return False
+        return can_restore_volume(level, self.selected, muted=False) or not any(
+            can_restore_volume(level, stale, muted=False)
+            for stale in self.previous_levels
+        )
+
+
+def reliable_volume(state: State) -> bool:
+    """Check for actual local level feedback before retiring ownership."""
+    volume = state.attributes.get("volume_level")
+    return (
+        state.state not in ("unknown", "unavailable")
+        and not state.attributes.get("assumed_state")
+        and not state.attributes.get("restored")
+        and type(volume) in (float, int)
+        and 0 <= volume <= 1
+    )
 
 
 class SpeechPlayback:
@@ -171,6 +236,7 @@ class SpeechPlayback:
         self.budget = ATTEMPT_BUDGET if budget is None else budget
         self.recovery_deadline = self.started + self.budget
         self.work_deadline = self.recovery_deadline - RECOVERY_RESERVE
+        self.remute_lock = asyncio.Lock()
         self.recovery_failed = False
         self.recovery_reason: str | None = None
         self.speaking, self.ended = asyncio.Event(), asyncio.Event()
@@ -222,17 +288,39 @@ class Manager:
         )
         self.prepare_lock = asyncio.Lock()
         self.status = "starting"
-        self.public_status = {"voice": "Брачо", "physical_latency_verified": False}
+        self.public_status = {
+            "voice": "Брачо",
+            "physical_latency_verified": False,
+            "supports_label_volume_adoption": True,
+        }
         self.listeners = set()
         self.unsubscribe = None
         self.generation = 0
         self.closing = False
         self.services = ServiceCalls(hass)
-        self.aisis_volume_recovery: dict[str, tuple[float, float]] = {}
+        self.volume_recovery: dict[str, VolumeRestore | ManualVolume] = {}
+        self.active_label: SpeechPlayback | None = None
+        self.selection_lock = asyncio.Lock()
+        self.manual_writes: set[asyncio.Task] = set()
+        self.selecting_volume: set[str] = set()
+        self.unsubscribe_volume = async_track_state_change_event(
+            hass,
+            [config["yandex_entity"], config["aisis_entity"]],
+            self.observe_recovery,
+        )
+        self.volume_waiters: set[asyncio.Event] = set()
+        self.pending_remutes: dict[str, tuple[SpeechPlayback, asyncio.Task[None]]] = {}
 
     async def close(self) -> None:
         """Stop target listening while retaining unfinished provider ownership."""
         self.closing = True
+        if self.unsubscribe_volume:
+            self.unsubscribe_volume()
+            self.unsubscribe_volume = None
+        for task in self.manual_writes:
+            task.cancel()
+        for waiter in self.volume_waiters:
+            waiter.set()
         if self.unsubscribe:
             self.unsubscribe()
             self.unsubscribe = None
@@ -240,6 +328,12 @@ class Manager:
             self.queue.stop(grace_seconds=ATTEMPT_BUDGET),
             self.rejections.stop(grace_seconds=CUE_BUDGET),
         )
+        tasks = [task for _, task in self.pending_remutes.values()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.pending_remutes.clear()
         await self.services.close(0.05)
 
     @callback
@@ -467,28 +561,118 @@ class Manager:
             guard=guard,
         )
 
+    def recovery_reason(self, entity: str, status: str) -> str:
+        """Retain per-backend recovery diagnostic codes."""
+        backend = "yandex" if entity == self.config["yandex_entity"] else "aisis"
+        return f"{backend}_volume_recovery_{status}"
+
+    @staticmethod
+    def volume_recovered(state: State, pending: VolumeRestore) -> bool:
+        """Accept a confirmed restore or a user's distinct level or mute."""
+        volume = state.attributes.get("volume_level")
+        if not reliable_volume(state):
+            return False
+        at_original = can_restore_volume(volume, pending.original, muted=False)
+        at_override = can_restore_volume(volume, pending.applied, muted=False)
+        muted = state.attributes.get("is_volume_muted") is True
+        if pending.expect_mute:
+            # Yandex may report mute before its remembered volume echo.
+            return (muted and at_original) or (not at_original and not at_override)
+        return muted or at_original or not at_override
+
+    @callback
+    def observe_recovery(self, event: Event[EventStateChangedData]) -> None:
+        """Retire a proven write even when no next label or remote key samples it."""
+        state = event.data["new_state"]
+        if state is None:
+            return
+        entity = state.entity_id
+        pending = self.volume_recovery.get(entity)
+        if pending is None or state.last_updated_timestamp < pending.admitted:
+            return
+        if isinstance(pending, ManualVolume):
+            settled = pending.confirmed(state, event.data["old_state"])
+        else:
+            settled = entity not in self.pending_remutes and self.volume_recovered(
+                state, pending
+            )
+        if settled:
+            self.volume_recovery.pop(entity)
+
     def check_aisis_volume_recovery(self, state: State) -> None:
-        """Reject stale volume after an unconfirmed restore of this entity."""
-        pending = self.aisis_volume_recovery.get(state.entity_id)
+        """Check pending speech restores before either labels or quiet cues."""
+        if (
+            state.entity_id in self.pending_remutes
+            or state.entity_id in self.selecting_volume
+        ):
+            raise ProviderNotReadyError(
+                self.recovery_reason(state.entity_id, "pending")
+            )
+        pending = self.volume_recovery.get(state.entity_id)
         if pending is None:
             return
-        original, applied = pending
-        volume = state.attributes.get("volume_level")
-        valid_volume = (
-            state.state not in ("unknown", "unavailable")
-            and isinstance(volume, (int, float))
-            and not isinstance(volume, bool)
-            and 0.0 <= volume <= 1.0
+        settled = (
+            pending.confirmed(state, None)
+            if isinstance(pending, ManualVolume)
+            else self.volume_recovered(state, pending)
         )
-        if valid_volume and (
-            state.attributes.get("is_volume_muted") is True
-            or can_restore_volume(volume, original, muted=False)
-            or not can_restore_volume(volume, applied, muted=False)
-        ):
-            self.aisis_volume_recovery.pop(state.entity_id)
+        if settled:
+            self.volume_recovery.pop(state.entity_id)
             return
-        message = "aisis_volume_recovery_pending"
-        raise ProviderNotReadyError(message)
+        raise ProviderNotReadyError(self.recovery_reason(state.entity_id, "pending"))
+
+    @staticmethod
+    def observed_playback(state: State | None) -> bool:
+        """Ignore cached startup states and optimistic cloud-only reports."""
+        return bool(
+            state
+            and state.state == "playing"
+            and not state.attributes.get("restored")
+            and not state.attributes.get("assumed_state")
+        )
+
+    def label_volume(self, old_volume: float) -> float:
+        """Sample room playback before a label changes music or speaker volume."""
+        entities = self.config.get("playback_entities")
+        if entities is None:
+            target = self.hass.states.get(self.config["target_entity"])
+            attributes = target.attributes if target is not None else {}
+            if "remote_announcement_playback_entities" in attributes:
+                entities = attributes["remote_announcement_playback_entities"]
+            else:
+                return speech_volume(old_volume, self.config["volume_floor"])
+        if not isinstance(entities, (list, tuple)) or not all(
+            isinstance(entity, str)
+            and entity.startswith("media_player.")
+            and valid_entity_id(entity)
+            for entity in entities
+        ):
+            return 0.4
+        for entity_id in entities:
+            state = self.hass.states.get(entity_id)
+            if state is None or not self.observed_playback(state):
+                continue
+            attrs = state.attributes
+            # Samsung publishes its selected Cast/Android/MA owner. The
+            # projector publishes Kodi. Check the actual source as well as
+            # display power because the facade does not forward restored flags.
+            if "media_control_entity_id" in attrs or "paired_player_entity_id" in attrs:
+                owner = attrs.get(
+                    "media_control_entity_id", attrs.get("paired_player_entity_id")
+                )
+                if not owner or not self.observed_playback(self.hass.states.get(owner)):
+                    continue
+            # Yandex native speech and cues use Alice, independently of the
+            # media player. A speech-only echo has no underlying player content.
+            if (
+                entity_id == self.config["yandex_entity"]
+                and attrs.get("alice_state") in ("SPEAKING", "NONE")
+                and not attrs.get("media_content_id")
+                and not attrs.get("media_title")
+            ):
+                continue
+            return 0.6
+        return 0.4
 
     def playback(self, backend: str, entity: str) -> SpeechPlayback:
         """Validate speaker capabilities and snapshot recoverable playback."""
@@ -496,8 +680,7 @@ class Manager:
         if before is None:
             message = "speaker_unavailable"
             raise ProviderNotReadyError(message)
-        if backend == "aisis":
-            self.check_aisis_volume_recovery(before)
+        self.check_aisis_volume_recovery(before)
         muted_before = bool(before.attributes.get("is_volume_muted"))
         if backend == "yandex" and "alice_state" not in before.attributes:
             message = "yandex_local_speech_connection_unavailable"
@@ -509,17 +692,15 @@ class Manager:
         if backend == "aisis" and (muted_before or old_volume < AISIS_MINIMUM_VOLUME):
             message = "aisis_cannot_restore_muted_or_invalid_volume"
             raise ProviderNotReadyError(message)
-        applied = speech_volume(old_volume, self.config["volume_floor"])
+        applied = self.label_volume(old_volume)
         pause = self.config["music_mode"] == "pause" and before.state == "playing"
         if pause and not before.attributes.get("media_content_id"):
             message = "cannot_restore_unknown_music"
             raise ProviderNotReadyError(message)
-        return SpeechPlayback(
-            before, applied, pause=pause, verify_volume=backend == "aisis"
-        )
+        return SpeechPlayback(before, applied, pause=pause, verify_volume=True)
 
     async def prepare_playback(self, playback: SpeechPlayback) -> None:
-        """Apply the optional pause and minimum speech volume."""
+        """Apply the optional pause and temporary speech volume."""
         if playback.pause:
             # The device may pause before its service acknowledgement times out.
             # Recovery still checks the actual state and original content.
@@ -527,15 +708,21 @@ class Manager:
             await self.call(
                 "media_pause", playback.entity, deadline=playback.work_deadline
             )
-        if playback.applied > playback.old_volume or playback.muted_before:
+        if playback.applied != playback.old_volume or playback.muted_before:
             # Yandex volume_set lifts volume-zero mute and keeps the remembered
             # music level; restore both that level and mute after speech.
-            playback.raised = True
+            def admit_volume() -> bool:
+                if self.closing or playback.user_changed_volume:
+                    return False
+                playback.raised = True
+                return True
+
             await self.call(
                 "volume_set",
                 playback.entity,
                 volume_level=playback.applied,
                 deadline=playback.work_deadline,
+                guard=admit_volume,
             )
 
     async def wait_for_completion(
@@ -575,6 +762,19 @@ class Manager:
         else:
             self.update("ready", **status)
 
+    def at_label_volume(self, playback: SpeechPlayback) -> bool:
+        """Require the configured audible level after a manual selection."""
+        state = self.hass.states.get(playback.entity)
+        return bool(
+            state
+            and reliable_volume(state)
+            and can_restore_volume(
+                state.attributes["volume_level"],
+                playback.applied,
+                muted=state.attributes.get("is_volume_muted", False),
+            )
+        )
+
     def volume_unchanged(self, playback: SpeechPlayback, expected: float) -> bool:
         """Require our temporary volume and preserve later human changes."""
         now = self.hass.states.get(playback.entity)
@@ -589,39 +789,319 @@ class Manager:
             )
         )
 
-    async def confirm_restored_volume(self, playback: SpeechPlayback) -> None:
-        """Require AISIS device readback within the existing recovery deadline."""
+    def register_volume_service(self) -> None:
+        """Register the authorized speaker-volume action and its optional result."""
+        self.hass.services.async_register(
+            DOMAIN,
+            "adopt_label_volume",
+            self.adopt_label_volume,
+            schema=vol.Schema(
+                {
+                    vol.Required("entity_id"): cv.entity_id,
+                    vol.Required("volume_level"): vol.All(
+                        vol.Coerce(float), vol.Range(min=0, max=1)
+                    ),
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
+    async def adopt_label_volume(self, call: ServiceCall) -> dict[str, str]:
+        """Transfer an observed temporary label level to the matching remote digit."""
+        entity = call.data["entity_id"]
+        if call.context.user_id:
+            user = await self.hass.auth.async_get_user(call.context.user_id)
+            if user is None:
+                raise UnknownUser(context=call.context)
+            if not user.is_admin and not user.permissions.check_entity(
+                entity, POLICY_CONTROL
+            ):
+                raise Unauthorized(
+                    context=call.context, entity_id=entity, permission=POLICY_CONTROL
+                )
+        if self.closing or call.data["volume_level"] <= 0:
+            return {"status": "not_applicable"}
+        async with self.selection_lock:
+            if self.closing:
+                return {"status": "not_applicable"}
+            pending = self.volume_recovery.get(entity)
+            playback = self.active_label
+            remute = self.pending_remutes.get(entity)
+            if (
+                not pending
+                and not remute
+                and (playback is None or playback.entity != entity)
+            ):
+                return {"status": "not_applicable"}
+            selected = call.data["volume_level"]
+            if playback is not None and playback.entity == entity:
+                adopt_current = (
+                    pending is None
+                    and remute is None
+                    and can_restore_volume(selected, playback.applied, muted=False)
+                    and self.at_label_volume(playback)
+                )
+                if adopt_current:
+                    playback.user_changed_volume = True
+                    return {"status": "kept"}
+            if not self.hass.services.has_service("media_player", "volume_set"):
+                message = "speaker_volume_service_unavailable"
+                raise ProviderNotReadyError(message)
+            self.selecting_volume.add(entity)
+            try:
+                await self.handoff_volume(call, pending)
+                return {"status": "sent"}
+            finally:
+                self.selecting_volume.discard(entity)
+
+    async def handoff_volume(
+        self, call: ServiceCall, pending: VolumeRestore | ManualVolume | None
+    ) -> None:
+        """Dispatch each user choice once, independently of a missing earlier echo."""
+        entity, selected = call.data["entity_id"], call.data["volume_level"]
+        previous_levels: set[float] = set()
+        if isinstance(pending, VolumeRestore):
+            previous_levels.update((pending.original, pending.applied))
+            if can_restore_volume(selected, pending.applied, muted=False):
+                # When selecting the still-visible temporary level, give the previous
+                # restore one ACK window to distinguish a later equal-volume echo.
+                with suppress(ProviderNotReadyError):
+                    await self.wait_volume_echo(
+                        entity, pending, time.monotonic() + self.services.limit
+                    )
+        elif isinstance(pending, ManualVolume):
+            previous_levels.update(pending.previous_levels)
+            previous_levels.add(pending.selected)
+        remute = self.pending_remutes.get(entity)
+        # An admitted native restore holds this lock only for its bounded ACK.
+        async with remute[0].remute_lock if remute else nullcontext():
+            if self.closing:
+                message = "speaker_recovery_stopped"
+                raise ProviderNotReadyError(message)
+            if not self.hass.services.has_service("media_player", "volume_set"):
+                message = "speaker_volume_service_unavailable"
+                raise ProviderNotReadyError(message)
+            playback = self.active_label
+            if playback and playback.entity == entity:
+                if playback.raised:
+                    previous_levels.add(playback.applied)
+                playback.user_changed_volume = True
+            if remute:
+                # Its original level may have been dispatched while we waited.
+                previous_levels.update((remute[0].old_volume, remute[0].applied))
+                remute[0].user_changed_volume = True
+                remute[1].cancel()
+            before = self.hass.states.get(entity)
+            if before and reliable_volume(before):
+                previous_levels.add(before.attributes["volume_level"])
+            # Admission precedes the user's actual native dispatch, including lost ACKs.
+            manual = ManualVolume(selected, frozenset(previous_levels), before)
+            self.volume_recovery[entity] = manual
+            await self.send_manual_volume(call)
+        current = self.hass.states.get(entity)
+        if (
+            self.volume_recovery.get(entity) is manual
+            and current
+            and manual.confirmed(current, None)
+        ):
+            self.volume_recovery.pop(entity)
+
+    async def send_manual_volume(self, call: ServiceCall) -> None:
+        """Bound this command's own ACK independently of previous writes."""
+        task = self.hass.async_create_background_task(
+            self.hass.services.async_call(
+                "media_player",
+                "volume_set",
+                dict(call.data),
+                blocking=True,
+                context=call.context,
+            ),
+            "remote-manual-speaker-volume",
+            eager_start=True,
+        )
+        self.manual_writes.add(task)
+
+        def finished(done: asyncio.Task) -> None:
+            self.manual_writes.discard(done)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=ATTEMPT_BUDGET)
+            if not done:
+                raise ServiceTimeoutError
+            task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+
+    async def confirm_restored_volume(
+        self, playback: SpeechPlayback, expected: VolumeRestore
+    ) -> None:
+        """Wait only while this transaction still owns the restore."""
+        if self.volume_recovery.get(playback.entity) is expected:
+            await self.wait_volume_echo(
+                playback.entity, expected, playback.recovery_deadline
+            )
+
+    async def wait_volume_echo(
+        self, entity: str, expected: VolumeRestore, deadline: float
+    ) -> State:
+        """Wait for one authoritative level or a distinct manual change."""
+        if self.closing:
+            message = "speaker_recovery_stopped"
+            raise ProviderNotReadyError(message)
         confirmed = asyncio.Event()
+        self.volume_waiters.add(confirmed)
+        matched = None
 
         @callback
-        def observe(_event: Event[EventStateChangedData] | None = None) -> None:
-            state = self.hass.states.get(playback.entity)
+        def observe(event: Event[EventStateChangedData] | None = None) -> None:
+            nonlocal matched
+            state = event.data["new_state"] if event else self.hass.states.get(entity)
             if (
-                state
-                and state.state not in ("unknown", "unavailable")
-                and can_restore_volume(
-                    state.attributes.get("volume_level"),
-                    playback.old_volume,
-                    muted=state.attributes.get("is_volume_muted", False),
-                )
+                matched is None
+                and state
+                and not state.attributes.get("restored")
+                and not state.attributes.get("assumed_state")
+                and self.volume_recovered(state, expected)
             ):
+                matched = state
                 confirmed.set()
 
-        unsubscribe = async_track_state_change_event(
-            self.hass, [playback.entity], observe
-        )
+        unsubscribe = async_track_state_change_event(self.hass, [entity], observe)
         try:
             observe()
             if not confirmed.is_set():
                 await asyncio.wait_for(
                     confirmed.wait(),
-                    max(0.0, playback.recovery_deadline - time.monotonic()),
+                    max(0.0, deadline - time.monotonic()),
                 )
         except TimeoutError as error:
-            message = "aisis_volume_recovery_unconfirmed"
+            message = self.recovery_reason(entity, "unconfirmed")
             raise ProviderNotReadyError(message) from error
+        else:
+            if self.closing or matched is None:
+                message = "speaker_recovery_stopped"
+                raise ProviderNotReadyError(message)
+            return matched
         finally:
+            self.volume_waiters.discard(confirmed)
             unsubscribe()
+
+    def remembered_level_observed(self, playback: SpeechPlayback) -> bool:
+        """Only a live positive Yandex report updates its remembered unmute level."""
+        state = self.hass.states.get(playback.entity)
+        return bool(
+            not self.closing
+            and state
+            and state.state not in {"unknown", "unavailable"}
+            and state.attributes.get("alice_state")
+            and not state.attributes.get("assumed_state")
+            and not state.attributes.get("restored")
+            and playback.old_volume > 0
+            and self.volume_unchanged(playback, playback.old_volume)
+        )
+
+    async def restore_remembered_mute(self, playback: SpeechPlayback) -> None:
+        """Restore volume, then dispatch zero only after its positive local echo."""
+        entity = playback.entity
+        deadline = playback.recovery_deadline + REMUTE_GRACE
+        expected = VolumeRestore(playback.old_volume, playback.applied)
+        try:
+            async with playback.remute_lock:
+
+                def admit_level() -> bool:
+                    if self.closing or not self.volume_unchanged(
+                        playback, playback.applied
+                    ):
+                        return False
+                    self.volume_recovery[entity] = expected
+                    return True
+
+                if not await self.call(
+                    "volume_set",
+                    entity,
+                    volume_level=playback.old_volume,
+                    deadline=playback.recovery_deadline,
+                    guard=admit_level,
+                ):
+                    return
+            if self.volume_recovery.get(entity) is not expected:
+                return
+            observed = await self.wait_volume_echo(entity, expected, deadline)
+            if self.volume_recovery.get(entity) is not expected:
+                return
+            if not can_restore_volume(
+                observed.attributes.get("volume_level"),
+                playback.old_volume,
+                muted=observed.attributes.get("is_volume_muted", False),
+            ):
+                self.volume_recovery.pop(entity, None)
+                return
+            async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                async with playback.remute_lock:
+                    if self.closing or playback.user_changed_volume:
+                        return
+
+                    expected = VolumeRestore(
+                        playback.old_volume, playback.applied, expect_mute=True
+                    )
+
+                    def admit_mute() -> bool:
+                        if (
+                            entity in self.selecting_volume
+                            or not self.remembered_level_observed(playback)
+                        ):
+                            return False
+                        self.volume_recovery[entity] = expected
+                        return True
+
+                    if self.remembered_level_observed(playback):
+                        await self.call(
+                            "volume_mute",
+                            entity,
+                            is_volume_muted=True,
+                            deadline=deadline,
+                            guard=admit_mute,
+                        )
+            if self.volume_recovery.get(entity) is not expected:
+                return
+            await self.wait_volume_echo(entity, expected, deadline)
+            if (
+                self.volume_recovery.get(entity) is expected
+                and not playback.user_changed_volume
+            ):
+                self.volume_recovery.pop(entity, None)
+        finally:
+            self.pending_remutes.pop(entity, None)
+
+    async def finish_remute(self, playback: SpeechPlayback) -> None:
+        """Retain one bounded late continuation without prolonging the label."""
+        task = self.hass.async_create_background_task(
+            self.restore_remembered_mute(playback),
+            "remote-announcements-remute",
+            eager_start=False,
+        )
+        self.pending_remutes[playback.entity] = (playback, task)
+
+        @callback
+        def consume(done: asyncio.Task[None]) -> None:
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(consume)
+        done, _ = await asyncio.wait(
+            {task}, timeout=max(0, playback.recovery_deadline - time.monotonic())
+        )
+        if task in done:
+            if not task.cancelled():
+                task.result()
+            return
+        raise ProviderNotReadyError(
+            self.recovery_reason(playback.entity, "unconfirmed")
+        )
 
     async def restore_volume(
         self, playback: SpeechPlayback, *, report_status: bool = True
@@ -629,45 +1109,34 @@ class Manager:
         """Restore volume and mute only while the original guards hold."""
         if not self.volume_unchanged(playback, playback.applied):
             return
+        verify_volume = (
+            playback.verify_volume or playback.entity == self.config["yandex_entity"]
+        )
         try:
-            if playback.verify_volume:
-                self.aisis_volume_recovery[playback.entity] = (
-                    playback.old_volume,
-                    playback.applied,
-                )
-            sent = await self.call(
+            if playback.muted_before:
+                await self.finish_remute(playback)
+                return
+            expected = VolumeRestore(playback.old_volume, playback.applied)
+
+            def admit_restore() -> bool:
+                if not self.volume_unchanged(playback, playback.applied):
+                    return False
+                if verify_volume:
+                    self.volume_recovery[playback.entity] = expected
+                return True
+
+            if not await self.call(
                 "volume_set",
                 playback.entity,
                 volume_level=playback.old_volume,
                 deadline=playback.recovery_deadline,
-                guard=lambda: self.volume_unchanged(playback, playback.applied),
-            )
-            if not sent:
-                if playback.verify_volume:
-                    self.aisis_volume_recovery.pop(playback.entity, None)
-                return
-            if playback.verify_volume:
-                await self.confirm_restored_volume(playback)
-                self.aisis_volume_recovery.pop(playback.entity, None)
-            # A human can change volume/mute while the restore service is awaited.
-            # Check again immediately before restoring mute.
-            restored = self.hass.states.get(playback.entity)
-            if (
-                playback.muted_before
-                and restored
-                and can_restore_volume(
-                    restored.attributes.get("volume_level"),
-                    playback.old_volume,
-                    muted=restored.attributes.get("is_volume_muted", False),
-                )
+                guard=admit_restore,
             ):
-                await self.call(
-                    "volume_mute",
-                    playback.entity,
-                    is_volume_muted=True,
-                    deadline=playback.recovery_deadline,
-                    guard=lambda: self.volume_unchanged(playback, playback.old_volume),
-                )
+                return
+            if verify_volume:
+                await self.confirm_restored_volume(playback, expected)
+                if self.volume_recovery.get(playback.entity) is expected:
+                    self.volume_recovery.pop(playback.entity, None)
         except Exception as error:
             _LOGGER.exception(
                 "Announcement volume recovery failed", exc_info=exception_info(error)
@@ -783,9 +1252,20 @@ class Manager:
         unsubscribe = async_track_state_change_event(
             self.hass, [entity], playback.observe
         )
+        self.active_label = playback
+
+        def may_speak() -> bool:
+            return self.is_current(target, generation) and (
+                not playback.user_changed_volume
+                or (
+                    entity not in self.volume_recovery
+                    and self.at_label_volume(playback)
+                )
+            )
+
         try:
             await self.prepare_playback(playback)
-            if not self.is_current(target, generation):
+            if not may_speak():
                 self.update("superseded", target=target)
                 return
             if backend == "yandex":
@@ -793,7 +1273,7 @@ class Manager:
                     ("yandex_station", "send_command"),
                     {"entity_id": entity, **payload},
                     deadline=playback.work_deadline,
-                    guard=lambda: self.is_current(target, generation),
+                    guard=may_speak,
                     response_validator=validate_native_response,
                 )
             else:
@@ -806,7 +1286,7 @@ class Manager:
                         "text": clip.marker,
                     },
                     deadline=playback.work_deadline,
-                    guard=lambda: self.is_current(target, generation),
+                    guard=may_speak,
                 )
             if not sent:
                 self.update("superseded", target=target)
@@ -815,7 +1295,10 @@ class Manager:
             await self.wait_for_completion(backend, playback, clip, target, dispatch_ms)
         finally:
             unsubscribe()
-            await self.restore_playback(playback)
+            try:
+                await self.restore_playback(playback)
+            finally:
+                self.active_label = None
 
 
 class ManifestView(HomeAssistantView):

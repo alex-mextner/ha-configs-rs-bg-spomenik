@@ -15,6 +15,16 @@ INPUT_MIN_GAP = 0.150
 INPUT_MAX_GAP = 1.000
 CAPTURE_EPSILON = 0.000001  # UTC epoch float resolution; never a debounce window.
 INTERNAL_KEYS = {"input_timeout", "projector_timeout", "power_state", "wake_done"}
+DISPLAY_ONLY_KEYS = {
+    "menu",
+    "home",
+    "guide",
+    "dash",
+    "netflix",
+    "youtube",
+    "disney",
+    "disney_hold",
+}
 
 
 class RemoteRoute(TypedDict):
@@ -24,6 +34,7 @@ class RemoteRoute(TypedDict):
     native: bool
     blocked: NotRequired[str]
     power_request_id: NotRequired[str]
+    speaker: NotRequired[bool]
 
 
 @dataclass(frozen=True)
@@ -263,12 +274,12 @@ class RemoteMode:
         if pending is None or not self._valid(pending):
             return
         destination = "tv" if pending.pair == "projector" else "projector"
-        other = pending.pair
         wake = (
-            self.displays[destination] is False
-            and self.displays[other] is True
-            and self.targets[destination] is not True
-            and not (destination == "projector" and self.shutting_down)
+            destination == "projector"
+            and self.displays["projector"] is False
+            and self.displays["tv"] is True
+            and self.targets["projector"] is not True
+            and not self.shutting_down
         )
         self.audio = False
         self.select(destination, at=pending.at)
@@ -291,6 +302,10 @@ class RemoteMode:
             return self._input_press(at)
         if self.pending:
             self._single()
+        if self.audio and button in DISPLAY_ONLY_KEYS:
+            # The display owns this press, including guards at physical reception.
+            self.audio = False
+            self._publish()
         if self.expires_at:
             self.expires_at = max(self.expires_at, at + LEASE_SECONDS)
             self._arm_lease()
