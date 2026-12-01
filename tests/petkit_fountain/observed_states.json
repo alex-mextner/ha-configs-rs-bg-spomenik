@@ -1,0 +1,290 @@
+{
+  "schema": "petkit-fountain-observed-state/v1",
+  "source": "Home Assistant REST API",
+  "observed_at": "2026-11-28T15:12:26.120777+00:00",
+  "time_zone": "Europe/Belgrade",
+  "home_assistant_version": "2026.9.3",
+  "installed_frontend_version": "20260826.7",
+  "entities": [
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_dnd_active",
+      "state": "off",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Do Not Disturb"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_low_battery",
+      "state": "off",
+      "attributes": {
+        "device_class": "battery",
+        "friendly_name": "Поилка в спальне Low Battery"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_on_ac_power",
+      "state": "on",
+      "attributes": {
+        "device_class": "plug",
+        "friendly_name": "Поилка в спальне AC Power"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_pet_detected",
+      "state": "off",
+      "attributes": {
+        "device_class": "occupancy",
+        "friendly_name": "Поилка в спальне Pet Drinking"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_pump_running",
+      "state": "on",
+      "attributes": {
+        "device_class": "running",
+        "friendly_name": "Поилка в спальне Pump Running"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_suspended",
+      "state": "off",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Pump Suspended"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_warning_breakdown",
+      "state": "off",
+      "attributes": {
+        "device_class": "problem",
+        "friendly_name": "Поилка в спальне Hardware Failure"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_warning_filter",
+      "state": "off",
+      "attributes": {
+        "device_class": "problem",
+        "friendly_name": "Поилка в спальне Filter Warning"
+      }
+    },
+    {
+      "entity_id": "binary_sensor.petkit_ctw3_100_warning_water_missing",
+      "state": "off",
+      "attributes": {
+        "device_class": "problem",
+        "friendly_name": "Поилка в спальне Water Missing"
+      }
+    },
+    {
+      "entity_id": "button.petkit_ctw3_100_reset_clean",
+      "state": "unknown",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Reset Clean Counter"
+      }
+    },
+    {
+      "entity_id": "button.petkit_ctw3_100_reset_filter",
+      "state": "unknown",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Reset Filter"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_battery_sleep_seconds",
+      "state": "3600",
+      "attributes": {
+        "min": 1,
+        "max": 7200,
+        "step": 1,
+        "mode": "box",
+        "friendly_name": "Поилка в спальне Battery Sleep Duration"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_battery_work_seconds",
+      "state": "25",
+      "attributes": {
+        "min": 1,
+        "max": 3600,
+        "step": 1,
+        "mode": "box",
+        "friendly_name": "Поилка в спальне Battery Work Duration"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_led_brightness",
+      "state": "2",
+      "attributes": {
+        "min": 1,
+        "max": 3.0,
+        "step": 1,
+        "mode": "slider",
+        "friendly_name": "Поилка в спальне LED Brightness"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_smart_sleep_minutes",
+      "state": "20",
+      "attributes": {
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "mode": "box",
+        "friendly_name": "Поилка в спальне Smart Mode Sleep Time"
+      }
+    },
+    {
+      "entity_id": "number.petkit_ctw3_100_smart_work_minutes",
+      "state": "3",
+      "attributes": {
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "mode": "box",
+        "friendly_name": "Поилка в спальне Smart Mode Work Time"
+      }
+    },
+    {
+      "entity_id": "select.petkit_ctw3_100_mode",
+      "state": "normal",
+      "attributes": {
+        "options": [
+          "normal",
+          "smart"
+        ],
+        "friendly_name": "Поилка в спальне Mode"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_battery_percent",
+      "state": "100",
+      "attributes": {
+        "state_class": "measurement",
+        "unit_of_measurement": "%",
+        "device_class": "battery",
+        "friendly_name": "Поилка в спальне Battery"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_battery_voltage_mv",
+      "state": "4192",
+      "attributes": {
+        "state_class": "measurement",
+        "unit_of_measurement": "mV",
+        "device_class": "voltage",
+        "friendly_name": "Поилка в спальне Battery Voltage"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_filter_days_remaining",
+      "state": "5",
+      "attributes": {
+        "state_class": "measurement",
+        "unit_of_measurement": "d",
+        "device_class": "duration",
+        "friendly_name": "Поилка в спальне Filter Days Remaining"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_filter_percent",
+      "state": "7",
+      "attributes": {
+        "state_class": "measurement",
+        "unit_of_measurement": "%",
+        "friendly_name": "Поилка в спальне Filter Life"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_firmware",
+      "state": "111",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Firmware"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_hardware_version",
+      "state": "1",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Hardware Version"
+      }
+    },
+    {
+      "entity_id": "sensor.petkit_ctw3_100_rssi",
+      "state": "-94",
+      "attributes": {
+        "state_class": "measurement",
+        "unit_of_measurement": "dBm",
+        "device_class": "signal_strength",
+        "friendly_name": "Поилка в спальне Signal Strength"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_battery_inductive_switch",
+      "state": "off",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Battery Mode Detection"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_child_lock",
+      "state": "off",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Child Lock"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_do_not_disturb",
+      "state": "off",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Do Not Disturb"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_led",
+      "state": "on",
+      "attributes": {
+        "friendly_name": "Поилка в спальне LED"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_power",
+      "state": "on",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Power"
+      }
+    },
+    {
+      "entity_id": "switch.petkit_ctw3_100_smart_inductive_switch",
+      "state": "on",
+      "attributes": {
+        "friendly_name": "Поилка в спальне Smart Mode Detection"
+      }
+    }
+  ],
+  "missing_entities": [
+    "binary_sensor.petkit_fountain_connected",
+    "input_boolean.petkit_fountain_voice"
+  ],
+  "preview_inputs": [
+    {
+      "entity_id": "binary_sensor.petkit_fountain_connected",
+      "state": "on",
+      "attributes": {
+        "friendly_name": "Связь с поилкой",
+        "device_class": "connectivity"
+      },
+      "observed": false,
+      "basis": "Derived from the captured, available PETKIT state entities; the new template helper is not deployed at capture time."
+    },
+    {
+      "entity_id": "input_boolean.petkit_fountain_voice",
+      "state": "on",
+      "attributes": {
+        "friendly_name": "Алиса в спальне"
+      },
+      "observed": false,
+      "basis": "Models the explicitly planned enabled voice setting; this new helper is not deployed at capture time."
+    }
+  ]
+}

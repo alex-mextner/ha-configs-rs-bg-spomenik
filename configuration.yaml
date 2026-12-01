@@ -200,6 +200,12 @@ lovelace:
     - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20260621d
       type: module
   dashboards:
+    petkit-fountain:
+      mode: yaml
+      title: Поилка
+      icon: mdi:water-pump
+      show_in_sidebar: true
+      filename: ui-petkit.yaml
     3d-printers:
       mode: yaml
       title: 3D Printers

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Alex Ultra
 """Cached Bracho announcements for the confirmed universal-remote target."""
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from .providers import (
 )
 from .rejection import CUE_BUDGET, RejectionQueue, play_rejection
 from .service_calls import ServiceCalls, ServiceTimeoutError
+from .text import ROOM_SCHEMA, RoomAnnouncements
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -82,6 +84,7 @@ CONFIG_SCHEMA = vol.Schema(
                 vol.Required("area"): cv.string,
                 vol.Optional("tts_entity", default="tts.bracho_bracho"): cv.entity_id,
                 vol.Optional("playback_entities"): cv.entity_ids,
+                vol.Optional("rooms", default={}): ROOM_SCHEMA,
                 vol.Optional("volume_floor", default=0.5): vol.All(
                     vol.Coerce(float), vol.Range(min=0, max=1)
                 ),
@@ -134,6 +137,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     )
 
     manager.register_volume_service()
+    RoomAnnouncements(manager).register()
 
     async def start(_event: Event | None = None) -> None:
         """Seed the initial target before enabling change announcements."""
@@ -389,11 +393,19 @@ class Manager:
         self.selecting_volume: set[str] = set()
         self.unsubscribe_volume = async_track_state_change_event(
             hass,
-            [config["yandex_entity"], config["aisis_entity"]],
+            [config["aisis_entity"], *self.yandex_entities],
             self.observe_recovery,
         )
         self.volume_waiters: set[asyncio.Event] = set()
         self.pending_remutes: dict[str, tuple[SpeechPlayback, asyncio.Task[None]]] = {}
+
+    @property
+    def yandex_entities(self) -> set[str]:
+        """Include configured room speakers in native volume recovery."""
+        return {
+            self.config["yandex_entity"],
+            *(room["speaker"] for room in self.config.get("rooms", {}).values()),
+        }
 
     async def close(self) -> None:
         """Stop target listening while retaining unfinished provider ownership."""
@@ -650,7 +662,7 @@ class Manager:
 
     def recovery_reason(self, entity: str, status: str) -> str:
         """Retain per-backend recovery diagnostic codes."""
-        backend = "yandex" if entity == self.config["yandex_entity"] else "aisis"
+        backend = "yandex" if entity in self.yandex_entities else "aisis"
         return f"{backend}_volume_recovery_{status}"
 
     @staticmethod
@@ -801,9 +813,12 @@ class Manager:
             and not state.attributes.get("assumed_state")
         )
 
-    def label_volume(self, old_volume: float) -> float:
+    def label_volume(
+        self, old_volume: float, *, entities: list[str] | None = None
+    ) -> float:
         """Sample room playback before a label changes music or speaker volume."""
-        entities = self.config.get("playback_entities")
+        if entities is None:
+            entities = self.config.get("playback_entities")
         if entities is None:
             target = self.hass.states.get(self.config["target_entity"])
             attributes = target.attributes if target is not None else {}
@@ -818,38 +833,46 @@ class Manager:
             for entity in entities
         ):
             return 0.4
-        for entity_id in entities:
-            state = self.hass.states.get(entity_id)
-            if state is None or not self.observed_playback(state):
-                continue
-            attrs = state.attributes
-            # Samsung publishes its selected Cast/Android/MA owner. The
-            # projector publishes Kodi. Check the actual source as well as
-            # display power because the facade does not forward restored flags.
-            if "media_control_entity_id" in attrs or "paired_player_entity_id" in attrs:
-                owner = attrs.get(
-                    "media_control_entity_id", attrs.get("paired_player_entity_id")
-                )
-                if not owner or not self.observed_playback(self.hass.states.get(owner)):
-                    continue
-            # Yandex native speech and cues use Alice, independently of the
-            # media player. A speech-only echo has no underlying player content.
-            if (
-                entity_id == self.config["yandex_entity"]
-                and attrs.get("alice_state") in ("SPEAKING", "NONE")
-                # Match start_wave in packages/music_remote.yaml: an identified
-                # radio/playlist is content even without an item ID or title.
-                and not attrs.get("media_content_id")
-                and not attrs.get("media_title")
-                and not attrs.get("media_content_type")
-                and not attrs.get("media_playlist")
-                and not attrs.get("media_duration")
-            ):
-                continue
-            return 0.6
-        return 0.4
+        return 0.6 if any(self.entity_has_media(entity) for entity in entities) else 0.4
 
-    def playback(self, backend: str, entity: str) -> SpeechPlayback:
+    def entity_has_media(self, entity_id: str) -> bool:
+        """Distinguish real room media from stale reports and native Alice speech."""
+        state = self.hass.states.get(entity_id)
+        if state is None or not self.observed_playback(state):
+            return False
+        attrs = state.attributes
+        # Samsung publishes its selected Cast/Android/MA owner. The
+        # projector publishes Kodi. Check the actual source as well as
+        # display power because the facade does not forward restored flags.
+        if "media_control_entity_id" in attrs or "paired_player_entity_id" in attrs:
+            owner = attrs.get(
+                "media_control_entity_id", attrs.get("paired_player_entity_id")
+            )
+            if not owner or not self.observed_playback(self.hass.states.get(owner)):
+                return False
+        # Yandex native speech and cues use Alice, independently of the
+        # media player. A speech-only echo has no underlying player content.
+        return not (
+            entity_id in self.yandex_entities
+            and attrs.get("alice_state") in ("SPEAKING", "NONE")
+            # Match start_wave in packages/music_remote.yaml: an identified
+            # radio/playlist is content even without an item ID or title.
+            and not attrs.get("media_content_id")
+            and not attrs.get("media_title")
+            and not attrs.get("media_content_type")
+            and not attrs.get("media_playlist")
+            and not attrs.get("media_duration")
+        )
+
+    def playback(
+        self,
+        backend: str,
+        entity: str,
+        *,
+        playback_entities: list[str] | None = None,
+        budget: float | None = None,
+        native_music: bool = False,
+    ) -> SpeechPlayback:
         """Validate speaker capabilities and snapshot recoverable playback."""
         before = self.hass.states.get(entity)
         if before is None:
@@ -867,12 +890,18 @@ class Manager:
         if backend == "aisis" and (muted_before or old_volume < AISIS_MINIMUM_VOLUME):
             message = "aisis_cannot_restore_muted_or_invalid_volume"
             raise ProviderNotReadyError(message)
-        applied = self.label_volume(old_volume)
-        pause = self.config["music_mode"] == "pause" and before.state == "playing"
+        applied = self.label_volume(old_volume, entities=playback_entities)
+        pause = (
+            not native_music
+            and self.config["music_mode"] == "pause"
+            and before.state == "playing"
+        )
         if pause and not before.attributes.get("media_content_id"):
             message = "cannot_restore_unknown_music"
             raise ProviderNotReadyError(message)
-        playback = SpeechPlayback(before, applied, pause=pause, verify_volume=True)
+        playback = SpeechPlayback(
+            before, applied, pause=pause, verify_volume=True, budget=budget
+        )
         prior = self.late_initials.pop(entity, None)
         if prior is not None:
             # Join the same accepted write without dispatching it again.
@@ -1431,7 +1460,7 @@ class Manager:
         if not self.volume_unchanged(playback, playback.applied):
             return
         verify_volume = (
-            playback.verify_volume or playback.entity == self.config["yandex_entity"]
+            playback.verify_volume or playback.entity in self.yandex_entities
         )
         try:
             if playback.muted_before:

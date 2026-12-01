@@ -1,0 +1,185 @@
+title: Поилка
+views:
+  - title: Поилка
+    path: bedroom
+    icon: mdi:water-pump
+    cards:
+      - type: entities
+        title: Поилка в спальне
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - entity: binary_sensor.petkit_ctw3_100_pump_running
+            name: Насос
+          - entity: binary_sensor.petkit_ctw3_100_warning_water_missing
+            name: Нехватка воды
+          - entity: sensor.petkit_ctw3_100_battery_percent
+            name: Заряд
+          - entity: sensor.petkit_ctw3_100_filter_percent
+            name: Ресурс фильтра
+          - entity: binary_sensor.petkit_ctw3_100_on_ac_power
+            name: Питание от сети
+          - entity: binary_sensor.petkit_fountain_connected
+            name: Связь
+      - type: conditional
+        conditions:
+          - entity: binary_sensor.petkit_fountain_connected
+            state: "off"
+        card:
+          type: markdown
+          content: >-
+            **Нет свежих данных от поилки.**
+            Проверьте питание и Bluetooth-связь.
+            Отсутствие связи не означает, что закончилась вода.
+      - type: conditional
+        conditions:
+          - condition: numeric_state
+            entity: sensor.petkit_ctw3_100_filter_percent
+            above: -1
+            below: 11
+        card:
+          type: markdown
+          content: >-
+            ⚠️ **Низкий остаток ресурса фильтра — 10% или меньше.**
+            Подготовьте замену. Это профилактическая подсказка по счётчику
+            устройства; она не подтверждает возраст фильтра.
+      - type: entities
+        title: Управление
+        show_header_toggle: false
+        entities:
+          - entity: switch.petkit_ctw3_100_power
+            name: Поилка включена
+          - entity: select.petkit_ctw3_100_mode
+            name: Режим насоса
+          - entity: switch.petkit_ctw3_100_led
+            name: Подсветка
+          - entity: number.petkit_ctw3_100_led_brightness
+            name: Яркость
+          - entity: switch.petkit_ctw3_100_do_not_disturb
+            name: Не беспокоить
+      - type: entities
+        title: Предупреждения
+        show_header_toggle: false
+        state_color: true
+        entities:
+          - entity: binary_sensor.petkit_ctw3_100_warning_filter
+            name: Заменить фильтр
+          - entity: binary_sensor.petkit_ctw3_100_low_battery
+            name: Низкий заряд
+          - entity: binary_sensor.petkit_ctw3_100_warning_breakdown
+            name: Неисправность
+          - entity: input_boolean.petkit_fountain_voice
+            name: Алиса в спальне
+      - type: markdown
+        content: >-
+          Алиса сообщает о новых проблемах с **08:00 до 22:00**.
+          Уведомления в Home Assistant и на телефоне работают круглосуточно.
+          После устранения проблемы уведомление снимается.
+          Все настройки и уход — на соседней вкладке.
+
+  - title: Настройки и уход
+    path: settings
+    icon: mdi:tune
+    cards:
+      - type: entities
+        title: Умный режим
+        show_header_toggle: false
+        entities:
+          - entity: select.petkit_ctw3_100_mode
+            name: Режим насоса
+          - entity: number.petkit_ctw3_100_smart_work_minutes
+            name: Работа, минут
+          - entity: number.petkit_ctw3_100_smart_sleep_minutes
+            name: Пауза, минут
+          - entity: switch.petkit_ctw3_100_smart_inductive_switch
+            name: Реагировать на питомца
+      - type: entities
+        title: Работа от аккумулятора
+        show_header_toggle: false
+        entities:
+          - entity: number.petkit_ctw3_100_battery_work_seconds
+            name: Работа, секунд
+          - entity: number.petkit_ctw3_100_battery_sleep_seconds
+            name: Пауза, секунд
+          - entity: switch.petkit_ctw3_100_battery_inductive_switch
+            name: Реагировать на питомца
+          - entity: sensor.petkit_ctw3_100_battery_voltage_mv
+            name: Напряжение, мВ
+      - type: entities
+        title: Подсветка и блокировка
+        show_header_toggle: false
+        entities:
+          - entity: switch.petkit_ctw3_100_led
+            name: Подсветка
+          - entity: number.petkit_ctw3_100_led_brightness
+            name: Яркость
+          - entity: switch.petkit_ctw3_100_do_not_disturb
+            name: Не беспокоить
+          - entity: binary_sensor.petkit_ctw3_100_dnd_active
+            name: Тихий режим активен
+          - entity: switch.petkit_ctw3_100_child_lock
+            name: Блокировка кнопок
+      - type: vertical-stack
+        cards:
+          - type: entities
+            title: Фильтр и уход
+            show_header_toggle: false
+            entities:
+              - entity: sensor.petkit_ctw3_100_filter_percent
+                name: Ресурс фильтра
+              - entity: sensor.petkit_ctw3_100_filter_days_remaining
+                name: Осталось дней, оценка
+          - type: grid
+            columns: 2
+            square: false
+            cards:
+              - type: button
+                name: Фильтр заменён
+                icon: mdi:air-filter
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: button.petkit_ctw3_100_reset_filter
+                  confirmation:
+                    text: Фильтр действительно заменён? Сбросить его счётчик?
+                hold_action:
+                  action: none
+              - type: button
+                name: Поилка вымыта
+                icon: mdi:water-check
+                tap_action:
+                  action: perform-action
+                  perform_action: button.press
+                  target:
+                    entity_id: button.petkit_ctw3_100_reset_clean
+                  confirmation:
+                    text: Поилка действительно вымыта? Отметить выполненную чистку?
+                hold_action:
+                  action: none
+          - type: markdown
+            content: >-
+              Отмечайте уход только после выполнения.
+              Счётчик чистки был создан при подключении и сам по себе
+              не подтверждает дату последней мойки.
+      - type: entities
+        title: Диагностика
+        show_header_toggle: false
+        entities:
+          - entity: binary_sensor.petkit_fountain_connected
+            name: Связь
+          - entity: sensor.petkit_ctw3_100_rssi
+            name: Сигнал Bluetooth
+          - entity: sensor.petkit_ctw3_100_firmware
+            name: Прошивка
+          - entity: sensor.petkit_ctw3_100_hardware_version
+            name: Версия устройства
+          - entity: binary_sensor.petkit_ctw3_100_suspended
+            name: Работа приостановлена
+          - entity: binary_sensor.petkit_ctw3_100_pet_detected
+            name: Обнаружен питомец
+      - type: markdown
+        content: >-
+          Меняйте настройки по одной и дождитесь ответа устройства.
+          Объём выпитой воды эта страница не показывает:
+          расчёт по времени работы насоса не является измерением питья.
