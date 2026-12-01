@@ -102,8 +102,14 @@ class OwnedPlayback:
         startup_timeout: float | None = None,
         poll_interval: float = 0.05,
         asset_check: Callable[[], None] | None = None,
+        repeat_mode: str = "one",
     ) -> None:
         """Configure callbacks, budgets and any durable prior repeat lease."""
+        if repeat_mode not in MODES:
+            error_message = "invalid_repeat_mode"
+            raise ValueError(error_message)
+        self._repeat_mode = repeat_mode
+        self.replacement_idle_repeat = None
         self._rpc_callback = rpc
         self._receipt_path = Path(receipt_path)
         self._media = Path(media_path)
@@ -145,6 +151,7 @@ class OwnedPlayback:
             not isinstance(receipt, dict)
             or receipt.get("version") != 1
             or receipt.get("prior_repeat") not in MODES
+            or receipt.get("repeat_mode", "one") not in MODES
             or receipt.get("phase") not in {"armed", "looping", "restoring"}
             or not isinstance(receipt.get("token"), str)
         ):
@@ -161,6 +168,11 @@ class OwnedPlayback:
             "observed_at": None,
             "error": None,
         }
+
+    def _owned_repeat(self) -> str:
+        return (
+            self._owner.get("repeat_mode", "one") if self._owner else self._repeat_mode
+        )
 
     def _rpc(self, method: str, params: dict[str, Any], deadline: float) -> Any:
         self._last_rpc_method = method
@@ -208,8 +220,13 @@ class OwnedPlayback:
         while True:
             try:
                 return self._read_once(deadline)
-            except RpcTransportError:
-                if not self._starting:
+            except FireplaceError as error:
+                transient = isinstance(error, RpcTransportError) or (
+                    str(error) == "video_properties_unavailable"
+                    and self._startup_phase
+                    in {"open_confirmation", "arm_validation", "repeat_proof"}
+                )
+                if not self._starting or not transient:
                     raise
                 # Restart active/item/properties together. A delayed properties
                 # reply must never be joined to an earlier native file identity.
@@ -275,7 +292,10 @@ class OwnedPlayback:
         if error:
             state = "unknown"
         elif (
-            owned and valid and observed["file_matches"] and observed["repeat"] == "one"
+            owned
+            and valid
+            and observed["file_matches"]
+            and observed["repeat"] == self._owned_repeat()
         ):
             state = "playing" if observed["speed"] > 0 else "paused"
         elif owned:
@@ -344,7 +364,7 @@ class OwnedPlayback:
             self._owner is not None
             and not observed.get("foreign_player")
             and observed.get("file_matches")
-            and observed.get("repeat") == "one"
+            and observed.get("repeat") == self._owned_repeat()
         ):
             return self._confirm_looping()
         return False
@@ -352,10 +372,10 @@ class OwnedPlayback:
     def _restore_repeat(
         self, latest: dict[str, Any], prior: str, deadline: float
     ) -> dict[str, Any]:
-        if prior != "one":
+        if prior != self._owned_repeat():
             self._rpc("Player.SetRepeat", {"playerid": 1, "repeat": prior}, deadline)
             latest = self._read(deadline)
-            if latest["foreign_player"] or latest["repeat"] == "one":
+            if latest["foreign_player"] or latest["repeat"] == self._owned_repeat():
                 return self._publish(latest, error="restore_unconfirmed")
             if latest["repeat"] != prior:
                 return self._repeat_superseded(latest)
@@ -370,7 +390,7 @@ class OwnedPlayback:
         if current["foreign_player"]:
             self._idle_since = None
             return self._publish(current, error="foreign_player_active")
-        if current["repeat"] != "one":
+        if current["repeat"] != self._owned_repeat():
             # Covers external off/all, a crash before SetRepeat, and a crash
             # after successful restoration. Never replay an old repeat intent.
             return self._release_observed_repeat(current)
@@ -386,7 +406,7 @@ class OwnedPlayback:
         latest = self._read(deadline)
         if latest["foreign_player"]:
             return self._publish(latest, error="foreign_player_active")
-        if latest["repeat"] != "one":
+        if latest["repeat"] != self._owned_repeat():
             return self._repeat_superseded(latest)
         if latest["file_matches"]:
             return self._publish(latest)
@@ -399,7 +419,7 @@ class OwnedPlayback:
         latest = self._read(deadline)
         if latest["foreign_player"]:
             return self._publish(latest, error="foreign_player_active")
-        if latest["repeat"] != "one":
+        if latest["repeat"] != self._owned_repeat():
             return self._repeat_superseded(latest)
         if latest["file_matches"]:
             return self._publish(latest)
@@ -412,6 +432,17 @@ class OwnedPlayback:
             self._operation_timeout, limit or self._operation_timeout
         )
         return min(end, deadline) if deadline is not None else end
+
+    def release_after_shutdown(self) -> None:
+        """Retire the lease after the outer bridge confirms Kodi has stopped."""
+        with self._lock:
+            if self._load_error:
+                error_message = "owner_unreadable"
+                raise FireplaceError(error_message)
+            self._forget()
+            self._stop_requested = True
+            self._idle_since = self.replacement_idle_repeat = None
+            self._snapshot = self._empty()
 
     def observe(self, *, deadline: float | None = None) -> dict[str, Any]:
         """Read current ownership evidence without exposing callback failures."""
@@ -497,11 +528,26 @@ class OwnedPlayback:
             and players[0].get("type") == "audio"
         )
 
+    def _release_previous_repeat(
+        self, deadline: float
+    ) -> tuple[None, dict[str, Any] | None]:
+        """Migrate an existing repeat-one lease only on explicit replacement."""
+        proof = self.stop(deadline=deadline)
+        if proof.get("repeat_superseded") is True:
+            return None, proof
+        if self._owner or proof.get("stopped") is not True:
+            error_message = "previous_owner_pending"
+            raise FireplaceError(error_message)
+        self.replacement_idle_repeat = proof["repeat"]
+        return None, None
+
     def _resume_owned(
         self, deadline: float, *, force_new: bool
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         if not self._owner:
             return None, None
+        if force_new and self._owned_repeat() != self._repeat_mode:
+            return self._release_previous_repeat(deadline)
         opened, proof = self._existing_observation(deadline)
         if (
             opened is None
@@ -543,6 +589,7 @@ class OwnedPlayback:
             "version": 1,
             "token": uuid4().hex,
             "prior_repeat": prior,
+            "repeat_mode": self._repeat_mode,
             "phase": "armed",
         }
         self._startup_phase = "arm_persist"
@@ -573,7 +620,11 @@ class OwnedPlayback:
             raise
         try:
             self._startup_phase = "repeat_dispatch"
-            self._rpc("Player.SetRepeat", {"playerid": 1, "repeat": "one"}, deadline)
+            self._rpc(
+                "Player.SetRepeat",
+                {"playerid": 1, "repeat": self._repeat_mode},
+                deadline,
+            )
         except RpcNotDispatchedError:
             self._forget()
             raise
@@ -624,6 +675,7 @@ class OwnedPlayback:
                 min(startup_end, deadline) if deadline is not None else startup_end
             )
             self._stop_requested = False
+            self.replacement_idle_repeat = None
             self._idle_since = None
             self._starting = True
             self._last_rpc_method = None
@@ -655,6 +707,14 @@ class OwnedPlayback:
             finally:
                 self._starting = False
 
+    def settle_idle(self, *, deadline: float | None = None) -> dict[str, Any]:
+        """Reconcile a native end without ever sending Player.Stop."""
+        with self._lock:
+            if self._closing.is_set():
+                error_message = "stopped"
+                raise FireplaceError(error_message)
+            return self._observe(self._bounded_deadline(deadline), grace=False)
+
     def stop(self, *, deadline: float | None = None) -> dict[str, Any]:
         """Stop only the currently owned video while preserving newer user intent."""
         with self._lock:
@@ -672,7 +732,7 @@ class OwnedPlayback:
                     current = self._read(deadline)
                 if current["foreign_player"]:
                     return self._publish(current, error="foreign_player_active")
-                if current["repeat"] != "one":
+                if current["repeat"] != self._owned_repeat():
                     return {**self._release_observed_repeat(current), "stopped": False}
                 if current["file_matches"]:
                     self._rpc("Player.Stop", {"playerid": 1}, deadline)

@@ -103,8 +103,12 @@ class StopBoundaryCases(fixtures.FixtureBase):
         )
 
     def test_malformed_post_stop_players_never_confirm_cleanup(self) -> None:
-        for malformed in (None, {}, False, 0):
+        cases_root = self.root
+        for index, malformed in enumerate((None, {}, False, 0)):
             with self.subTest(response=malformed):
+                self.root = cases_root / str(index)
+                self.root.mkdir()
+                self.kodi = fixtures.Kodi()
                 controller = self.interrupted_first_open()
                 native = controller._rpc
                 stopped = False

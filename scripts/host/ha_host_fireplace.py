@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import re
 import threading
 import time
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+_LOGGER = logging.getLogger(__name__)
 _MUTATION_METHODS = frozenset({"Player.Open", "Player.Stop", "Player.SetRepeat"})
 _MUTATION_TIMEOUT_SECONDS = 8.0
 _READ_TIMEOUT_SECONDS = 1.0
@@ -32,6 +34,7 @@ def _load_host_module(name: str) -> Any:
 _fireplace_module = _load_host_module("ha_kodi_fireplace")
 _manifest_module = _load_host_module("ha_kodi_youtube_manifest")
 FireplaceError = _fireplace_module.FireplaceError
+RpcNotDispatchedError = _fireplace_module.RpcNotDispatchedError
 ManifestError = _manifest_module.ManifestError
 
 
@@ -53,6 +56,7 @@ class FireplaceEndpoints:
         self._audit = audit
         self._failure_logged_at: dict[tuple[str, str, str], float] = {}
         self._controller = None
+        self._media_rpc = None
         self._lock = threading.Lock()
 
     def _audit_rpc(
@@ -120,44 +124,135 @@ class FireplaceEndpoints:
             self._audit_rpc(method, "acknowledged", started)
         return body["result"]
 
+    def bind_media_rpc(self, dispatch: Callable[..., Any]) -> None:
+        """Bind the shared intent arbiter before recovery can construct a lease."""
+        if not callable(dispatch):
+            error_message = "invalid_media_dispatch"
+            raise TypeError(error_message)
+        with self._lock:
+            if self._controller is not None:
+                error_message = "fireplace_controller_already_created"
+                raise RuntimeError(error_message)
+            self._media_rpc = dispatch
+
+    def _controller_rpc(
+        self, method: str, params: dict[str, Any], deadline: float
+    ) -> Any:
+        """Route owned operations through admission while rpc stays raw transport."""
+        return (self._media_rpc or self.rpc)(method, params, deadline)
+
     def controller(self) -> Any:
         """Create the existing shared controller once under its lock."""
         with self._lock:
             if self._controller is None:
                 self._controller = _fireplace_module.FireplaceController(
-                    self.rpc, self.config_dir / "fireplace-owner.json"
+                    self._controller_rpc, self.config_dir / "fireplace-owner.json"
                 )
                 self._controller.start_monitor()
             return self._controller
 
-    def command(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Validate before creating a controller or starting media."""
-        if (
-            set(payload) not in ({"action"}, {"action", "request_id"})
-            or not isinstance(payload.get("action"), str)
-            or payload["action"] not in {"start", "stop"}
-            or (
-                "request_id" in payload
-                and (
-                    payload["action"] != "start"
-                    or not isinstance(payload["request_id"], str)
-                    or re.fullmatch(r"[A-Za-z0-9_.:+-]{1,96}", payload["request_id"])
-                    is None
-                )
+    def _validate_request(self, payload: dict[str, Any]) -> None:
+        """Validate a correlated command without constructing the controller."""
+        if set(payload) - {"action", "request_id"} or (
+            "request_id" in payload
+            and (
+                not isinstance(payload["request_id"], str)
+                or re.fullmatch(r"[A-Za-z0-9_.:+-]{1,96}", payload["request_id"])
+                is None
             )
         ):
-            message = "invalid_fireplace_action"
-            raise self.invalid_input(message)
-        controller = self.controller()
-        return (
-            controller.start(payload.get("request_id"))
-            if payload["action"] == "start"
-            else controller.stop()
-        )
+            error_message = "invalid_fireplace_action"
+            raise self.invalid_input(error_message)
+
+    def _validate_preference(self, payload: dict[str, Any]) -> None:
+        """Validate the bounded catalog selector for a persistent preference."""
+        source_id = payload.get("source_id")
+        if set(payload) - {"action", "source_id"} or (
+            source_id is not None
+            and (
+                not isinstance(source_id, str)
+                or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", source_id) is None
+            )
+        ):
+            error_message = "invalid_fireplace_action"
+            raise self.invalid_input(error_message)
+
+    def command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Validate fixed actions before constructing any playback controller."""
+        if not isinstance(payload, dict) or not isinstance(payload.get("action"), str):
+            error_message = "invalid_fireplace_action"
+            raise self.invalid_input(error_message)
+        action = payload["action"]
+        if action in {"start", "next", "preflight"}:
+            self._validate_request(payload)
+            controller = self.controller()
+            return getattr(controller, action)(payload.get("request_id"))
+        if action == "stop" and set(payload) == {"action"}:
+            return self.controller().stop()
+        if action in {"favorite", "exclude", "normal"}:
+            self._validate_preference(payload)
+            return self.controller().preference(payload.get("source_id"), action)
+        if action == "event":
+            event = {key: value for key, value in payload.items() if key != "action"}
+            try:
+                _fireplace_module.FireplaceController.validate_event(event)
+            except ValueError as error:
+                error_message = "invalid_fireplace_event"
+                raise self.invalid_input(error_message) from error
+            return self.controller().native_event(event)
+        error_message = "invalid_fireplace_action"
+        raise self.invalid_input(error_message)
+
+    def _power_failure(self, outcome: str, error: Exception) -> None:
+        """Keep local reconciliation diagnostics from delaying native shutdown."""
+        error_class = type(error).__name__
+        _LOGGER.warning("Fireplace power %s (%s)", outcome, error_class)
+        if self._audit is not None:
+            try:
+                self._audit(
+                    "fireplace_power_stop", outcome=outcome, error_class=error_class
+                )
+            except Exception as audit_error:  # noqa: BLE001 - diagnostics cannot block power-off.
+                _LOGGER.warning(
+                    "Fireplace power audit unavailable (%s)", type(audit_error).__name__
+                )
+
+    def cancel_for_power(self) -> int | None:
+        """Return a local fence token without delaying native power-off on failure."""
+        if self._controller is not None:
+            try:
+                return self._controller.fence_for_power()
+            except Exception as exc:  # noqa: BLE001 - native power-off must continue.
+                self._power_failure("fence_unavailable", exc)
+        return None
+
+    def confirm_power_stopped(self, sequence: int | None) -> None:
+        """Settle only the matching, externally confirmed native unit shutdown."""
+        if self._controller is not None and sequence is not None:
+            try:
+                self._controller.confirm_power_stopped(sequence)
+            except Exception as exc:  # noqa: BLE001 - native power-off already completed.
+                self._power_failure("settlement_unavailable", exc)
+
+    def stop(
+        self,
+        run: Callable[..., Any],
+        running: Callable[[], bool],
+        quit_rpc: Callable[[], dict[str, Any]],
+        unit: str,
+    ) -> dict[str, Any]:
+        """Fence delayed media and settle only this confirmed native Kodi shutdown."""
+        fence = self.cancel_for_power()
+        result = stop_kodi(run, running, quit_rpc, unit)
+        if result.get("kodi") in {"stopped", "not_running"}:
+            self.confirm_power_stopped(fence)
+        return result
 
     def status(self) -> dict[str, Any]:
-        """Read the receipt without starting playback."""
-        return self.controller().status()
+        """Return the published snapshot and wake reconciliation asynchronously."""
+        controller = self.controller()
+        controller.request_observation()
+        return controller.status()
 
     def manifest(self, query: dict[str, list[str]]) -> bytes:
         """Read only the currently authorized manifest generation."""

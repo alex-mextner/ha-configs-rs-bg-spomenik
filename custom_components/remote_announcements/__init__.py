@@ -751,7 +751,9 @@ class Manager:
         # its successor. The scheduled task may expire or be cancelled first.
         self.start_recovery(prior, initial=True)
 
-    def check_aisis_volume_recovery(self, state: State, *, label: bool = False) -> None:
+    def check_aisis_volume_recovery(
+        self, state: State, *, label: bool = False, target: str | None = None
+    ) -> None:
         """Check pending speech restores before either labels or quiet cues."""
         self.reconcile_initial(state, requested=True)
         prior = self.late_initials.get(state.entity_id)
@@ -762,7 +764,9 @@ class Manager:
                     label
                     and prior.at_baseline(state)
                     and can_restore_volume(
-                        self.label_volume(state.attributes["volume_level"]),
+                        self.label_volume(
+                            state.attributes["volume_level"], target=target
+                        ),
                         prior.applied,
                         muted=False,
                     )
@@ -813,7 +817,22 @@ class Manager:
             and not state.attributes.get("assumed_state")
         )
 
+    def label_source_playing(self, entity_id: str) -> bool:
+        """Use the shared room-aware media check for target labels."""
+        return self.entity_has_media(entity_id)
+
     def label_volume(
+        self,
+        old_volume: float,
+        *,
+        entities: list[str] | None = None,
+        target: str | None = None,
+    ) -> float:
+        """Limit TV/Kodi to four without raising a quieter general policy."""
+        level = self.general_label_volume(old_volume, entities=entities)
+        return min(level, 0.4) if target in ("tv", "kodi") else level
+
+    def general_label_volume(
         self, old_volume: float, *, entities: list[str] | None = None
     ) -> float:
         """Sample room playback before a label changes music or speaker volume."""
@@ -833,7 +852,11 @@ class Manager:
             for entity in entities
         ):
             return 0.4
-        return 0.6 if any(self.entity_has_media(entity) for entity in entities) else 0.4
+        return (
+            0.6
+            if any(self.label_source_playing(entity) for entity in entities)
+            else 0.4
+        )
 
     def entity_has_media(self, entity_id: str) -> bool:
         """Distinguish real room media from stale reports and native Alice speech."""
@@ -864,7 +887,8 @@ class Manager:
             and not attrs.get("media_duration")
         )
 
-    def playback(
+    # Preserve target-label and room-announcement keyword interfaces.
+    def playback(  # noqa: PLR0913
         self,
         backend: str,
         entity: str,
@@ -872,13 +896,14 @@ class Manager:
         playback_entities: list[str] | None = None,
         budget: float | None = None,
         native_music: bool = False,
+        target: str | None = None,
     ) -> SpeechPlayback:
         """Validate speaker capabilities and snapshot recoverable playback."""
         before = self.hass.states.get(entity)
         if before is None:
             message = "speaker_unavailable"
             raise ProviderNotReadyError(message)
-        self.check_aisis_volume_recovery(before, label=True)
+        self.check_aisis_volume_recovery(before, label=True, target=target)
         muted_before = bool(before.attributes.get("is_volume_muted"))
         if backend == "yandex" and "alice_state" not in before.attributes:
             message = "yandex_local_speech_connection_unavailable"
@@ -890,7 +915,9 @@ class Manager:
         if backend == "aisis" and (muted_before or old_volume < AISIS_MINIMUM_VOLUME):
             message = "aisis_cannot_restore_muted_or_invalid_volume"
             raise ProviderNotReadyError(message)
-        applied = self.label_volume(old_volume, entities=playback_entities)
+        applied = self.label_volume(
+            old_volume, entities=playback_entities, target=target
+        )
         pause = (
             not native_music
             and self.config["music_mode"] == "pause"
@@ -1612,7 +1639,7 @@ class Manager:
         elif not self.aisis_ready():
             message = "needs_aisis_cache_install"
             raise ProviderNotReadyError(message)
-        playback = self.playback(backend, entity)
+        playback = self.playback(backend, entity, target=target)
         unsubscribe = async_track_state_change_event(
             self.hass, [entity], playback.observe
         )

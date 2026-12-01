@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Behavior tests for announcement selection, cache lifetime and recovery."""
 
 from __future__ import annotations
@@ -128,7 +129,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
     """Check cache persistence and announcement queue lifecycle."""
 
     async def test_requested_labels_regenerate_only_changed_cache_entries(self) -> None:
-        """Preserve speaker audio while migrating the four exact requested labels."""
+        """Regenerate two corrected labels while retaining the three other clips."""
         core = load_core()
         calls = []
 
@@ -137,23 +138,36 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             return text.encode(), 0.6
 
         old_phrases = {
-            "chromecast": "Хромкаст.",
-            "tv": "Телевизор.",
-            "kodi": "Коди.",
-            "projector": "Проектор.",
+            "chromecast": "chrome cast.",
+            "tv": "TV.",
+            "kodi": "kodi.",
+            "projector": "проектор.",
             "speaker": "Колонка.",
         }
         with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
             old = core.ClipCache(
-                Path(folder), core.VOICE_ID, core.DEFAULT_TEMPO, old_phrases
+                directory, core.VOICE_ID, core.DEFAULT_TEMPO, old_phrases
             )
             await old.prepare(generate)
-            speaker_key = old.get("speaker").key
+            originals = await asyncio.to_thread(
+                lambda: {path.name: path.read_bytes() for path in directory.iterdir()}
+            )
             calls.clear()
-            current = core.ClipCache(Path(folder), core.VOICE_ID, core.DEFAULT_TEMPO)
+            current = core.ClipCache(directory, core.VOICE_ID, core.DEFAULT_TEMPO)
             await current.prepare(generate)
-            self.assertEqual(calls, ["chrome cast.", "TV.", "kodi.", "проектор."])
-            self.assertEqual(current.get("speaker").key, speaker_key)
+            self.assertEqual(calls, ["ти-ви.", "Ко́ди."])  # noqa: RUF001 - intentional Cyrillic with first-syllable stress.
+            for target in ("tv", "kodi"):
+                with self.subTest(changed=target):
+                    self.assertNotEqual(current.get(target).key, old.get(target).key)
+            for target in ("chromecast", "projector", "speaker"):
+                with self.subTest(reused=target):
+                    self.assertEqual(current.get(target), old.get(target))
+            for name, original in originals.items():
+                with self.subTest(preserved=name):
+                    self.assertEqual(
+                        await asyncio.to_thread((directory / name).read_bytes), original
+                    )
             calls.clear()
             await current.prepare(generate)
             self.assertEqual(calls, [])

@@ -101,11 +101,13 @@ class PreparationBudgetCases(fixtures.FixtureBase):
             self.kodi.rpc,
             self.root / "owner.json",
             sources=[
-                {
-                    "id": "youtube-" + str(index),
-                    "kind": "youtube",
-                    "youtube_id": "abcdefghij" + str(index),
-                }
+                fixtures.reviewed(
+                    {
+                        "id": "youtube-" + str(index),
+                        "kind": "youtube",
+                        "youtube_id": "abcdefghij" + str(index),
+                    }
+                )
                 for index in range(count)
             ],
             auto_monitor=False,

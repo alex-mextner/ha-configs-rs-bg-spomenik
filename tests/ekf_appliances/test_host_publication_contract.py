@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Behavior contracts for the publication-only host helper extraction."""
 
 from __future__ import annotations
@@ -219,13 +220,33 @@ class HostPublicationContracts(unittest.TestCase):
             for name in (
                 "ha-host-actions.py",
                 "ha_host_media.py",
+                "ha_host_dnsmasq.py",
                 "ha_host_audit.py",
                 "ha_host_fireplace.py",
                 "ha_kodi_fireplace.py",
                 "ha_kodi_fireplace_rotation.py",
+                "ha_kodi_fireplace_policy.py",
+                "ha_kodi_fireplace_events.py",
                 "ha_kodi_youtube_manifest.py",
                 "ha_kodi_youtube_resolve.py",
                 "kodi_fireplaces.json",
+                "ha_host_bundle.py",
+                "ha_host_http.py",
+                "ha_host_media_intent.py",
+                "ha_host_airplay_intent.py",
+                "ha_host_airplay.py",
+                "ha_youtube_cast.py",
+                "ha_youtube_cast_backend.py",
+                "ha_youtube_cast_bridge.py",
+                "ha_youtube_cast_host.py",
+                "ha_youtube_cast_installation.py",
+                "ha_youtube_cast_installation.json",
+                "ha_youtube_cast_power.py",
+                "ha_youtube_cast_websocket.py",
+                "ha_youtube_cast_prepare.py",
+                "ha_youtube_cast_runtime.py",
+                "ha_youtube_cast_upstream.py",
+                "ha_youtube_cast_upstream.json",
             ):
                 shutil.copyfile(ROOT / "scripts/host" / name, installed / name)
             probe = (
@@ -237,7 +258,7 @@ class HostPublicationContracts(unittest.TestCase):
             )
             # Run the current Python executable with the fixed copied-bundle probe.
             result = subprocess.run(  # noqa: S603
-                [sys.executable, "-c", probe],
+                [sys.executable, "-I", "-S", "-c", probe],
                 cwd=installed,
                 capture_output=True,
                 text=True,
