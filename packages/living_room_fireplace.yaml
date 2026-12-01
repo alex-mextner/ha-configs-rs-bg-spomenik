@@ -11,11 +11,30 @@ rest_command:
       {{ {'action': 'start', 'request_id': fireplace_request.id} | to_json }}
     timeout: 120
 
+  host_kodi_fireplace_preflight:
+    url: http://172.20.0.1:8787/kodi/fireplace
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: >-
+      {{ {'action': 'preflight', 'request_id': fireplace_request.id} | to_json }}
+    timeout: 5
+  host_kodi_fireplace_control:
+    url: http://172.20.0.1:8787/kodi/fireplace
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: application/json
+    payload: >-
+      {{ {'action': action} | to_json }}
+    timeout: 120
+
 rest:
   - resource: http://172.20.0.1:8787/kodi/fireplace
     headers:
       X-HA-Host-Token: !secret host_actions_token
-    scan_interval: 3
+    scan_interval: 86400
     timeout: 3
     sensor:
       - name: Living room fireplace
@@ -43,7 +62,7 @@ homeassistant:
 script:
   living_room_fireplace:
     alias: Камин на проекторе
-    description: Включает проектор и Kodi, затем запускает другой камин с подтверждением воспроизведения.
+    description: Проверяет доступность настоящей записи, включает проектор и запускает камин без зацикливания.
     mode: queued
     max: 3
     max_exceeded: error
@@ -53,12 +72,36 @@ script:
           # caller strings into numbers when rendering scalar templates.
           fireplace_request: >-
             {{ {'id': request_id | default(now().strftime('%Y%m%dT%H%M%S%f') ~ '-' ~ (range(100000) | random), true) | string} }}
-          # last_reported advances even when a successful refresh changes nothing.
+      - action: rest_command.host_kodi_fireplace_preflight
+        data:
+          fireplace_request: "{{ fireplace_request }}"
+        response_variable: fireplace_preflight
+      - if: >-
+          {{ fireplace_preflight.status | default(0) == 200
+             and fireplace_preflight.content is mapping
+             and fireplace_preflight.content.get('ok') is true
+             and fireplace_preflight.content.get('request_id') == fireplace_request.id
+             and fireplace_preflight.content.get('error') == 'busy' }}
+        then:
+          - stop: Подготовка камина ещё не завершена. Повторите команду чуть позже.
+            error: true
+      - if: >-
+          {{ fireplace_preflight.status | default(0) != 200
+             or fireplace_preflight.content is not mapping
+             or fireplace_preflight.content.get('ok') is not true
+             or fireplace_preflight.content.get('available') is not true
+             or fireplace_preflight.content.get('request_id') != fireplace_request.id }}
+        then:
+          - stop: Сейчас нет другой доступной проверенной записи камина. Проектор не включён.
+            error: true
+      # Publish an existing pair after cold startup before testing its contract.
+      # A refresh does not issue a power intent; unavailable pairs still fail below.
+      - variables:
+          # Capture after preflight so an earlier unrelated report cannot stand in
+          # for the explicit refresh below, including its swallowed device errors.
           projector_reported_before: >-
             {% set projector = states.media_player.projector %}
             {{ as_timestamp(projector.last_reported, 0) if projector is not none else 0 }}
-      # Publish an existing pair after cold startup before testing its contract.
-      # A refresh does not issue a power intent; unavailable pairs still fail below.
       - action: homeassistant.update_entity
         target:
           entity_id: media_player.projector
@@ -119,7 +162,7 @@ script:
              or fireplace_response.content.get('state') != 'playing'
              or fireplace_response.content.get('owned') is not true
              or fireplace_response.content.get('file_matches') is not true
-             or fireplace_response.content.get('repeat') != 'one'
+             or fireplace_response.content.get('repeat') != 'off'
              or fireplace_response.content.get('request_id') != fireplace_request.id
              or fireplace_response.content.get('progressing') is not true
              or fireplace_response.content.get('source_kind') not in ['youtube', 'local']
@@ -130,7 +173,7 @@ script:
              or as_timestamp(fireplace_response.content.get('observed_at'), 0)
                 < as_timestamp(launch_started) }}
         then:
-          - stop: Kodi не подтвердил выбранный камин, движение видео и циклическое воспроизведение.
+          - stop: Kodi не подтвердил выбранный камин, движение видео и воспроизведение без зацикливания.
             error: true
       - action: homeassistant.update_entity
         target:
@@ -147,7 +190,7 @@ script:
                  and is_state('sensor.living_room_fireplace', 'playing')
                  and state_attr('sensor.living_room_fireplace', 'owned') is true
                  and state_attr('sensor.living_room_fireplace', 'file_matches') is true
-                 and state_attr('sensor.living_room_fireplace', 'repeat') == 'one'
+                 and state_attr('sensor.living_room_fireplace', 'repeat') == 'off'
                  and as_timestamp(state_attr('sensor.living_room_fireplace', 'observed_at'), 0)
                      >= as_timestamp(launch_started)) }}
         timeout: "00:00:15"
@@ -163,7 +206,7 @@ script:
              or not is_state('sensor.living_room_fireplace', 'playing')
              or state_attr('sensor.living_room_fireplace', 'owned') is not true
              or state_attr('sensor.living_room_fireplace', 'file_matches') is not true
-             or state_attr('sensor.living_room_fireplace', 'repeat') != 'one'
+             or state_attr('sensor.living_room_fireplace', 'repeat') != 'off'
              or as_timestamp(state_attr('sensor.living_room_fireplace', 'observed_at'), 0)
                  < as_timestamp(launch_started) }}
         then:
@@ -175,8 +218,132 @@ script:
       - stop: Камин подтверждён.
         response_variable: fireplace_success
 
+  living_room_fireplace_next:
+    alias: Следующий камин
+    description: Показывает другую проверенную запись, когда камин уже включён.
+    icon: mdi:skip-next
+    mode: single
+    sequence:
+      - action: rest_command.host_kodi_fireplace_control
+        data:
+          action: next
+        response_variable: fireplace_control
+      - if: >-
+          {{ fireplace_control.status | default(0) != 200
+             or fireplace_control.content is not mapping
+             or fireplace_control.content.get('ok') is not true
+             or fireplace_control.content.get('state') != 'playing'
+             or fireplace_control.content.get('owned') is not true
+             or fireplace_control.content.get('file_matches') is not true
+             or fireplace_control.content.get('progressing') is not true
+             or fireplace_control.content.get('repeat') != 'off' }}
+        then:
+          - stop: Другой проверенный камин сейчас недоступен.
+            error: true
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.living_room_fireplace
+
+  living_room_fireplace_favorite:
+    alias: Камин в избранное
+    description: Даёт этой записи приоритет среди недавно просмотренных, сохраняя смену камина.
+    icon: mdi:heart
+    mode: single
+    sequence:
+      - action: rest_command.host_kodi_fireplace_control
+        data:
+          action: favorite
+        response_variable: fireplace_control
+      - if: >-
+          {{ fireplace_control.status | default(0) != 200
+             or fireplace_control.content is not mapping
+             or fireplace_control.content.get('ok') is not true
+             or fireplace_control.content.get('preference') != 'favorite' }}
+        then:
+          - stop: Не удалось добавить текущий камин в избранное.
+            error: true
+
+  living_room_fireplace_exclude:
+    alias: Не показывать этот камин
+    description: Исключает текущую запись и её дубликаты из будущего выбора.
+    icon: mdi:eye-off
+    mode: single
+    sequence:
+      - action: rest_command.host_kodi_fireplace_control
+        data:
+          action: exclude
+        response_variable: fireplace_control
+      - if: >-
+          {{ fireplace_control.status | default(0) != 200
+             or fireplace_control.content is not mapping
+             or fireplace_control.content.get('ok') is not true
+             or fireplace_control.content.get('preference') != 'exclude' }}
+        then:
+          - stop: Не удалось исключить текущий камин.
+            error: true
+
+  living_room_fireplace_normal:
+    alias: Вернуть этот камин
+    description: Возвращает текущую запись в обычный список, отменяя исключение или избранное.
+    icon: mdi:eye
+    mode: single
+    sequence:
+      - action: rest_command.host_kodi_fireplace_control
+        data:
+          action: normal
+        response_variable: fireplace_control
+      - if: >-
+          {{ fireplace_control.status | default(0) != 200
+             or fireplace_control.content is not mapping
+             or fireplace_control.content.get('ok') is not true
+             or fireplace_control.content.get('preference') != 'normal' }}
+        then:
+          - stop: Не удалось вернуть текущий камин в обычный список.
+            error: true
+
+
+automation:
+  - id: living_room_fireplace_refresh_on_native_change
+    alias: Камин — обновление состояния
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: media_player.home
+        to: null
+      - trigger: state
+        entity_id: media_player.home
+        attribute: media_title
+    actions:
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.living_room_fireplace
+      # GET reads a published snapshot and nudges the worker. A finite burst
+      # after a state/title transition obtains the asynchronous progress proof;
+      # position-only updates and steady/idle playback create no refresh loop.
+      - repeat:
+          while: >-
+            {{ states('sensor.living_room_fireplace') in ['starting', 'recovering', 'unknown', 'cleanup_pending']
+               and repeat.index <= 5 }}
+          sequence:
+            - delay: '00:00:01'
+            - action: homeassistant.update_entity
+              target:
+                entity_id: sensor.living_room_fireplace
+
 yandex_smart_home:
   entity_config:
     script.living_room_fireplace:
       name: Камин на проекторе
+      room: Гостиная
+    script.living_room_fireplace_next:
+      name: Следующий камин
+      room: Гостиная
+    script.living_room_fireplace_favorite:
+      name: Камин в избранное
+      room: Гостиная
+    script.living_room_fireplace_exclude:
+      name: Не показывать этот камин
+      room: Гостиная
+    script.living_room_fireplace_normal:
+      name: Вернуть этот камин
       room: Гостиная

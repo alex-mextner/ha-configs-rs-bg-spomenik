@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 alex-mextner
 """Small local HTTP bridge for Home Assistant host actions."""
 
 from __future__ import annotations
@@ -9,10 +10,12 @@ import ipaddress
 import json
 import os
 import re
+import runpy
 import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import struct
 import subprocess
 import sys
@@ -23,15 +26,54 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import ha_host_fireplace as _fireplace_http
-import ha_host_media as _media
-from ha_host_audit import _AUDIT, _audit, _start_audit
-from ha_host_media import (
+
+# Load trusted sibling modules without relying on cwd, PYTHONPATH, or user-site.
+def _bootstrap_host_modules() -> None:
+    """Check the installed code directory and bootstrap before executing it."""
+    root = Path(__file__).resolve().parent
+    bootstrap = root / "ha_host_bundle.py"
+    for source, kind in ((root, stat.S_IFDIR), (bootstrap, stat.S_IFREG)):
+        metadata = source.lstat()
+        if (
+            stat.S_IFMT(metadata.st_mode) != kind
+            or metadata.st_uid not in {0, os.getuid()}
+            or metadata.st_mode & 0o022
+        ):
+            message = "untrusted_bundle_bootstrap"
+            raise ImportError(message)
+    runpy.run_path(str(Path(__file__).resolve().with_name("ha_host_bundle.py")))[
+        "load"
+    ](
+        __file__,
+        (
+            "ha_host_dnsmasq",
+            "ha_host_fireplace",
+            "ha_host_media",
+            "ha_host_audit",
+            "ha_host_http",
+            "ha_youtube_cast_bridge",
+        ),
+    )
+
+
+_bootstrap_host_modules()
+
+import ha_host_dnsmasq as _dhcp  # noqa: E402 - verified isolated bundle
+import ha_host_fireplace as _fireplace_http  # noqa: E402 - verified isolated bundle
+import ha_host_http as _http  # noqa: E402 - verified isolated bundle
+import ha_host_media as _media  # noqa: E402 - verified isolated bundle
+import ha_youtube_cast_bridge as _phone_bridge  # noqa: E402 - verified isolated bundle
+from ha_host_audit import (  # noqa: E402 - verified isolated bundle
+    _AUDIT,
+    _audit,
+    _start_audit,
+)
+from ha_host_media import (  # noqa: E402 - verified isolated bundle
     choose_video_file_from_candidates,
     clean_media_title,
     completed_video_files,
@@ -44,9 +86,13 @@ from ha_host_media import (
     torrent_root_path,
     trailing_slash,
 )
-from ha_host_media import (
+from ha_host_media import (  # noqa: E402 - verified isolated bundle
     video_candidates as _video_candidates,
 )
+
+FireplaceError = _fireplace_http.FireplaceError
+RpcNotDispatchedError = _fireplace_http.RpcNotDispatchedError
+ManifestError = _fireplace_http.ManifestError
 
 # Retain helper names exposed by the original standalone bridge.
 episode_match = _media.episode_match
@@ -947,8 +993,15 @@ def kodi_jsonrpc_quit() -> dict[str, Any]:
 
 
 def stop_kodi() -> dict[str, Any]:
-    """Retain graceful shutdown and cancellation of an unfinished unit start."""
-    return _fireplace_http.stop_kodi(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
+    """Cancel delayed media and settle only a confirmed native Kodi shutdown."""
+    # Revoke delayed fireplace work before waiting on a bounded phone actor.
+    # The endpoint takes its own fresh token when native shutdown actually begins.
+    _fireplace_endpoints.cancel_for_power()
+    fence = _PHONE.cancel_media_intent()
+    result = _fireplace_endpoints.stop(run, kodi_running, kodi_jsonrpc_quit, KODI_UNIT)
+    if result.get("kodi") in {"stopped", "not_running"}:
+        _PHONE.confirm_power_stopped(fence)
+    return result
 
 
 def projector_on() -> dict[str, Any]:
@@ -1282,6 +1335,7 @@ def kodi_play_path(payload: dict[str, Any]) -> dict[str, Any]:
 
     media_type = detect_media_type(root, candidates, payload, matched_torrent)
     selected = choose_video_file_from_candidates(candidates, media_type)
+    _PHONE.cancel_media_intent()
     sync_result = sync_completed_files_to_kodi({"scan": False})
     start_result = start_kodi()
     ready = wait_for_kodi_jsonrpc()
@@ -1666,6 +1720,17 @@ def network_inventory(payload: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError(error_message)  # noqa: TRY004
     if no_favicons:
         _clear_inventory_favicons(data)
+    try:
+        pins = _dnsmasq_pins()
+    except RuntimeError:
+        pins = {}
+    for device in data["devices"]:
+        mac = str(device.get("mac") or "").lower()
+        if mac in pins:
+            device["reserved_ip"] = pins[mac]
+            device["reserved_source"] = "dnsmasq"
+        elif device.get("reserved_ip"):
+            device["reserved_source"] = "router"
     data["scan"] = {
         "running": _scan_state["running"],
         "started_at": _scan_state["started_at"],
@@ -1887,6 +1952,28 @@ def _stdout_line(message: str) -> None:
     sys.stdout.flush()
 
 
+# Preserve the deployed DHCP behavior while keeping one reviewed entry point.
+# Live preimage: ddc402b18bf321fd1e42ceb306965d59acf5e1f4aaac0d5219f00ce5315dc119
+_dnsmasq_backend = _dhcp.DnsmasqReservations(
+    lambda *args, **kwargs: router_cmd(*args, **kwargs),  # noqa: PLW0108 - retain late binding.
+    InvalidInput,
+    lambda message: _stdout_line(message),  # noqa: PLW0108 - helper is defined below.
+)
+_dhcp_host_mac = _dhcp.dhcp_host_mac
+_self_lan_ip = _dhcp.self_lan_ip
+_dnsmasq_container_running = _dnsmasq_backend.container_running
+_dnsmasq_pins = _dnsmasq_backend.pins
+_router_dhcp_serving = _dnsmasq_backend.router_dhcp_serving
+_pin_target = _dnsmasq_backend.target
+_dnsmasq_validate = _dnsmasq_backend.validate
+_dnsmasq_restart = _dnsmasq_backend.restart
+_dnsmasq_apply = _dnsmasq_backend.apply
+_dnsmasq_reserve = _dnsmasq_backend.reserve
+_dnsmasq_unreserve = _dnsmasq_backend.unreserve
+_reserved_devices = _dnsmasq_backend.reserved_devices
+network_summary = _dnsmasq_backend.network_summary
+
+
 def _refresh_after_write() -> dict[str, Any]:
     if not _update_lock.acquire(timeout=60):
         return {"refreshed": False, "reason": "busy"}
@@ -1936,54 +2023,58 @@ def _unreserve(mac: str, *, dry_run: bool) -> dict[str, Any]:
 
 
 def network_pin(payload: dict[str, Any]) -> dict[str, Any]:
-    """Apply a validated static reservation under the existing write lock."""
+    """Preserve writes to the currently managed DHCP reservation source."""
     mac, ip = valid_mac(payload.get("mac")), valid_ip(payload.get("ip"))
     name = valid_name(payload.get("name"))
     dry_run = is_dry_run(payload)
     with _write_lock:
-        out = {
-            "action": "pin",
-            "mac": mac,
-            "ip": ip,
-            "dry_run": dry_run,
-            **_reserve(mac, ip, name, dry_run=dry_run),
-        }
+        if _pin_target() == "dnsmasq":
+            out = {
+                "action": "pin",
+                "mac": mac,
+                "ip": ip,
+                "dry_run": dry_run,
+                **_dnsmasq_reserve(mac, ip, name, dry_run=dry_run),
+            }
+        else:  # router fallback — only reached when the router verifiably serves DHCP.
+            out = {
+                "action": "pin",
+                "mac": mac,
+                "ip": ip,
+                "dry_run": dry_run,
+                **_reserve(mac, ip, name, dry_run=dry_run),
+            }
         if not dry_run:
             out["inventory"] = _refresh_after_write()
     return out
 
 
 def network_unpin(payload: dict[str, Any]) -> dict[str, Any]:
-    """Remove a validated static reservation under the existing write lock."""
+    """Remove a reservation while protecting this host's LAN address."""
     mac = valid_mac(payload.get("mac"))
     dry_run = is_dry_run(payload)
     with _write_lock:
-        out = {
-            "action": "unpin",
-            "mac": mac,
-            "dry_run": dry_run,
-            **_unreserve(mac, dry_run=dry_run),
-        }
+        if _pin_target() == "dnsmasq":
+            # Unpinning this host's own LAN IP would cut HA off the network.
+            if _dnsmasq_pins().get(mac) == _self_lan_ip():
+                msg = "protected_reservation"
+                raise InvalidInput(msg)
+            out = {
+                "action": "unpin",
+                "mac": mac,
+                "dry_run": dry_run,
+                **_dnsmasq_unreserve(mac, dry_run=dry_run),
+            }
+        else:
+            out = {
+                "action": "unpin",
+                "mac": mac,
+                "dry_run": dry_run,
+                **_unreserve(mac, dry_run=dry_run),
+            }
         if not dry_run:
             out["inventory"] = _refresh_after_write()
     return out
-
-
-def _reserved_devices() -> dict[str, dict[str, Any]]:
-    """Read current reservations from the local inventory DB without router traffic."""
-    proc = router_cmd(
-        ["inventory", "list", "--json", "--filter", "reserved", "--no-favicons"],
-        timeout=20,
-    )
-    if proc.returncode != 0:
-        error_message = (
-            f"router inventory failed ({proc.returncode}): {proc.stderr.strip()[-300:]}"
-        )
-        raise RuntimeError(error_message)
-    data = json.loads(proc.stdout)
-    return {
-        str(d.get("mac")): d for d in data.get("devices") or [] if d.get("reserved_ip")
-    }
 
 
 def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1997,20 +2088,25 @@ def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
     name = valid_name(payload.get("name"))
     dry_run = is_dry_run(payload)
     if old_mac == mac:
-        error_message = "same_device"
-        raise InvalidInput(error_message)
+        msg = "same_device"
+        raise InvalidInput(msg)
     with _write_lock:
+        target = _pin_target()
         old = _reserved_devices().get(old_mac)
         if not old:
-            error_message = "not_reserved"
-            raise InvalidInput(error_message)
+            msg = "not_reserved"
+            raise InvalidInput(msg)
         if old.get("is_self"):
             # This server's LAN IP is hardcoded in HA's config (internal_url, go2rtc).
-            error_message = "protected_reservation"
-            raise InvalidInput(error_message)
+            msg = "protected_reservation"
+            raise InvalidInput(msg)
         old_ip = valid_ip(old.get("reserved_ip"))
+        if target == "dnsmasq" and old_ip == _self_lan_ip():
+            msg = "protected_reservation"
+            raise InvalidInput(msg)
         out: dict[str, Any] = {
             "action": "pin-replace",
+            "source": target,
             "replace_mac": old_mac,
             "replace_ip": old_ip,
             "mac": mac,
@@ -2018,11 +2114,17 @@ def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
             "dry_run": dry_run,
         }
         _stdout_line(
-            f"network pin-replace: {old_mac} {old_ip} -> {mac} {ip} (dry_run={dry_run})"
+            f"network pin-replace: {old_mac} {old_ip} -> {mac} {ip} "
+            f"via {target} (dry_run={dry_run})"
         )
-        out["unreserve"] = _unreserve(old_mac, dry_run=dry_run)
+        unres, res = (
+            (_dnsmasq_unreserve, _dnsmasq_reserve)
+            if target == "dnsmasq"
+            else (_unreserve, _reserve)
+        )
+        out["unreserve"] = unres(old_mac, dry_run=dry_run)
         try:
-            out["reserve"] = _reserve(mac, ip, name, dry_run=dry_run)
+            out["reserve"] = res(mac, ip, name, dry_run=dry_run)
         except Exception as exc:
             if dry_run:
                 raise
@@ -2031,13 +2133,13 @@ def network_pin_replace(payload: dict[str, Any]) -> dict[str, Any]:
                 f"restoring {old_mac} {old_ip}"
             )
             try:
-                _reserve(old_mac, old_ip, "", dry_run=False)
+                res(old_mac, old_ip, "", dry_run=False)
                 rollback = "restored"
             except Exception as exc2:  # noqa: BLE001 - report both failures.
                 rollback = f"FAILED: {exc2}"
             _refresh_after_write()
-            error_message = f"reserve failed: {exc}; old reservation {rollback}"
-            raise RuntimeError(error_message) from exc
+            msg = f"reserve failed: {exc}; old reservation {rollback}"
+            raise RuntimeError(msg) from exc
         if not dry_run:
             out["inventory"] = _refresh_after_write()
     return out
@@ -2144,46 +2246,6 @@ def network_update(_payload: dict[str, Any]) -> dict[str, Any]:
         _update_lock.release()
 
 
-def network_summary(_query: dict[str, Any]) -> dict[str, Any]:
-    """Build a compact local-database view without querying the router."""
-    proc = router_cmd(["inventory", "list", "--json", "--filter", "all"], timeout=20)
-    if proc.returncode != 0:
-        error_message = (
-            f"router inventory failed ({proc.returncode}): {proc.stderr.strip()[-300:]}"
-        )
-        raise RuntimeError(error_message)
-    data = json.loads(proc.stdout)
-    devices = data.get("devices") or []
-    online = [d for d in devices if d.get("online")]
-    day_ago = time.time() - 86400
-
-    def ts(value: Any) -> float:
-        try:
-            return datetime.fromisoformat(str(value)).timestamp()
-        except ValueError:
-            return 0.0
-
-    def label(d: dict[str, Any]) -> str:
-        return str(d.get("hostname") or d.get("vendor") or d.get("mac"))
-
-    return {
-        "last_poll": data.get("last_poll"),
-        "online_count": len(online),
-        "known_count": len(devices),
-        "reserved_count": sum(1 for d in devices if d.get("reserved_ip")),
-        "new_24h": [
-            {"name": label(d), "mac": d.get("mac"), "ip": d.get("ip")}
-            for d in devices
-            if d.get("first_seen") and ts(d["first_seen"]) >= day_ago
-        ],
-        "online": [
-            {"name": label(d), "ip": d.get("ip"), "mac": d.get("mac")} for d in online
-        ],
-        "online_macs": [d.get("mac") for d in online],
-        "online_names": sorted({label(d) for d in online}, key=str.casefold),
-    }
-
-
 _fireplace_endpoints = _fireplace_http.FireplaceEndpoints(
     kodi_jsonrpc, CONFIG_DIR, InvalidInput, audit=_audit
 )
@@ -2254,95 +2316,8 @@ _route_response = _fireplace_http.RouteResponse(
 )
 
 
-class Handler(BaseHTTPRequestHandler):
-    """Serve the existing authenticated host routes with bounded audit records."""
-
-    token = read_secret(TOKEN_FILE)
-
-    def log_message(self, _fmt: str, *_args: Any) -> None:
-        # BaseHTTPRequestHandler logs the raw request target, including query
-        # strings. handle_route emits a sanitized record instead.
-        """Suppress the standard raw-request log in favor of sanitized records."""
-        return
-
-    def authorized(self) -> bool:
-        """Compare the supplied host token with the configured credential."""
-        supplied = self.headers.get("X-HA-Host-Token", "")
-        if not self.token:
-            return False
-        return hmac.compare_digest(supplied, self.token)
-
-    def send_json(self, status: int, payload: dict[str, Any]) -> None:
-        """Write the existing UTF-8 JSON response and exact content length."""
-        body = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def read_json_body(self) -> dict[str, Any]:
-        """Decode an optional JSON object using the existing error contract."""
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0:
-            return {}
-        raw = self.rfile.read(length)
-        if not raw:
-            return {}
-        parsed = json.loads(raw.decode("utf-8"))
-        if not isinstance(parsed, dict):
-            error_message = "JSON body must be an object"
-            # Preserve the existing ValueError JSON response and emitted audit class.
-            raise ValueError(error_message)  # noqa: TRY004
-        return parsed
-
-    def handle_route(self) -> None:
-        """Authorize and dispatch a registered route with sanitized audit metadata."""
-        started = time.monotonic()
-        url = urllib.parse.urlsplit(self.path)
-        route_key = (self.command, url.path)
-        route = ROUTES.get(route_key)
-        label = url.path if route is not None else "unknown"
-        status, error_class = 500, None
-        try:
-            if route is None:
-                status = 404
-                self.send_json(status, {"ok": False, "error": "not_found"})
-                return
-            if not self.authorized():
-                status = 403
-                self.send_json(status, {"ok": False, "error": "forbidden"})
-                return
-            status, error_class = _route_response.send(
-                self, route_key, route, url.query
-            )
-        except KeyboardFailure as exc:
-            status = 422 if exc.code == "invalid_input" else 409
-            error_class = type(exc).__name__
-            self.send_json(status, {"ok": False, "error": exc.code})
-        except InvalidInput as exc:
-            status, error_class = 400, type(exc).__name__
-            self.send_json(status, {"ok": False, "error": str(exc)})
-        except Exception as exc:  # noqa: BLE001 - keep bridge alive and report error to HA.
-            status, error_class = 500, type(exc).__name__
-            self.send_json(status, {"ok": False, "error": repr(exc)})
-        finally:
-            _audit(
-                "request",
-                route=label,
-                method=self.command,
-                status=status,
-                error_class=error_class,
-                elapsed_ms=round((time.monotonic() - started) * 1000),
-            )
-
-    def do_GET(self) -> None:
-        """Dispatch a GET request through the shared authenticated route boundary."""
-        self.handle_route()
-
-    def do_POST(self) -> None:
-        """Dispatch a POST request through the shared authenticated route boundary."""
-        self.handle_route()
+_PHONE = _phone_bridge.install_routes(globals())
+Handler = _http.make_handler(globals())
 
 
 def main() -> None:
@@ -2372,6 +2347,7 @@ def main() -> None:
             outcome, error_class = "failed", type(exc).__name__
         raise
     finally:
+        _PHONE.close()
         _fireplace_endpoints.close()
         if server is not None:
             server.server_close()

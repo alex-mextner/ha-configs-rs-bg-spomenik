@@ -28,7 +28,7 @@ class RestorationReturnCases(fixtures.FixtureBase):
 
         def resume() -> None:
             returned.append(boundary)
-            self.kodi.file, self.kodi.speed, self.kodi.repeat = expected, 1, "one"
+            self.kodi.file, self.kodi.speed, self.kodi.repeat = expected, 1, "off"
 
         def store(receipt) -> None:
             persist(receipt)
@@ -40,7 +40,7 @@ class RestorationReturnCases(fixtures.FixtureBase):
             if (
                 boundary == "readback"
                 and method == "Player.SetRepeat"
-                and params["repeat"] == "off"
+                and params["repeat"] == "all"
             ):
                 resume()
             return result
@@ -53,22 +53,22 @@ class RestorationReturnCases(fixtures.FixtureBase):
         self.assertEqual(returned, [boundary])
         self.assertTrue(proof["owned"])
         self.assertEqual(self.kodi.file, expected)
-        self.assertEqual(self.kodi.repeat, "one")
+        self.assertEqual(self.kodi.repeat, "off")
         return expected
 
     def assert_human_repeat_survives(self, controller, expected, operation) -> None:
         self.kodi.calls.clear()
-        self.kodi.repeat = "off"
+        self.kodi.repeat = "one"
         getattr(controller, operation)()
         self.assertEqual(self.kodi.file, expected)
-        self.assertEqual(self.kodi.repeat, "off")
+        self.assertEqual(self.kodi.repeat, "one")
         self.assertIsNone(self.selection()["pending"])
         self.assertIsNone(self.selection()["active"])
         controller.close()
         recovered = self.multi()
         recovered.observe()
         self.assertEqual(self.kodi.file, expected)
-        self.assertEqual(self.kodi.repeat, "off")
+        self.assertEqual(self.kodi.repeat, "one")
         self.assertFalse(
             [
                 call
@@ -78,6 +78,7 @@ class RestorationReturnCases(fixtures.FixtureBase):
         )
 
     def test_pending_return_during_durable_restore_survives_restart(self) -> None:
+        self.kodi.repeat = "all"
         controller = self.looped_pending()
         expected = self.return_during_restoration(controller, "persist")
         self.assertIsNotNone(self.selection()["pending"])
@@ -88,6 +89,7 @@ class RestorationReturnCases(fixtures.FixtureBase):
     def test_confirmed_return_during_durable_restore_survives_explicit_stop(
         self,
     ) -> None:
+        self.kodi.repeat = "all"
         controller = self.multi()
         controller.start("confirmed-before-return")
         expected = self.return_during_restoration(controller, "persist")
@@ -95,6 +97,7 @@ class RestorationReturnCases(fixtures.FixtureBase):
         self.assert_human_repeat_survives(controller, expected, "stop")
 
     def test_pending_return_during_restore_readback_survives_restart(self) -> None:
+        self.kodi.repeat = "all"
         controller = self.looped_pending()
         expected = self.return_during_restoration(controller, "readback")
         self.assertIsNotNone(self.selection()["pending"])
@@ -103,6 +106,7 @@ class RestorationReturnCases(fixtures.FixtureBase):
         self.assert_human_repeat_survives(recovered, expected, "observe")
 
     def test_repeat_change_during_durable_stop_confirmation_is_preserved(self) -> None:
+        self.kodi.repeat = "all"
         controller = self.looped_pending()
         expected = self.kodi.file
         self.kodi.file, self.kodi.speed = None, 0
@@ -132,7 +136,7 @@ class RestorationReturnCases(fixtures.FixtureBase):
             persist(receipt)
             if receipt["phase"] == "looping":
                 confirmations.append(receipt["phase"])
-                self.kodi.repeat = "off"
+                self.kodi.repeat = "one"
 
         with patch.object(
             recovered._owner,
@@ -142,14 +146,14 @@ class RestorationReturnCases(fixtures.FixtureBase):
             recovered.stop()
         self.assertEqual(confirmations, ["looping"])
         self.assertEqual(self.kodi.file, expected)
-        self.assertEqual(self.kodi.repeat, "off")
+        self.assertEqual(self.kodi.repeat, "one")
         self.assertIsNone(self.selection()["pending"])
         self.assertIsNone(self.selection()["active"])
         recovered.close()
         restarted = self.multi()
         restarted.observe()
         self.assertEqual(self.kodi.file, expected)
-        self.assertEqual(self.kodi.repeat, "off")
+        self.assertEqual(self.kodi.repeat, "one")
         self.assertFalse(
             [
                 call
