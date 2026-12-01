@@ -76,7 +76,7 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(self.config["backend_entity"], "AISIS")
         self.hass.states.async_set(self.config["aisis_connected_entity"], "on")
         self.hass.states.async_set(entity, "idle", {"volume_level": 0.1})
-        self.manager.aisis_volume_recovery[entity] = (0.4, 0.1)
+        self.manager.volume_recovery[entity] = integration.VolumeRestore(0.4, 0.1)
         await self.reject("pending-recovery")
         self.assertEqual(
             self.manager.public_status["rejection_drop_reason"],
@@ -240,7 +240,9 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.reject("unconfirmed-restore")
         self.assertEqual(self.spoken_status(), before)
-        self.assertEqual(self.manager.aisis_volume_recovery[entity], (0.4, 0.1))
+        self.assertEqual(
+            self.manager.volume_recovery[entity], integration.VolumeRestore(0.4, 0.1)
+        )
         self.assertEqual(
             self.manager.public_status["rejection_status"], "recovery_unconfirmed"
         )
@@ -418,6 +420,32 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.hass.states.get(self.entity).attributes["volume_level"], 0.2
         )
 
+    async def test_yandex_cue_restore_ack_cannot_become_next_labels_volume(
+        self,
+    ) -> None:
+        async def ack_only(call) -> None:
+            if call.data["volume_level"] == 0.2:
+                self.fixture.calls.append((call.service, dict(call.data)))
+                return
+            await self.fixture.media(call)
+
+        self.hass.services.async_register("media_player", "volume_set", ack_only)
+        with (
+            patch.object(rejection, "CUE_BUDGET", 0.3),
+            patch.object(integration, "RECOVERY_RESERVE", 0.1),
+            patch.object(rejection, "CUE_SETTLE_SECONDS", 0.02),
+        ):
+            await self.reject()
+        before = list(self.fixture.calls)
+        with self.assertRaisesRegex(
+            integration.ProviderNotReadyError, "^yandex_volume_recovery_pending$"
+        ):
+            await self.manager.announce("tv")
+        self.assertEqual(self.fixture.calls, before)
+        self.assertEqual(
+            self.hass.states.get(self.entity).attributes["volume_level"], 0.1
+        )
+
     async def test_cue_waits_for_spoken_label_and_its_restore(self) -> None:
         started = asyncio.Event()
         self.fixture.speech_gate = asyncio.Event()
@@ -443,7 +471,7 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 for name, data in self.fixture.calls
                 if name == "volume_set"
             ],
-            [0.4],
+            [0.6],
         )
         self.fixture.speech_gate.set()
         await speech
@@ -454,7 +482,7 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 for name, data in self.fixture.calls
                 if name == "volume_set"
             ],
-            [0.4, 0.2, 0.1, 0.2],
+            [0.6, 0.2, 0.1, 0.2],
         )
         self.assertEqual(
             self.hass.states.get(self.entity).attributes["media_content_id"],
@@ -565,7 +593,7 @@ class RejectionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.state, "playing")
         self.assertEqual(state.attributes["media_content_id"], "aisis-track")
         self.assertEqual(state.attributes["volume_level"], 0.4)
-        self.assertFalse(self.manager.aisis_volume_recovery)
+        self.assertFalse(self.manager.volume_recovery)
 
 
 if __name__ == "__main__":
