@@ -100,7 +100,11 @@ selector before any mutation. The original HA context is retained for later queu
 steps, and permissions are checked again before each dispatch. A restricted user
 cannot start a robot or cancel another robot's pending plan through this service.
 
-The household queue is deliberately serial. Per-robot locks prevent overlapping
+The household queue is deliberately serial. A concurrent physical submission is
+refused with `busy` while another command is being authorized, dispatched or
+executed, including a cancelled service call that is still settling. It cannot
+silently join the queue or change which robot another caller may cancel. Submit
+one complete plan through `start_queue`. Per-robot locks prevent overlapping
 dispatch calls. The queue observes the **flat** `dreame_vacuum_task_status` event,
 checks the start's mode and selected target, then waits for a new matching record
 in the robot's cleaning-history sensor. A record must say `completed: true`, have

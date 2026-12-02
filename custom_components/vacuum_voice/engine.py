@@ -207,6 +207,17 @@ class Engine:
         self, tasks: list[CleanTask], *, dry_run: bool, context: Any = None
     ) -> dict[str, Any]:
         """Record physical intent before any wait so cancellation has real targets."""
+        if not dry_run and (
+            self._command_lock.locked()
+            or self.status in ACTIVE
+            or any(lock.locked() for lock in self._robot_locks.values())
+        ):
+            return rejected(
+                PlanError(
+                    "busy",
+                    "Другая команда обрабатывается или выполняется. Повторите позже.",
+                )
+            )
         submitted_generation = self.generation
         tasks = list(tasks)
         token = object()
