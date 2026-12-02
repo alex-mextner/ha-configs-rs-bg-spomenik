@@ -176,6 +176,46 @@ class PlannerTests(unittest.TestCase):
                     self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
                     self.assertEqual(task.segments, (1, 2))
 
+    def test_registered_robot_names_preserve_internal_prepositions(self) -> None:
+        for name in ("Пылесос на первом этаже", "Пылесос для дома"):
+            for robot in (
+                replace(self.robots[0], name=name),
+                replace(self.robots[0], aliases=(name,)),
+            ):
+                with self.subTest(name=name, robot=robot):
+                    task = self.core.plan_text(
+                        f"{name}, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
+                        (robot, self.robots[1]),
+                    )[0]
+                    self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
+                    self.assertEqual(task.segments, (1, 2))
+
+    def test_locative_zone_names_need_an_explicit_shared_action(self) -> None:
+        for first, second in (
+            ("Под столом", "Под диваном"),
+            ("На балконе", "В углу"),  # noqa: RUF001 - Russian prepositions.
+        ):
+            robot = replace(
+                self.robots[0],
+                aliases=("Пылесос",),
+                zones=(
+                    self.core.Zone("first", first, ((0, 0, 100, 100),)),
+                    self.core.Zone("second", second, ((200, 0, 300, 100),)),
+                ),
+            )
+            with self.subTest(first=first), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(
+                    f"Пылесос {first} и {second} с мытьем",  # noqa: RUF001 - Russian preposition.
+                    (robot,),
+                )
+            task = self.core.plan_text(
+                f"Пылесос, убери {first} и {second} с мытьем",  # noqa: RUF001 - Russian preposition.
+                (robot,),
+            )[0]
+            self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
+            self.assertEqual(task.target_type, "zone")
+            self.assertEqual(len(task.zone), 2)
+
     def test_global_wet_mode_applies_to_multiple_rooms(self) -> None:
         for phrase in (
             "Борис пропылесось и помой кухню и гостиную",
@@ -190,6 +230,9 @@ class PlannerTests(unittest.TestCase):
             "Борис убери кухню и гостиную мокрою уборкою",
             "Борис запусти пылесос на кухне и в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис запусти уборку на кухне и в гостиной влажной уборкой",
+            "Пылесос Борис, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
+            "Алиса, мой пылесос, кухню и гостиную влажной уборкой",
+            "Пылесос на первом этаже, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис уберись на кухне и в гостиной влажной уборкой",
             "Борис убери кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис влажную уборку на кухне и в гостиной запусти",

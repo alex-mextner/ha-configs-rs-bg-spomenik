@@ -359,6 +359,49 @@ def _instrumental_modifier(predicates: set[str]) -> bool:
     return predicates <= adjectives | nouns and bool(predicates & nouns)
 
 
+LOCATION_PREFIXES = {
+    "в",
+    "во",
+    "на",
+    "под",
+    "над",
+    "за",
+    "перед",
+    "у",
+    "около",
+    "возле",
+    "между",
+    "для",
+    "внутри",
+    "снаружи",
+    "вокруг",
+    "позади",
+    "напротив",
+    "рядом",
+    "слева",
+    "справа",
+    "вдоль",
+    "с",
+    "со",
+    "к",
+    "ко",
+    "от",
+    "до",
+    "из",
+}
+
+
+def _address_indices(clause: Clause, end: int) -> set[int]:
+    result: set[int] = set()
+    for kind, start, stop in clause.mentions:
+        if kind not in {"robot", "floor"} or stop > end:
+            continue
+        result.update(range(start, stop))
+        if kind == "floor" and start and clause.words[start - 1] in LOCATION_PREFIXES:
+            result.add(start - 1)
+    return result
+
+
 def _generic_prefix(clause: Clause, end: int, predicates: set[str]) -> bool:
     verbs = ACTIONS - DRY_ACTIONS - WET_ACTIONS
     if predicates <= verbs:
@@ -367,17 +410,17 @@ def _generic_prefix(clause: Clause, end: int, predicates: set[str]) -> bool:
         return False
     if predicates & verbs:
         return True
-    if set(clause.words[:end]) & {"в", "во", "на", "для"}:
+    if clause.words[end] in LOCATION_PREFIXES:
         return False
-    # A bare noun may be the robot's address, but not a room-bound action.
-    return all(
-        any(
-            kind == "robot" and start <= index < stop
-            for kind, start, stop in clause.mentions
-        )
-        for index in range(end)
-        if _mode_scope_marker(clause, index)
-    )
+    address = _address_indices(clause, end)
+    unclaimed = set(range(end)) - address
+    if {clause.words[index] for index in unclaimed} & LOCATION_PREFIXES:
+        return False
+    # A generic descriptor can accompany a resolved robot/floor address, but
+    # cannot introduce a separate location-bound cleaning action.
+    return {
+        clause.words[index] for index in unclaimed if _mode_scope_marker(clause, index)
+    } <= _forms("пылесос")
 
 
 def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
