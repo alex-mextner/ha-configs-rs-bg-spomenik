@@ -87,3 +87,9 @@ backups/integration-updates/
 
 # Written by `3d ha deploy` (3d-cli SHA + time of the last deploy).
 .3d-cli-deployed
+
+# Native vacuum controls; vendor map bundle remains an ignored pinned artifact.
+!www/vacuum-control/
+www/vacuum-control/*
+!www/vacuum-control/vacuum-control-card.js
+!www/vacuum-control/vacuum-control-model.js
