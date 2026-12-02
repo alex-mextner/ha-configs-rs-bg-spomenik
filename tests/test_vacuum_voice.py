@@ -404,7 +404,12 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual([t.segments for t in tasks], [(2,), (2,)])
 
     def test_robot_labels_do_not_override_inherited_target(self) -> None:
-        for name in ("Пылесос второго этажа", "Пылесос весь дом"):
+        for name in (
+            "Пылесос второго этажа",
+            "Пылесос весь дом",
+            "Пылесос на весь этаж",
+            "Пылесос во всем доме",
+        ):
             for robot in (
                 replace(self.robots[1], name=name),
                 replace(self.robots[1], aliases=(name,)),
@@ -426,6 +431,25 @@ class PlannerTests(unittest.TestCase):
                             robots,
                         )
                         self.assertEqual(tasks[1].target_type, "all")
+
+    def test_equal_robot_and_location_labels_require_clarification(self) -> None:
+        for name, directive in (
+            ("Второй этаж", "на втором этаже"),
+            ("Весь дом", "весь дом"),
+        ):
+            for robot in (
+                replace(self.robots[1], name=name),
+                replace(self.robots[1], aliases=(name,)),
+            ):
+                with (
+                    self.subTest(name=name, robot=robot),
+                    self.assertRaises(self.core.PlanError) as caught,
+                ):
+                    self.core.plan_text(
+                        f"сначала убери спальню затем помой {directive}",
+                        (self.robots[0], robot),
+                    )
+                self.assertEqual(caught.exception.code, "ambiguous_name")
 
     def test_shared_room_alias_does_not_select_two_rooms(self) -> None:
         robot = replace(

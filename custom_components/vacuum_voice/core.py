@@ -316,7 +316,10 @@ class Clause:
 
 def _inside_robot(mentions: Mentions, start: int, end: int) -> bool:
     return any(
-        kind == "robot" and left <= start and end <= right
+        kind == "robot"
+        and left <= start
+        and end <= right
+        and (left, right) != (start, end)
         for kind, left, right in mentions
     )
 
@@ -338,8 +341,10 @@ def _check_target_prepositions(clause: Clause) -> None:
         if kind != "robot":
             targets.update(range(start, end))
     for index, word in enumerate(clause.words):
-        if word in {"в", "во", "на", "с", "для"} and not any(
-            target > index for target in targets
+        if (
+            word in {"в", "во", "на", "с", "для"}
+            and not _inside_robot(clause.mentions, index, index + 1)
+            and not any(target > index for target in targets)
         ):
             fail("missing_target", "Назовите цель уборки полностью.")
 
@@ -442,8 +447,10 @@ def _check_label_roles(clause: Clause) -> None:
         target_overlap = kind in {"room", "zone"} and any(
             start < robot_end and robot_start < end for robot_start, robot_end in robots
         )
+        floor_overlap = kind == "floor" and (start, end) in robots
+        whole_overlap = kind == "robot" and set(range(start, end)) <= clause.whole
         mode_overlap = any(start <= index < end for index in clause.consumed)
-        if target_overlap or mode_overlap:
+        if target_overlap or floor_overlap or whole_overlap or mode_overlap:
             fail(
                 "ambiguous_name",
                 "Название совпадает с целью или режимом уборки. "
