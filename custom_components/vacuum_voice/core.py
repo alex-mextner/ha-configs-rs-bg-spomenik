@@ -359,6 +359,27 @@ def _instrumental_modifier(predicates: set[str]) -> bool:
     return predicates <= adjectives | nouns and bool(predicates & nouns)
 
 
+def _generic_prefix(clause: Clause, end: int, predicates: set[str]) -> bool:
+    verbs = ACTIONS - DRY_ACTIONS - WET_ACTIONS
+    if predicates <= verbs:
+        return True
+    if not predicates <= verbs | _forms("пылесос") | _forms("уборка"):
+        return False
+    if predicates & verbs:
+        return True
+    if set(clause.words[:end]) & {"в", "во", "на", "для"}:
+        return False
+    # A bare noun may be the robot's address, but not a room-bound action.
+    return all(
+        any(
+            kind == "robot" and start <= index < stop
+            for kind, start, stop in clause.mentions
+        )
+        for index in range(end)
+        if _mode_scope_marker(clause, index)
+    )
+
+
 def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
     prefix = _scope_predicates(clause, 0, start)
     suffix = _scope_predicates(clause, end, len(clause.words))
@@ -372,14 +393,11 @@ def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
         )
     if clause.mode != "vacuum_and_mop":
         return False
-    neutral_predicates = (
-        (ACTIONS - DRY_ACTIONS - WET_ACTIONS) | _forms("пылесос") | _forms("уборка")
-    )
     # A generic cleaning request can take a shared trailing mode modifier, not a
     # separate action. Conversely, a leading mode can take a trailing start.
     trailing_modifier = (
         prefix_mode == "vacuum_only"
-        and prefix <= neutral_predicates
+        and _generic_prefix(clause, start, prefix)
         and suffix_mode == "vacuum_and_mop"
         and _instrumental_modifier(suffix)
     )

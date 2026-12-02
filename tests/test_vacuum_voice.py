@@ -114,6 +114,8 @@ class PlannerTests(unittest.TestCase):
             "Борис убери на кухне и в гостиной влажную уборку",
             "Борис включи кухню и в гостиной влажную уборку",
             "Борис запусти на кухне и в гостиной влажную уборку",
+            "Борис пылесос на кухне, в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
+            "Борис уборка на кухне, в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
         ):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
                 self.core.plan_text(phrase, self.robots)
@@ -155,6 +157,8 @@ class PlannerTests(unittest.TestCase):
                 "Влажную уборку на кухне, в гостиной пылесос",
                 "Влажную уборку на кухне и в гостиной пылесос включи",
                 "Пылесос на кухне и в гостиной влажная уборка",
+                "Пылесос на кухне, в гостиной влажной уборкой",
+                "Пылесос на кухне и в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
             ):
                 with (
                     self.subTest(robot=robot, phrase=phrase),
