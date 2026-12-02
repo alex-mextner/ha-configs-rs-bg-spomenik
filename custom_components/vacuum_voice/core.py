@@ -336,19 +336,32 @@ def _check_target_prepositions(clause: Clause) -> None:
             fail("missing_target", "Назовите цель уборки полностью.")
 
 
-def _mode_scope_marker(clause: Clause, index: int) -> bool:
-    if any(start <= index < end for _kind, start, end in clause.mentions):
+def _mode_scope_marker(
+    clause: Clause, index: int, *, include_robot: bool = False
+) -> bool:
+    if any(
+        start <= index < end and (kind != "robot" or not include_robot)
+        for kind, start, end in clause.mentions
+    ):
         return False
     predicates = ACTIONS | _forms("пылесос") | _forms("уборка")
     return index in clause.consumed or clause.words[index] in predicates
 
 
-def _scope_predicates(clause: Clause, start: int, end: int) -> set[str]:
+def _scope_predicates(
+    clause: Clause, start: int, end: int, *, include_robot: bool = False
+) -> set[str]:
     return {
         clause.words[index]
         for index in range(start, end)
-        if _mode_scope_marker(clause, index)
+        if _mode_scope_marker(clause, index, include_robot=include_robot)
     }
+
+
+def _instrumental_modifier(predicates: set[str]) -> bool:
+    return predicates <= {"влажной", "мокрой", "уборкой", "мытьем"} and bool(
+        predicates & {"уборкой", "мытьем"}
+    )
 
 
 def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
@@ -367,7 +380,7 @@ def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
         prefix_mode == "vacuum_only"
         and prefix <= neutral_actions
         and suffix_mode == "vacuum_and_mop"
-        and not suffix & ACTIONS
+        and _instrumental_modifier(suffix)
     )
     trailing_start = (
         prefix_mode == "vacuum_and_mop"
@@ -378,9 +391,13 @@ def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
     return trailing_modifier or trailing_start
 
 
-def _check_shared_mode(clause: Clause, spans: list[tuple[int, int]]) -> None:
-    if _scope_predicates(clause, spans[0][1], spans[-1][0]) or not _shared_outer_mode(
-        clause, spans[0][0], spans[-1][1]
+def _check_shared_mode(
+    clause: Clause, spans: list[tuple[int, int]], target_count: int
+) -> None:
+    if (
+        len(spans) != target_count
+        or _scope_predicates(clause, spans[0][1], spans[-1][0], include_robot=True)
+        or not _shared_outer_mode(clause, spans[0][0], spans[-1][1])
     ):
         fail(
             "conflicting_mode",
@@ -403,7 +420,7 @@ def _check_mode_scope(clause: Clause, selected: Robot) -> None:
     if len(targets) <= 1:
         return
     spans = sorted({(start, end) for _kind, start, end in mentions})
-    _check_shared_mode(clause, spans)
+    _check_shared_mode(clause, spans, len(targets))
 
 
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
