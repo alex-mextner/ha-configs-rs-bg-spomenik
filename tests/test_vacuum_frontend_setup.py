@@ -17,7 +17,7 @@ SPEC.loader.exec_module(SETUP)
 class FrontendSetupTests(unittest.TestCase):
     """Exercise real filesystem links without downloading an asset."""
 
-    def test_in_checkout_artifact_symlink_is_preserved_and_refused(self):
+    def test_in_checkout_artifact_symlink_is_preserved_and_refused(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vacuum-setup-test-") as folder:
             root = Path(folder)
             target = root / "unrelated.js"
@@ -32,7 +32,7 @@ class FrontendSetupTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"unrelated content")
             self.assertTrue(link.is_symlink())
 
-    def test_symlink_escape_is_rejected(self):
+    def test_symlink_escape_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vacuum-setup-test-") as folder:
             root = Path(folder) / "checkout"
             root.mkdir()
