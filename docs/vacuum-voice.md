@@ -40,8 +40,8 @@ whole-home cleaning. A robot name that overlaps a room/zone name, or a label
 that also supplies a mode word, requires an unambiguous Home Assistant name or
 alias. For example, a room called «Мокрая зона» does not silently request mopping;
 a distinct alias such as «Санузел» can select it with the dry default. Robot names
-or aliases equal to a floor name, or made of whole-home directives such as
-«Второй этаж» or «Весь дом», also need a distinct alias.
+or aliases that duplicate a floor name (for example, «Второй этаж») or a whole-home
+directive («Весь дом») also need a distinct alias.
 
 «Сначала … затем …», «потом» and «после этого» create an ordered plan of at most
 ten steps. Repeating the same robot name without a new target retains the previous
