@@ -119,8 +119,12 @@ class PlannerTests(unittest.TestCase):
             "Борис пылесос кухню, в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис пылесос кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
         ):
-            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+            with (
+                self.subTest(phrase=phrase),
+                self.assertRaises(self.core.PlanError) as caught,
+            ):
                 self.core.plan_text(phrase, self.robots)
+            self.assertEqual(caught.exception.code, "conflicting_mode")
 
     def test_ambiguous_multi_room_predicates_require_explicit_sequence(self) -> None:
         # One shared mode belongs outside the list; do not infer per-room scope.
@@ -140,8 +144,12 @@ class PlannerTests(unittest.TestCase):
             "Пылесос Борис, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
             "Пылесос на первом этаже, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
         ):
-            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+            with (
+                self.subTest(phrase=phrase),
+                self.assertRaises(self.core.PlanError) as caught,
+            ):
                 self.core.plan_text(phrase, self.robots)
+            self.assertEqual(caught.exception.code, "conflicting_mode")
 
     def test_repeated_targets_cannot_scope_shared_wet_mode(self) -> None:
         for phrase in (
@@ -169,9 +177,10 @@ class PlannerTests(unittest.TestCase):
             ):
                 with (
                     self.subTest(robot=robot, phrase=phrase),
-                    self.assertRaises(self.core.PlanError),
+                    self.assertRaises(self.core.PlanError) as caught,
                 ):
                     self.core.plan_text(phrase, robots)
+                self.assertEqual(caught.exception.code, "conflicting_mode")
             for phrase in (
                 "Пылесос, помой кухню и гостиную",
                 "Пылесос, убери кухню и гостиную влажной уборкой",
@@ -393,6 +402,30 @@ class PlannerTests(unittest.TestCase):
             with self.subTest(text=text):
                 tasks = self.core.plan_text(text, self.robots)
                 self.assertEqual([t.segments for t in tasks], [(2,), (2,)])
+
+    def test_robot_labels_do_not_override_inherited_target(self) -> None:
+        for name in ("Пылесос второго этажа", "Пылесос весь дом"):
+            for robot in (
+                replace(self.robots[1], name=name),
+                replace(self.robots[1], aliases=(name,)),
+            ):
+                robots = (self.robots[0], robot)
+                with self.subTest(name=name, robot=robot):
+                    tasks = self.core.plan_text(
+                        f"сначала убери спальню затем {name} помой", robots
+                    )
+                    self.assertEqual(
+                        [task.target_type for task in tasks], ["segments", "segments"]
+                    )
+                    self.assertEqual([task.segments for task in tasks], [(10,), (10,)])
+                    self.assertEqual(tasks[1].cleaning_mode, "vacuum_and_mop")
+                for target in ("весь этаж", "на втором этаже"):
+                    with self.subTest(name=name, robot=robot, target=target):
+                        tasks = self.core.plan_text(
+                            f"сначала убери спальню затем {name} помой {target}",
+                            robots,
+                        )
+                        self.assertEqual(tasks[1].target_type, "all")
 
     def test_shared_room_alias_does_not_select_two_rooms(self) -> None:
         robot = replace(

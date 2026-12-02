@@ -314,11 +314,19 @@ class Clause:
     whole: set[int]
 
 
-def _whole_indices(words: list[str]) -> set[int]:
+def _inside_robot(mentions: Mentions, start: int, end: int) -> bool:
+    return any(
+        kind == "robot" and left <= start and end <= right
+        for kind, left, right in mentions
+    )
+
+
+def _whole_indices(words: list[str], mentions: Mentions) -> set[int]:
     result: set[int] = set()
     for phrase in ("везде", "весь дом", "всем доме", "весь этаж", "полностью"):
         for start, end in _spans(words, phrase):
-            result.update(range(start, end))
+            if not _inside_robot(mentions, start, end):
+                result.update(range(start, end))
     return result
 
 
@@ -453,7 +461,7 @@ def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
         fail("missing_action", "Скажите, какую уборку нужно выполнить.")
     if set(words) & _forms("комната") and not any(k[0] == "room" for k in mentions):
         fail("missing_target", "Назовите комнату для уборки.")
-    clause = Clause(words, mode, consumed, mentions, _whole_indices(words))
+    clause = Clause(words, mode, consumed, mentions, _whole_indices(words, mentions))
     _check_label_roles(clause)
     _check_target_prepositions(clause)
     return clause
@@ -561,7 +569,10 @@ def _clause(
             "zone",
             zone=[rect for zone in zones.values() for rect in zone.zone],
         )
-    explicit_floor = any(key[0] == "floor" for key in clause.mentions)
+    explicit_floor = any(
+        kind == "floor" and not _inside_robot(clause.mentions, start, end)
+        for kind, start, end in clause.mentions
+    )
     if "там" in clause.words or (previous and not clause.whole and not explicit_floor):
         return _inherit_target(robots, robot, clause.mode, previous)
     return structured_task(robots, robot.entity_id, clause.mode, "all")
