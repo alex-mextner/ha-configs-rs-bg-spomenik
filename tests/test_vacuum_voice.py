@@ -1,0 +1,213 @@
+# Copyright (C) 2026 alex-mextner
+"""Bounded behavioral checks for the Russian vacuum planner."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_core() -> Any:
+    """Load the dependency-free planner without importing Home Assistant."""
+    path = ROOT / "custom_components/vacuum_voice/core.py"
+    if not path.exists():
+        message = "The vacuum planner has not been implemented"
+        raise AssertionError(message)
+    spec = importlib.util.spec_from_file_location("vacuum_voice_core_test", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class PlannerTests(unittest.TestCase):
+    """Exercise compositional commands and refusal boundaries."""
+
+    def setUp(self) -> None:
+        self.core = load_core()
+        c = self.core
+        self.robots = (
+            c.Robot(
+                entity_id="vacuum.robot_downstairs",
+                name="Борис",
+                aliases=("Боря",),
+                floor="Первый этаж",
+                rooms=(c.Room(1, "Гостиная", ("Зал",)), c.Room(2, "Кухня")),
+                zones=(c.Zone("table", "Под столом", ((0, 0, 100, 200),)),),
+                map_id="downstairs",
+            ),
+            c.Robot(
+                entity_id="vacuum.robot_upstairs",
+                name="Федор",
+                aliases=("Федя",),
+                floor="Второй этаж",
+                rooms=(c.Room(10, "Спальня"), c.Room(11, "Кабинет")),
+                map_id="upstairs",
+            ),
+        )
+
+    def test_inflected_robot_and_room_names_resolve(self) -> None:
+        task = self.core.plan_text(
+            "Алиса, запусти Бориса на сухую уборку в гостиной", self.robots
+        )[0]
+        self.assertEqual(task.robot_entity_id, "vacuum.robot_downstairs")
+        self.assertEqual(task.cleaning_mode, "vacuum_only")
+        self.assertEqual(task.segments, (1,))
+        self.assertEqual(task.map_id, "downstairs")
+
+    def test_aliases_are_catalog_data(self) -> None:
+        task = self.core.plan_text("Борю включи в зале", self.robots)[0]
+        self.assertEqual(task.segments, (1,))
+        self.assertEqual(task.cleaning_mode, "vacuum_only")
+
+    def test_wet_always_means_vacuum_and_mop(self) -> None:
+        for phrase in (
+            "запусти влажную уборку на кухне",
+            "пропылесось и помой кухню",
+            "Борис помой пол на кухне",
+            "Борис сухая и влажная уборка на кухне",
+            "Борис пылесос плюс влажная уборка на кухне",
+        ):
+            with self.subTest(phrase=phrase):
+                task = self.core.plan_text(phrase, self.robots)[0]
+                self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
+                self.assertEqual(task.segments, (2,))
+
+    def test_floor_selects_robot(self) -> None:
+        task = self.core.plan_text("запусти пылесос на втором этаже", self.robots)[0]
+        self.assertEqual(task.robot_entity_id, "vacuum.robot_upstairs")
+        self.assertEqual(task.target_type, "all")
+
+    def test_multiple_rooms_and_named_zone(self) -> None:
+        task = self.core.plan_text("убери кухню и гостиную", self.robots)[0]
+        self.assertEqual(task.segments, (1, 2))
+        task = self.core.plan_text("Боря пропылесось под столом", self.robots)[0]
+        self.assertEqual(task.target_type, "zone")
+        self.assertEqual(task.zone, ((0, 0, 100, 200),))
+
+    def test_bare_names_and_missing_room_names_do_not_start(self) -> None:
+        for phrase in ("Борис", "гостиная", "Борис убери комнату"):
+            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(phrase, self.robots)
+
+    def test_ambiguous_generic_robot_asks(self) -> None:
+        with self.assertRaises(self.core.PlanError) as caught:
+            self.core.plan_text("запусти пылесос", self.robots)
+        self.assertEqual(caught.exception.code, "ambiguous_robot")
+
+    def test_unknown_names_and_rooms_never_become_all_home(self) -> None:
+        for phrase in (
+            "запусти Бориса в кладовке",
+            "запусти Васю",
+            "запусти Бориса в гостиной кроме кухни",
+            "Борис не запускай уборку",
+        ):
+            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(phrase, self.robots)
+
+    def test_conflicting_robot_room_floor_and_modes_refuse(self) -> None:
+        for phrase in (
+            "Борис убери спальню",
+            "Федя убери на первом этаже",
+            "Борис включи сухую или влажную уборку в гостиной",
+        ):
+            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(phrase, self.robots)
+
+    def test_explicit_mop_only_refuses(self) -> None:
+        for phrase in (
+            "Борис только помой кухню",
+            "Борис убери кухню без пылесоса",
+            "Борис влажная уборка без всасывания",
+        ):
+            with (
+                self.subTest(phrase=phrase),
+                self.assertRaises(self.core.PlanError) as caught,
+            ):
+                self.core.plan_text(phrase, self.robots)
+            self.assertEqual(caught.exception.code, "mop_only_unsupported")
+
+    def test_sequence_preserves_subject_and_target(self) -> None:
+        tasks = self.core.plan_text(
+            "сначала Борис пропылесось гостиную затем помой там", self.robots
+        )
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual(
+            [t.cleaning_mode for t in tasks], ["vacuum_only", "vacuum_and_mop"]
+        )
+        self.assertEqual([t.segments for t in tasks], [(1,), (1,)])
+
+    def test_repeated_robot_does_not_broaden_sequence(self) -> None:
+        for text in (
+            "сначала Борис включи сухую уборку на кухне затем Борис включи влажную уборку",
+            "сначала Борис пропылесось кухню затем Борис помой",
+        ):
+            with self.subTest(text=text):
+                tasks = self.core.plan_text(text, self.robots)
+                self.assertEqual([t.segments for t in tasks], [(2,), (2,)])
+
+    def test_shared_room_alias_does_not_select_two_rooms(self) -> None:
+        robot = replace(
+            self.robots[0],
+            rooms=(
+                self.core.Room(1, "Детская", ("Спальня",)),
+                self.core.Room(2, "Гостевая", ("Спальня",)),
+            ),
+        )
+        with self.assertRaises(self.core.PlanError) as caught:
+            self.core.plan_text("Борис убери спальню", (robot,))
+        self.assertEqual(caught.exception.code, "ambiguous_room")
+        tasks = self.core.plan_text("Борис убери детскую и гостевую", (robot,))
+        self.assertEqual(tasks[0].segments, (1, 2))
+
+    def test_dangling_target_preposition_refuses(self) -> None:
+        for phrase in ("Борис убери в", "Борис включи на", "Борис помой во"):
+            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(phrase, self.robots)
+
+    def test_later_invalid_step_rejects_entire_plan(self) -> None:
+        with self.assertRaises(self.core.PlanError):
+            self.core.plan_text(
+                "сначала Борис убери кухню затем помой неизвестную комнату", self.robots
+            )
+
+    def test_structured_targets_validate_against_selected_map(self) -> None:
+        task = self.core.structured_task(
+            self.robots,
+            "vacuum.robot_downstairs",
+            "vacuum_and_mop",
+            "segments",
+            segments=[2],
+        )
+        self.assertEqual(task.segments, (2,))
+        for data in (
+            {"segments": [999]},
+            {"segments": [True]},
+            {"segments": [2], "zone": [[0, 0, 1, 1]]},
+        ):
+            with self.subTest(data=data), self.assertRaises(self.core.PlanError):
+                self.core.structured_task(
+                    self.robots,
+                    "vacuum.robot_downstairs",
+                    "vacuum_only",
+                    "segments",
+                    **data,
+                )
+        with self.assertRaises(self.core.PlanError):
+            self.core.structured_task(
+                self.robots,
+                "vacuum.robot_downstairs",
+                "vacuum_only",
+                "zone",
+                zone=[[10, 0, 1, 1]],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

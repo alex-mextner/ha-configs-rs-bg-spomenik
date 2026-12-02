@@ -1,0 +1,168 @@
+# Vacuum voice control
+
+`vacuum_voice` resolves Russian cleaning requests into a validated plan for the
+Dreame robots discovered in Home Assistant. It uses the existing device names,
+entity aliases, areas, floors and current map rooms. A name such as «Колян» belongs
+in the Home Assistant device name or aliases; the parser has no robot names built
+into its rules.
+
+## Cleaning commands
+
+«Сухая уборка» means **vacuum only**. «Влажная уборка», «пропылесось и помой»,
+«сухая и влажная уборка» and «пылесос плюс влажная уборка» mean **vacuum and mop
+together**. An omitted mode defaults to vacuum only, regardless of the previous
+hardware mode. Explicit mop-only requests are refused.
+
+The parser accepts inflected names and rooms, generic «пылесос» or «робот», floor
+names, several explicitly named rooms, and configured zone names. With several
+possible robots, it asks which one to use. Unknown names, rooms, negation,
+conflicting targets and incomplete commands are refused. A room alias shared by
+two rooms requires clarification. It never interprets an unrecognized room as
+whole-home cleaning.
+
+«Сначала … затем …», «потом» and «после этого» create an ordered plan of at most
+ten steps. Repeating the same robot name without a new target retains the previous
+room or zone. An explicit whole-home or floor target selects a whole-map step.
+Every step is checked before the first robot command.
+
+## Alice activation
+
+The dedicated private Yandex Dialogs skill receives free utterances after skill
+activation. Native Yandex Smart Home actions do not carry the original utterance
+or arbitrary room slots. Therefore this route requires invoking the skill or
+continuing an already active skill session. It does not promise interception of
+any uninvoked «Алиса, запусти …» phrase.
+
+This integration owns a separate secret Home Assistant webhook. It does not change
+`/api/yandex_dialogs`, its global handler, or existing `search_tv` automations. An
+alternative native Smart Home design would expose one virtual vacuum per zone,
+but the private skill keeps one catalog and one compositional validator instead of
+exporting all name/mode/room combinations.
+
+## Services and dashboard contract
+
+All actions return structured service responses when `return_response` is requested.
+A successful plan has `ok: true`, `status: planned`, `message` and `plan`. Planning
+never changes a cleaning mode or moves a robot. A start is reported only after the
+underlying Home Assistant services return successfully; physical progress remains
+visible in the queue state. Refusals contain `ok: false`, `code` and `message`.
+
+| Service | Input and behavior |
+|---|---|
+| `vacuum_voice.command` | `text`, `dry_run` (defaults to `true`). |
+| `vacuum_voice.plan` | `text`; always a dry run. |
+| `vacuum_voice.execute` | `text`; checks the whole plan before dispatch. |
+| `vacuum_voice.catalog` | Current robots, room IDs, zones, map identity and readiness. |
+| `vacuum_voice.clean` | `robot_entity_id`, `cleaning_mode`, `target_type`; optional `segments` or `zone`, `expected_map_id`, `dry_run`. |
+| `vacuum_voice.start_queue` | `tasks`, each using the structured clean fields; `dry_run` defaults to `true`. All tasks are validated together. |
+| `vacuum_voice.cancel` | Optional `robot_entity_id`; cancels the owned queue and waits for already-issued service calls to settle. |
+
+`cleaning_mode` is `vacuum_only` or `vacuum_and_mop`. `target_type` is `all`,
+`segments` or `zone`. Segment IDs are integers from the catalog. Zones are lists
+of rectangles, for example `[[x1, y1, x2, y2]]`, in Dreame map coordinates. A zone
+request must include the exact `expected_map_id` from the current catalog; the
+same field is recommended for room selections. A changed map fingerprint rejects
+a stale selection before mutation. `enqueue: true` is refused: callers must submit
+the complete ordered plan through `start_queue`.
+
+`sensor.vacuum_voice` exposes `robots`, `configured`, `dialogs_configured`, `queue`,
+`queue_status` and `queue_message`. Each robot includes its name, aliases, floor,
+rooms, `named_zones`, `map_entity_id`, `map_id` fingerprint, underlying
+`source_map_id`, mode/history entities, `ready` and a human-readable `reason`.
+With no connected robot, the catalog is empty. No pretend robot or map is created.
+
+Cancellation does **not** physically stop a robot. A Stop or Return control must
+await `vacuum_voice.cancel` first, then call `vacuum.stop` or
+`vacuum.return_to_base`. This invalidates pending dispatches before the physical
+command and prevents an old waiting submission from restarting a cancelled queue.
+
+## Backend and queue guarantees
+
+The supported backend is Tasshack `dreame-vacuum` **v2.0.3**, commit
+`fec086caf064f2681e8bcc7be20a0d0ef54f444d`. The mode selector receives `sweeping` or
+`sweeping_and_mopping`; it must report the chosen mode before a start service is
+called. Segments use `dreame_vacuum.vacuum_clean_segment`; rectangular zones use
+`dreame_vacuum.vacuum_clean_zone`; a whole-map task uses `vacuum.start`.
+
+The current camera map must match the robot's selected saved map. A missing or
+mismatched map, unavailable mode selector, busy robot or missing service refuses
+the request. Enabled or unreadable customized room cleaning and CleanGenius
+controls also refuse it before any mutation, because these settings can override
+the requested dry/wet mode. Disable those overrides using their normal controls
+before voice cleaning. The mode and map are checked again after asynchronous
+operations and before every later queue step.
+
+The household queue is deliberately serial. Per-robot locks prevent overlapping
+dispatch calls. The queue observes the **flat** `dreame_vacuum_task_status` event,
+checks the start's mode and selected target, then waits for a new matching record
+in the robot's cleaning-history sensor. A record must say `completed: true`, have
+no blocked rooms and no interruption other than the native normal `Task completed`
+reason. A cancelled job's completion event, an old history record, returning or
+docking alone cannot advance the queue. The next step starts only after success
+and robot readiness are both observed.
+
+Dreame does not supply a native job ID. Correlation uses the owned dispatch
+generation, the matching start event, a history record not present before dispatch,
+and its cleaning-start timestamp (within two seconds before dispatch through the
+30-second start window). Clock disagreement or missing evidence halts the queue
+instead of guessing. Errors, pausing, unavailable state, external conflicting
+activity, changed map and unsuccessful history also halt it. A confirmation timer
+can halt missing evidence; no periodic polling or arbitrary cleaning delay is used.
+No queue is persisted or automatically resumed after a Home Assistant restart.
+
+## Configuration
+
+`packages/vacuum_voice.yaml` enables the safe local catalog and actions with
+`vacuum_voice: {}`. The `robots` mapping is optional. Its keys are existing Dreame
+vacuum entity IDs. Per robot it accepts:
+
+- `aliases`, `floor`, `floor_aliases` and an optional same-device `map_entity_id`.
+- `room_aliases`: a mapping from real current-map room IDs to lists of aliases.
+- `zones`: named entries with `name`, optional `aliases`, `zone` rectangles and
+  mandatory `map_id` matching the catalog's underlying `source_map_id`.
+
+Names and aliases supplement current map data. They cannot introduce nonexistent
+rooms. Named rectangles for a different saved map are not exposed.
+
+Add a `dialogs` block only after the dedicated private skill is created:
+
+```yaml
+vacuum_voice:
+  dialogs:
+    webhook_id: !secret vacuum_voice_webhook_id
+    skill_id: !secret vacuum_voice_skill_id
+    user_ids: !secret vacuum_voice_user_ids
+```
+
+The webhook ID must be an unguessable random URL-safe value of at least 32
+characters. Set the skill endpoint to the existing external HTTPS base plus
+`/api/webhook/<webhook_id>`. Store exact allowed Yandex `session.user.user_id`
+values in the secret list. Unlinked/anonymous users are refused. Until all three
+settings are present, the public endpoint is not registered.
+
+The URL is a bearer secret: skill/user fields alone are not cryptographic proof
+of the sender. Keep the URL and all identity secrets out of repository files,
+logs and screenshots. The handler accepts only JSON POST requests with a bounded
+body and supports only cleaning, queue status and queue cancellation.
+
+Retries are keyed by skill/session/message. Concurrent identical messages share
+one task; a changed payload under the same identity is refused. The in-memory
+cache holds at most 512 requests for 24 hours and is cleared on HA restart.
+A reply is bounded to 3.5 seconds. If physical dispatch is still in progress, the
+response says processing, retains ownership and continues the original task;
+a retry does not issue another cleaning command. Completion is shown in Home
+Assistant, without a fabricated success or unsolicited station announcement.
+
+## Verification and references
+
+The dedicated `Vacuum voice` CI job runs the focused planner, catalog, queue,
+Dialogs and real Home Assistant boundary tests on HA **2026.9.3** with Python
+3.14. The boundary checks service payloads, flat native task events, stale-map
+refusals, mode overrides and rejected backend calls. Physical robot acceptance
+still requires a connected robot and its real map; a dry-run response proves
+selection without moving it.
+
+Primary contracts: [Yandex request](https://yandex.ru/dev/dialogs/alice/doc/ru/request),
+[skill activation](https://yandex.ru/dev/dialogs/alice/doc/ru/activation),
+[webhook protocol](https://yandex.ru/dev/dialogs/alice/doc/ru/protocol),
+[Dreame v2.0.3](https://github.com/Tasshack/dreame-vacuum/tree/v2.0.3).

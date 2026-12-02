@@ -1,0 +1,461 @@
+# Copyright (C) 2026 alex-mextner
+# ruff: noqa: RUF001 - Russian morphology intentionally uses Cyrillic characters.
+"""Deterministic vacuum plans from a registry-derived Russian vocabulary."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass
+from typing import Any, NoReturn
+
+MAX_TEXT = 1024
+MAX_STEPS = 10
+MAX_TARGETS = 20
+MAX_COORDINATE = 100_000
+RECTANGLE_SIZE = 4
+MODES = ("vacuum_only", "vacuum_and_mop")
+
+
+class PlanError(ValueError):
+    """A request cannot be resolved safely without clarification."""
+
+    def __init__(self, code: str, message: str) -> None:
+        """Keep a stable diagnostic code and a user-facing explanation."""
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def fail(code: str, message: str) -> NoReturn:
+    """Raise a stable planner refusal with a Russian explanation."""
+    raise PlanError(code, message)
+
+
+@dataclass(frozen=True)
+class Room:
+    """A named segment of one selected robot map."""
+
+    id: int
+    name: str
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Zone:
+    """An explicitly configured named geometric zone."""
+
+    id: str
+    name: str
+    zone: tuple[tuple[int, int, int, int], ...]
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Robot:
+    """Read-only robot catalog entry assembled by the HA adapter."""
+
+    entity_id: str
+    name: str
+    aliases: tuple[str, ...] = ()
+    floor: str = ""
+    floor_aliases: tuple[str, ...] = ()
+    rooms: tuple[Room, ...] = ()
+    zones: tuple[Zone, ...] = ()
+    map_id: str | None = None
+    source_map_id: str | None = None
+    map_entity_id: str | None = None
+    mode_entity_id: str | None = None
+    history_entity_id: str | None = None
+    available: bool = True
+    ready: bool = False
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class CleanTask:
+    """A fully selected immutable target, never raw voice-derived services."""
+
+    robot_entity_id: str
+    cleaning_mode: str
+    target_type: str
+    segments: tuple[int, ...] = ()
+    zone: tuple[tuple[int, int, int, int], ...] = ()
+    map_id: str | None = None
+    label: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the service-response and dashboard representation."""
+        return asdict(self)
+
+
+def tokens(text: str) -> list[str]:
+    """Normalize punctuation and Russian yo without fuzzy substring matches."""
+    return re.findall(r"[a-zа-я0-9]+", text.casefold().replace("ё", "е"))
+
+
+def _forms(word: str) -> set[str]:
+    result = {word}
+    if not re.fullmatch(r"[а-я]+", word):
+        return result
+    endings = (
+        ("ая", ("ой", "ую", "ою")),
+        ("яя", ("ей", "юю", "ею")),
+        ("ый", ("ого", "ому", "ым", "ом")),
+        ("ий", ("его", "ему", "им", "ем", "ия", "ию", "ием", "ии")),
+        ("ой", ("ого", "ому", "ым", "ом")),
+        ("я", ("и", "е", "ю", "ей", "ею")),
+        ("а", ("ы", "и", "е", "у", "ой", "ою")),
+        ("й", ("я", "ю", "ем", "е")),
+        ("ь", ("я", "ю", "ем", "е", "и", "ью")),
+    )
+    for ending, replacements in endings:
+        if word.endswith(ending):
+            result.update(word[: -len(ending)] + suffix for suffix in replacements)
+            return result
+    if word[-1] in "бвгджзклмнпрстфхцчшщ":
+        result.update(word + suffix for suffix in ("а", "у", "ом", "е", "ы", "и"))
+    return result
+
+
+def _spans(words: list[str], alias: str) -> list[tuple[int, int]]:
+    parts = tokens(alias)
+    if not parts:
+        return []
+    return [
+        (start, start + len(parts))
+        for start in range(len(words) - len(parts) + 1)
+        if all(
+            words[start + offset] in _forms(part) for offset, part in enumerate(parts)
+        )
+    ]
+
+
+def rectangles(value: Any) -> tuple[tuple[int, int, int, int], ...]:
+    """Reject malformed or unbounded coordinates before reaching the robot."""
+    if not isinstance(value, (list, tuple)) or not 0 < len(value) <= MAX_TARGETS:
+        fail("invalid_zone", "Нужна непустая зона уборки.")
+    result = []
+    for rect in value:
+        if (
+            not isinstance(rect, (list, tuple))
+            or len(rect) != RECTANGLE_SIZE
+            or any(type(v) is not int or abs(v) > MAX_COORDINATE for v in rect)
+            or rect[0] >= rect[2]
+            or rect[1] >= rect[3]
+        ):
+            fail("invalid_zone", "Координаты зоны уборки некорректны.")
+        result.append(tuple(rect))
+    return tuple(result)
+
+
+def _segments(robot: Robot, segments: Any) -> tuple[tuple[int, ...], str]:
+    known = {room.id: room.name for room in robot.rooms}
+    if not isinstance(segments, (list, tuple)) or not 0 < len(segments) <= MAX_TARGETS:
+        fail("unknown_room", "Комната не найдена на текущей карте.")
+    if any(type(value) is not int or value not in known for value in segments):
+        fail("unknown_room", "Комната не найдена на текущей карте.")
+    selected = tuple(sorted(set(segments)))
+    return selected, ", ".join(known[value] for value in selected)
+
+
+def structured_task(  # noqa: PLR0913 - explicit service contract
+    robots: tuple[Robot, ...],
+    robot_entity_id: str,
+    cleaning_mode: str,
+    target_type: str,
+    *,
+    segments: Any = None,
+    zone: Any = None,
+) -> CleanTask:
+    """Validate UI/service selections using exactly the voice planner's catalog."""
+    robot = next((r for r in robots if r.entity_id == robot_entity_id), None)
+    if robot is None:
+        fail("unknown_robot", "Этот пылесос не найден.")
+    if cleaning_mode not in MODES:
+        fail("invalid_mode", "Выберите сухую или влажную уборку.")
+    if target_type not in ("all", "segments", "zone"):
+        fail("invalid_target", "Неизвестный тип уборки.")
+    if (target_type != "segments" and segments) or (target_type != "zone" and zone):
+        fail("conflicting_target", "Указаны несовместимые цели уборки.")
+    selected: tuple[int, ...] = ()
+    area: tuple[tuple[int, int, int, int], ...] = ()
+    label = "весь этаж"
+    if target_type != "all" and not robot.map_id:
+        fail("map_unavailable", "Текущая карта пылесоса недоступна.")
+    if target_type == "segments":
+        selected, label = _segments(robot, segments)
+    if target_type == "zone":
+        area, label = rectangles(zone), "выбранная зона"
+    return CleanTask(
+        robot.entity_id,
+        cleaning_mode,
+        target_type,
+        selected,
+        area,
+        robot.map_id,
+        f"{robot.name}: {label}",
+    )
+
+
+def _combined_mode(words: list[str], dry: set[int], wet: set[int]) -> bool:
+    if (
+        not dry
+        or not wet
+        or any(words[i] not in _forms("сухая") | _forms("обычная") for i in dry)
+    ):
+        return False
+    first, last = min(dry | wet), max(dry | wet)
+    return any(words[i] in {"и", "плюс"} for i in range(first + 1, last))
+
+
+def _mode(words: list[str]) -> tuple[str, set[int]]:
+    text = " ".join(words)
+    if re.search(
+        r"только (помой|мой|протри|влажн|мокр)|без (пылесоса|всасывания)", text
+    ):
+        fail("mop_only_unsupported", "Влажная уборка включает пылесос и мытье вместе.")
+    dry = _forms("сухая") | _forms("обычная")
+    wet = (
+        _forms("влажная")
+        | _forms("мокрая")
+        | {"помой", "помыть", "мой", "протри", "мытьем", "мытье"}
+    )
+    dry_indices = {i for i, word in enumerate(words) if word in dry}
+    wet_indices = {i for i, word in enumerate(words) if word in wet}
+    for start, end in _spans(words, "без воды"):
+        dry_indices.update(range(start, end))
+    if (
+        dry_indices
+        and wet_indices
+        and not _combined_mode(words, dry_indices, wet_indices)
+    ):
+        fail("conflicting_mode", "Укажите один режим для каждого шага уборки.")
+    return "vacuum_and_mop" if wet_indices else "vacuum_only", dry_indices | wet_indices
+
+
+type Mentions = dict[tuple[str, int, int], list[tuple[Robot, Room | Zone | None]]]
+
+
+def _vocabulary(robot: Robot) -> list[tuple[str, str, Room | Zone | None]]:
+    groups: list[tuple[str, str, Room | Zone | None]] = [
+        ("robot", alias, None) for alias in (robot.name, *robot.aliases)
+    ]
+    groups.extend(
+        ("floor", alias, None) for alias in (robot.floor, *robot.floor_aliases)
+    )
+    for room in robot.rooms:
+        groups.extend(("room", alias, room) for alias in (room.name, *room.aliases))
+    for zone in robot.zones:
+        groups.extend(("zone", alias, zone) for alias in (zone.name, *zone.aliases))
+    return groups
+
+
+def _robot_mentions(words: list[str], robot: Robot) -> Mentions:
+    result: Mentions = {}
+    for kind, alias, target in _vocabulary(robot):
+        for start, end in _spans(words, alias):
+            result.setdefault((kind, start, end), []).append((robot, target))
+    return result
+
+
+def _inside_longer(key: tuple[str, int, int], result: Mentions) -> bool:
+    return any(
+        key[0] == other[0]
+        and other[1] <= key[1]
+        and other[2] >= key[2]
+        and other != key
+        for other in result
+    )
+
+
+def _mentions(words: list[str], robots: tuple[Robot, ...]) -> Mentions:
+    result: Mentions = {}
+    for robot in robots:
+        for key, values in _robot_mentions(words, robot).items():
+            result.setdefault(key, []).extend(values)
+    return {
+        key: values for key, values in result.items() if not _inside_longer(key, result)
+    }
+
+
+ACTIONS = {
+    "запусти",
+    "запустить",
+    "включи",
+    "включить",
+    "начни",
+    "начать",
+    "убери",
+    "убрать",
+    "уберись",
+    "пропылесось",
+    "пропылесосить",
+    "пылесось",
+    "помой",
+    "помыть",
+    "мой",
+    "протри",
+}
+FILLER = {
+    "алиса",
+    "пожалуйста",
+    "на",
+    "в",
+    "во",
+    "и",
+    "плюс",
+    "с",
+    "для",
+    "мне",
+    "там",
+} | ACTIONS
+for _word in ("уборка", "режим", "пылесос", "робот", "пол", "комната"):
+    FILLER |= _forms(_word)
+
+
+@dataclass
+class Clause:
+    """Keep one clause's recognized vocabulary and unconsumed target words."""
+
+    words: list[str]
+    mode: str
+    consumed: set[int]
+    mentions: Mentions
+    whole: set[int]
+
+
+def _whole_indices(words: list[str]) -> set[int]:
+    result: set[int] = set()
+    for phrase in ("везде", "весь дом", "всем доме", "весь этаж", "полностью"):
+        for start, end in _spans(words, phrase):
+            result.update(range(start, end))
+    return result
+
+
+def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
+    words = tokens(text)
+    if not words or words[-1] in {"в", "во", "на", "с", "для"}:
+        fail("missing_target", "Назовите цель уборки полностью.")
+    mode, consumed = _mode(words)
+    mentions = _mentions(words, robots)
+    if not (set(words) & ACTIONS or consumed):
+        fail("missing_action", "Скажите, какую уборку нужно выполнить.")
+    if set(words) & _forms("комната") and not any(k[0] == "room" for k in mentions):
+        fail("missing_target", "Назовите комнату для уборки.")
+    return Clause(words, mode, consumed, mentions, _whole_indices(words))
+
+
+def _check_unknown(clause: Clause) -> None:
+    unknown = [
+        word
+        for i, word in enumerate(clause.words)
+        if i not in clause.consumed and word not in FILLER
+    ]
+    if unknown:
+        fail(
+            "unknown_target",
+            "Не удалось распознать цель уборки. Уточните имя, этаж или комнату.",
+        )
+
+
+def _select_robot(
+    clause: Clause, robots: tuple[Robot, ...], previous: CleanTask | None
+) -> Robot:
+    candidates = {robot.entity_id for robot in robots}
+    for (_, start, end), values in clause.mentions.items():
+        candidates &= {robot.entity_id for robot, _ in values}
+        clause.consumed.update(range(start, end))
+    if not clause.mentions and previous:
+        candidates &= {previous.robot_entity_id}
+    if not candidates:
+        fail("conflicting_target", "Имя пылесоса, этаж и комната не совпадают.")
+    clause.consumed |= clause.whole
+    _check_unknown(clause)
+    if len(candidates) != 1:
+        fail("ambiguous_robot", "Какой пылесос или этаж нужно убрать?")
+    return next(robot for robot in robots if robot.entity_id in candidates)
+
+
+def _target_for_span(
+    robot: Robot, values: list[tuple[Robot, Room | Zone | None]]
+) -> Room | Zone | None:
+    selected = {
+        target.id: target
+        for owner, target in values
+        if owner.entity_id == robot.entity_id and target is not None
+    }
+    if len(selected) > 1:
+        fail(
+            "ambiguous_room",
+            "Это название подходит нескольким комнатам или зонам. Уточните его.",
+        )
+    return next(iter(selected.values()), None)
+
+
+def _targets(clause: Clause, robot: Robot) -> tuple[set[int], dict[str, Zone]]:
+    rooms: set[int] = set()
+    zones: dict[str, Zone] = {}
+    for values in clause.mentions.values():
+        target = _target_for_span(robot, values)
+        if isinstance(target, Room):
+            rooms.add(target.id)
+        elif isinstance(target, Zone):
+            zones[target.id] = target
+    if (rooms and zones) or (clause.whole and (rooms or zones)):
+        fail("conflicting_target", "Укажите комнаты или зону отдельно.")
+    return rooms, zones
+
+
+def _inherit_target(
+    robots: tuple[Robot, ...], robot: Robot, mode: str, previous: CleanTask | None
+) -> CleanTask:
+    if previous is None or previous.robot_entity_id != robot.entity_id:
+        fail("missing_target", "Уточните, в какой комнате нужна уборка.")
+    return structured_task(
+        robots,
+        robot.entity_id,
+        mode,
+        previous.target_type,
+        segments=previous.segments,
+        zone=previous.zone,
+    )
+
+
+def _clause(
+    text: str, robots: tuple[Robot, ...], previous: CleanTask | None
+) -> CleanTask:
+    clause = _prepare_clause(text, robots)
+    robot = _select_robot(clause, robots, previous)
+    rooms, zones = _targets(clause, robot)
+    if rooms:
+        return structured_task(
+            robots, robot.entity_id, clause.mode, "segments", segments=sorted(rooms)
+        )
+    if zones:
+        return structured_task(
+            robots,
+            robot.entity_id,
+            clause.mode,
+            "zone",
+            zone=[rect for zone in zones.values() for rect in zone.zone],
+        )
+    explicit_floor = any(key[0] == "floor" for key in clause.mentions)
+    if "там" in clause.words or (previous and not clause.whole and not explicit_floor):
+        return _inherit_target(robots, robot, clause.mode, previous)
+    return structured_task(robots, robot.entity_id, clause.mode, "all")
+
+
+def plan_text(text: str, robots: tuple[Robot, ...]) -> list[CleanTask]:
+    """Resolve every step before exposing any executable plan."""
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+        fail("invalid_text", "Скажите, что и где нужно убрать.")
+    if not robots:
+        fail("no_robots", "Пылесосы еще не подключены.")
+    cleaned = re.sub(r"^\s*(алиса\W+)?сначала\s+", "", text.casefold())
+    clauses = re.split(r"\b(?:а\s+)?(?:затем|потом|после этого)\b", cleaned)
+    if len(clauses) > MAX_STEPS or any(not part.strip() for part in clauses):
+        fail("invalid_sequence", "Уточните последовательность уборки.")
+    tasks: list[CleanTask] = []
+    for clause in clauses:
+        tasks.append(_clause(clause, robots, tasks[-1] if tasks else None))
+    return tasks

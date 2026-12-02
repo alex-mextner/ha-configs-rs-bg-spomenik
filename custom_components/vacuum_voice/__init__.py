@@ -1,0 +1,432 @@
+# Copyright (C) 2026 alex-mextner
+# ruff: noqa: RUF001 - User-facing responses intentionally contain Russian text.
+"""Russian vacuum plans, a strict queue, and a private Yandex Dialogs webhook."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import asdict
+from typing import Any
+
+import voluptuous as vol
+from aiohttp import web
+from homeassistant.components import webhook
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.helpers import (
+    config_validation as cv,
+)
+from homeassistant.helpers import (
+    discovery,
+)
+from homeassistant.helpers import (
+    entity_registry as er,
+)
+
+from .backend import MODE_OPTIONS, HABackend
+from .core import MAX_STEPS, MODES, PlanError, fail, plan_text, structured_task, tokens
+from .dialogs import Dialogs, DialogsDeniedError
+from .engine import Engine, rejected
+
+DOMAIN = "vacuum_voice"
+MAX_BODY = 16_384
+STRINGS = vol.All([cv.string], vol.Length(max=64))
+ROBOT_SCHEMA = vol.Schema(
+    {
+        vol.Optional("aliases", default=list): STRINGS,
+        vol.Optional("floor"): cv.string,
+        vol.Optional("floor_aliases", default=list): STRINGS,
+        vol.Optional("map_entity_id"): cv.entity_id,
+        vol.Optional("room_aliases", default=dict): {vol.Any(str, int): STRINGS},
+        vol.Optional("zones", default=dict): {
+            cv.string: {
+                vol.Required("name"): cv.string,
+                vol.Optional("aliases", default=list): STRINGS,
+                vol.Required("map_id"): vol.Coerce(str),
+                vol.Required("zone"): [
+                    [vol.All(int, vol.Range(min=-100000, max=100000))]
+                ],
+            }
+        },
+    }
+)
+CONFIG_SCHEMA = vol.Schema(
+    {
+        DOMAIN: vol.Schema(
+            {
+                vol.Optional("robots", default=dict): {cv.entity_id: ROBOT_SCHEMA},
+                vol.Optional("dialogs", default=dict): {
+                    vol.Optional("webhook_id"): vol.All(
+                        cv.string,
+                        vol.Length(min=32, max=128),
+                        vol.Match(r"^[A-Za-z0-9_-]+$"),
+                    ),
+                    vol.Optional("skill_id"): cv.string,
+                    vol.Optional("user_ids", default=list): STRINGS,
+                },
+            }
+        )
+    },
+    extra=vol.ALLOW_EXTRA,
+)
+TASK_FIELDS = {
+    vol.Required("robot_entity_id"): cv.entity_id,
+    vol.Required("cleaning_mode"): vol.In(MODES),
+    vol.Required("target_type"): vol.In(("all", "segments", "zone")),
+    vol.Optional("segments"): [int],
+    vol.Optional("zone"): list,
+    vol.Optional("expected_map_id"): cv.string,
+}
+TASK_SCHEMA = vol.Schema(TASK_FIELDS)
+TEXT_FIELDS = {vol.Required("text"): cv.string}
+SERVICE_SCHEMAS = {
+    "command": vol.Schema(
+        {**TEXT_FIELDS, vol.Optional("dry_run", default=True): cv.boolean}
+    ),
+    "plan": vol.Schema(TEXT_FIELDS),
+    "execute": vol.Schema(TEXT_FIELDS),
+    "clean": vol.Schema(
+        {
+            **TASK_FIELDS,
+            vol.Optional("dry_run", default=True): cv.boolean,
+            vol.Optional("enqueue", default=False): cv.boolean,
+        }
+    ),
+    "start_queue": vol.Schema(
+        {
+            vol.Required("tasks"): vol.All(
+                [TASK_SCHEMA], vol.Length(min=1, max=MAX_STEPS)
+            ),
+            vol.Optional("dry_run", default=True): cv.boolean,
+        }
+    ),
+    "catalog": vol.Schema({}),
+    "cancel": vol.Schema({vol.Optional("robot_entity_id"): cv.entity_id}),
+}
+
+
+class Router:
+    """Connect the pure planning modules to HA's lifecycle and public APIs."""
+
+    def __init__(self, hass: HomeAssistant, config: dict[str, Any]) -> None:
+        """Initialize the private router and its event-only catalog updates."""
+        self.hass = hass
+        self.backend = HABackend(hass, config.get("robots", {}))
+        self.listeners: set[Any] = set()
+        self.engine = Engine(self.backend, self.publish)
+        self.dialogs: Dialogs | None = None
+        self.webhook_id: str | None = None
+        self.unsubscribers: list[Any] = []
+        self.event_lock = asyncio.Lock()
+        self.watched: set[str] = set()
+        self.registry_event()
+        settings = config.get("dialogs", {})
+        if (
+            settings.get("webhook_id")
+            and settings.get("skill_id")
+            and settings.get("user_ids")
+        ):
+            self.webhook_id = settings["webhook_id"]
+            self.dialogs = Dialogs(
+                settings["skill_id"], set(settings["user_ids"]), self.voice
+            )
+
+    @callback
+    def registry_event(self, _event: Any = None) -> None:
+        """Refresh event subscriptions only when registry metadata changes."""
+        keys = {
+            "map",
+            "map_0",
+            "cleaning_mode",
+            "customized_cleaning",
+            "cleangenius",
+            "cleaning_history",
+        }
+        self.watched = {
+            entry.entity_id
+            for entry in er.async_get(self.hass).entities.values()
+            if entry.platform == "dreame_vacuum"
+            and (
+                entry.domain == "vacuum"
+                or entry.translation_key in keys
+                or any(entry.unique_id.endswith(f"_{key}") for key in keys)
+            )
+        }
+        self.watched.update(
+            value["map_entity_id"]
+            for value in self.backend.robots.values()
+            if value.get("map_entity_id")
+        )
+        self.publish()
+
+    @callback
+    def publish(self) -> None:
+        """Notify the sensor without copying secrets into state attributes."""
+        for listener in tuple(self.listeners):
+            listener()
+
+    @callback
+    def snapshot(self) -> dict[str, Any]:
+        """Return a real catalog, including why each robot cannot currently start."""
+        robots = []
+        for robot in self.backend.catalog():
+            data = asdict(robot)
+            data["named_zones"] = data.pop("zones")
+            data["modes"] = list(MODES)
+            robots.append(data)
+        return {
+            "configured": bool(robots),
+            "robots": robots,
+            "dialogs_configured": self.dialogs is not None,
+            **self.engine.snapshot(),
+        }
+
+    async def voice(self, text: str) -> dict[str, Any]:
+        """Only cleaning, queue status and queue cancellation are public commands."""
+        normalized = " ".join(tokens(text))
+        if normalized in {"статус", "статус уборки", "что с уборкой"}:
+            return {"ok": True, "message": self.engine.message}
+        if normalized in {"отмени очередь", "отменить очередь"}:
+            return await self.engine.cancel_and_wait()
+        return await self.command(text, dry_run=False)
+
+    async def command(self, text: str, *, dry_run: bool) -> dict[str, Any]:
+        """Return a complete validated plan or a precise refusal."""
+        try:
+            tasks = plan_text(text, self.backend.catalog())
+        except PlanError as error:
+            return rejected(error)
+        return await self.engine.submit(tasks, dry_run=dry_run)
+
+    async def service(self, call: ServiceCall) -> dict[str, Any]:
+        """Expose the same plan/dispatch boundary to the dashboard and automations."""
+        if call.service == "catalog":
+            return self.snapshot()
+        if call.service == "cancel":
+            return await self.engine.cancel_and_wait(call.data.get("robot_entity_id"))
+        if call.service in {"command", "plan", "execute"}:
+            return await self.command(
+                call.data["text"],
+                dry_run=call.service == "plan"
+                or (call.service == "command" and call.data["dry_run"]),
+            )
+        try:
+            if call.data.get("enqueue"):
+                fail(
+                    "atomic_queue_required",
+                    "Передайте весь план в start_queue для общей проверки.",
+                )
+            robots = self.backend.catalog()
+            records = (
+                call.data["tasks"] if call.service == "start_queue" else [call.data]
+            )
+            tasks = []
+            for record in records:
+                task = structured_task(
+                    robots,
+                    record["robot_entity_id"],
+                    record["cleaning_mode"],
+                    record["target_type"],
+                    segments=record.get("segments"),
+                    zone=record.get("zone"),
+                )
+                expected = record.get("expected_map_id")
+                if (task.target_type == "zone" and not expected) or (
+                    expected and expected != task.map_id
+                ):
+                    fail("stale_map", "Выберите цель на текущей карте заново.")
+                tasks.append(task)
+        except PlanError as error:
+            return rejected(error)
+        return await self.engine.submit(tasks, dry_run=call.data["dry_run"])
+
+    @callback
+    def _effective_mode(self, entity_id: str) -> str | None:
+        robot = next(
+            (item for item in self.backend.catalog() if item.entity_id == entity_id),
+            None,
+        )
+        if not robot or not robot.mode_entity_id:
+            return None
+        mode = self.hass.states.get(robot.mode_entity_id)
+        return mode.state.upper() if mode else None
+
+    @staticmethod
+    def _area_rectangle(area: Any) -> list[int]:
+        if isinstance(area, list):
+            return area
+        return [
+            min(area.x0, area.x1, area.x2, area.x3),
+            min(area.y0, area.y1, area.y2, area.y3),
+            max(area.x0, area.x1, area.x2, area.x3),
+            max(area.y0, area.y1, area.y2, area.y3),
+        ]
+
+    async def task_event(self, event: Any) -> None:
+        """Normalize the flat native event and serialize its ownership decision."""
+        entity_id = event.data.get("entity_id")
+        if not isinstance(entity_id, str):
+            return
+        job = dict(event.data)  # v2.0.3 merges status.job into event data.
+        if "cleaning_mode" not in job:
+            job["cleaning_mode"] = self._effective_mode(entity_id)
+        if isinstance(job.get("active_areas"), list):
+            job["active_areas"] = [
+                self._area_rectangle(area) for area in job["active_areas"]
+            ]
+        async with self.event_lock:
+            await self.engine.task_event(entity_id, job)
+
+    @callback
+    def _owned_control(self, entity_id: str) -> Any:
+        registry = er.async_get(self.hass)
+        changed = registry.async_get(entity_id)
+        if not changed:
+            return None
+        pending = self.engine.tasks[self.engine.index :]
+        owners = [registry.async_get(task.robot_entity_id) for task in pending]
+        return (
+            changed
+            if any(owner and owner.device_id == changed.device_id for owner in owners)
+            else None
+        )
+
+    @staticmethod
+    def _control_key(entry: Any, key: str) -> bool:
+        return entry.translation_key == key or entry.unique_id.endswith(f"_{key}")
+
+    @callback
+    def _expected_mode(self, entity_id: str, state: Any) -> bool:
+        current = self.engine.current
+        robot = next(
+            (
+                robot
+                for robot in self.backend.catalog()
+                if robot.entity_id == current.robot_entity_id
+            ),
+            None,
+        )
+        return bool(
+            robot
+            and entity_id == robot.mode_entity_id
+            and state.state == MODE_OPTIONS[current.cleaning_mode]
+        )
+
+    @callback
+    def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
+        """Preserve manual changes to controls of owned robots."""
+        if not self.engine.current or (old_state and old_state.state == state.state):
+            return
+        changed = self._owned_control(entity_id)
+        if not changed:
+            return
+        if changed.domain == "select" and self._control_key(changed, "cleaning_mode"):
+            if not self._expected_mode(entity_id, state):
+                self.engine.halt("Режим изменен вручную. Очередь остановлена.")
+            return
+        override = any(
+            self._control_key(changed, key)
+            for key in ("customized_cleaning", "cleangenius")
+        )
+        if changed.domain in {"select", "switch"} and override and state.state != "off":
+            self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+
+    async def state_event(self, event: Any) -> None:
+        """Read already-pushed HA state; there is no polling or completion delay."""
+        entity_id = event.data.get("entity_id", "")
+        state = event.data.get("new_state")
+        if entity_id not in self.watched or not state:
+            return
+        self.control_intervention(entity_id, state, event.data.get("old_state"))
+        async with self.event_lock:
+            for robot in self.backend.catalog():
+                if entity_id == robot.entity_id:
+                    await self.engine.robot_state(entity_id, state.state)
+                elif entity_id == robot.history_entity_id:
+                    await self.engine.history_event(
+                        robot.entity_id, dict(state.attributes)
+                    )
+        self.publish()
+
+    @callback
+    def error_event(self, event: Any) -> None:
+        """Invalidate the owned queue after a physical robot error."""
+        current = self.engine.current
+        if current and event.data.get("entity_id") == current.robot_entity_id:
+            self.engine.halt("Ошибка пылесоса. Очередь остановлена.")
+
+    async def webhook(
+        self, _hass: HomeAssistant, _webhook_id: str, request: web.Request
+    ) -> web.Response:
+        """Require the secret URL and configured skill/user allowlist together."""
+        if not self.dialogs:
+            raise web.HTTPForbidden
+        if (
+            request.content_type != "application/json"
+            or request.content_length is None
+            or not 0 < request.content_length <= MAX_BODY
+        ):
+            raise web.HTTPBadRequest
+        try:
+            data = json.loads(await request.read())
+            response = await self.dialogs.handle(data)
+        except (ValueError, TypeError, DialogsDeniedError) as error:
+            raise web.HTTPForbidden from error
+        return web.json_response(response)
+
+    @callback
+    def close(self, _event: Any = None) -> None:
+        """Unregister only our endpoint/listeners and discard the in-memory queue."""
+        self.engine.close()
+        if self.dialogs:
+            self.dialogs.close()
+        if self.webhook_id:
+            webhook.async_unregister(self.hass, self.webhook_id)
+        for unsubscribe in self.unsubscribers:
+            unsubscribe()
+        self.unsubscribers.clear()
+
+
+async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
+    """Start with an empty safe catalog when no robot or skill is configured."""
+    router = hass.data[DOMAIN] = Router(hass, config[DOMAIN])
+    for name, schema in SERVICE_SCHEMAS.items():
+        hass.services.async_register(
+            DOMAIN,
+            name,
+            router.service,
+            schema=schema,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+    router.unsubscribers.extend(
+        [
+            hass.bus.async_listen("dreame_vacuum_task_status", router.task_event),
+            hass.bus.async_listen("dreame_vacuum_error", router.error_event),
+            hass.bus.async_listen(EVENT_STATE_CHANGED, router.state_event),
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, router.close),
+        ]
+    )
+    for event_type in (
+        "entity_registry_updated",
+        "device_registry_updated",
+        "area_registry_updated",
+        "floor_registry_updated",
+    ):
+        router.unsubscribers.append(
+            hass.bus.async_listen(event_type, router.registry_event)
+        )
+    if router.webhook_id:
+        webhook.async_register(
+            hass,
+            DOMAIN,
+            "Private vacuum Dialogs",
+            router.webhook_id,
+            router.webhook,
+            local_only=False,
+            allowed_methods=("POST",),
+        )
+    hass.async_create_task(
+        discovery.async_load_platform(hass, "sensor", DOMAIN, {}, config)
+    )
+    return True

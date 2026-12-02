@@ -1,0 +1,2 @@
+# Safe startup: no public endpoint until explicit Dialogs identities are supplied.
+vacuum_voice: {}

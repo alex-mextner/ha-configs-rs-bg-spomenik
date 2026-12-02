@@ -1,0 +1,258 @@
+# Copyright (C) 2026 alex-mextner
+"""Behavioral checks for atomic dispatch and evidence-based queue ownership."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import sys
+import time
+import types
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_modules() -> tuple[Any, Any]:
+    """Load the pure modules independently of Home Assistant."""
+    package = "vacuum_voice_engine_tests"
+    if package not in sys.modules:
+        module = types.ModuleType(package)
+        module.__path__ = [str(ROOT / "custom_components/vacuum_voice")]
+        module.__spec__ = importlib.util.spec_from_file_location(
+            package,
+            ROOT / "custom_components/vacuum_voice/__init__.py",
+            submodule_search_locations=module.__path__,
+        )
+        sys.modules[package] = module
+    loaded = []
+    for name in ("core", "engine"):
+        path = ROOT / "custom_components/vacuum_voice" / f"{name}.py"
+        if not path.exists():
+            message = f"The {name} module has not been implemented"
+            raise AssertionError(message)
+        spec = importlib.util.spec_from_file_location(f"{package}.{name}", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        loaded.append(module)
+    return tuple(loaded)
+
+
+class FakeBackend:
+    """A service boundary that records mutations and allows rejection."""
+
+    def __init__(self, core: Any) -> None:
+        self.core = core
+        self.robots = (
+            core.Robot(
+                "vacuum.test",
+                "Борис",
+                rooms=(core.Room(1, "Кухня"),),
+                map_id="map-a",
+                history_entity_id="sensor.history",
+                ready=True,
+            ),
+        )
+        self.calls = []
+        self.fail = False
+        self.idle = True
+        self.records = {}
+        self.pause = None
+
+    def catalog(self) -> tuple[Any, ...]:
+        return self.robots
+
+    def preflight(self, task: Any) -> None:
+        if task.map_id != self.robots[0].map_id or not self.robots[0].ready:
+            msg = "stale_map"
+            raise self.core.PlanError(msg, "Карта изменилась.")
+
+    async def dispatch(self, task: Any, valid: Any) -> None:
+        if self.pause:
+            await self.pause.wait()
+        if not valid():
+            msg = "cancelled"
+            raise self.core.PlanError(msg, "Очередь отменена.")
+        if self.fail:
+            msg = "service_failed"
+            raise self.core.PlanError(msg, "Робот отклонил команду.")
+        self.calls.append(task)
+
+    def is_idle(self, _entity_id: str) -> bool:
+        return self.idle
+
+    def history(self, _entity_id: str) -> dict[str, Any]:
+        return self.records
+
+
+class EngineTests(unittest.IsolatedAsyncioTestCase):
+    """A job requires its own start and positive fresh history before advancing."""
+
+    def setUp(self) -> None:
+        self.core, self.module = load_modules()
+        self.backend = FakeBackend(self.core)
+        self.engine = self.module.Engine(self.backend)
+        self.tasks = self.core.plan_text(
+            "сначала Борис пропылесось кухню затем помой там", self.backend.robots
+        )
+
+    def tearDown(self) -> None:
+        self.engine.close()
+
+    async def test_dry_run_validates_every_step_without_mutation(self) -> None:
+        result = await self.engine.submit(self.tasks, dry_run=True)
+        self.assertEqual(result["status"], "planned")
+        self.assertEqual(self.backend.calls, [])
+        stale = replace(self.tasks[-1], map_id="other")
+        result = await self.engine.submit([self.tasks[0], stale], dry_run=False)
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_dispatch_rejection_never_reports_success(self) -> None:
+        self.backend.fail = True
+        result = await self.engine.submit(self.tasks, dry_run=False)
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.engine.status, "halted")
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_active_job_blocks_concurrent_start(self) -> None:
+        first = await self.engine.submit(self.tasks, dry_run=False)
+        second = await self.engine.submit(self.tasks, dry_run=False)
+        self.assertTrue(first["ok"])
+        self.assertFalse(second["ok"])
+        self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_completion_event_alone_does_not_advance(self) -> None:
+        await self.engine.submit(self.tasks, dry_run=False)
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        self.assertEqual(len(self.backend.calls), 1)
+        self.assertEqual(self.engine.status, "halted")
+
+    async def test_fresh_positive_history_advances_after_owned_start(self) -> None:
+        await self.engine.submit(self.tasks, dry_run=False)
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        self.assertEqual(len(self.backend.calls), 1)
+        await self.engine.history_event(
+            "vacuum.test", {"new": {"timestamp": time.time(), "completed": True}}
+        )
+        self.assertEqual(len(self.backend.calls), 2)
+        self.assertEqual(self.backend.calls[-1].cleaning_mode, "vacuum_and_mop")
+
+    async def test_cancelled_history_halts_queue(self) -> None:
+        await self.engine.submit(self.tasks, dry_run=False)
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        await self.engine.history_event(
+            "vacuum.test", {"new": {"timestamp": time.time(), "completed": False}}
+        )
+        self.assertEqual(self.engine.status, "halted")
+        self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_cancel_invalidates_inflight_dispatch(self) -> None:
+        self.backend.pause = asyncio.Event()
+        request = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
+        await asyncio.sleep(0)
+        self.engine.cancel()
+        self.backend.pause.set()
+        result = await request
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_cancel_invalidates_submit_already_waiting_for_lock(self) -> None:
+        self.backend.pause = asyncio.Event()
+        first = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
+        await asyncio.sleep(0)
+        waiting = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
+        await asyncio.sleep(0)
+        self.engine.cancel()
+        self.backend.pause.set()
+        first_result, waiting_result = await asyncio.gather(first, waiting)
+        self.assertFalse(first_result["ok"])
+        self.assertFalse(waiting_result["ok"])
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_native_success_reason_allows_next_step(self) -> None:
+        await self.engine.submit(self.tasks, dry_run=False)
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        await self.engine.history_event(
+            "vacuum.test",
+            {
+                "new": {
+                    "timestamp": time.time(),
+                    "completed": True,
+                    "interrupt_reason": "Task completed",
+                }
+            },
+        )
+        self.assertEqual(len(self.backend.calls), 2)
+
+    async def test_stale_history_and_other_robot_do_not_advance(self) -> None:
+        await self.engine.submit(self.tasks, dry_run=False)
+        await self.engine.task_event("vacuum.other", {"completed": True})
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        await self.engine.history_event(
+            "vacuum.test", {"old": {"timestamp": time.time() - 3600, "completed": True}}
+        )
+        self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_map_change_before_second_step_halts_without_dispatch(self) -> None:
+        await self.engine.submit(self.tasks, dry_run=False)
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        self.backend.robots = (replace(self.backend.robots[0], map_id="changed"),)
+        await self.engine.history_event(
+            "vacuum.test", {"new": {"timestamp": time.time(), "completed": True}}
+        )
+        self.assertEqual(self.engine.status, "halted")
+        self.assertEqual(len(self.backend.calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
