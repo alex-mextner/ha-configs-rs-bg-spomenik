@@ -153,6 +153,31 @@ response says processing, retains ownership and continues the original task;
 a retry does not issue another cleaning command. Completion is shown in Home
 Assistant, without a fabricated success or unsolicited station announcement.
 
+## Enroll the skill owner safely
+
+Create the private skill first and obtain its exact skill ID. Before enabling the
+cleaning webhook, an HA administrator can call `vacuum_voice.enrollment_start`
+with that `skill_id`. The response contains a new secret `webhook_path`. Use the
+existing external HTTPS base plus that path as the skill's temporary endpoint.
+
+Invoke this private skill from the owner's Alice account, then call
+`vacuum_voice.enrollment_status` in Home Assistant. The administrator sees the
+observed `session.user.user_id` values. This modern ID identifies an authorized
+user across devices within that skill. The deprecated `session.user_id` identifies
+an application and is deliberately rejected, as are anonymous requests.
+
+The temporary endpoint accepts only the exact skill ID, never calls the planner,
+engine or catalog, and returns a neutral connection response with no identity.
+Observations are kept only in memory, deduplicated and capped at five users. The
+route and observations expire after ten minutes and are removed on HA shutdown.
+All three enrollment services require Home Assistant administrator access.
+
+Copy only the intended owner's observed ID into `vacuum_voice_user_ids` in
+`secrets.yaml`, call `vacuum_voice.enrollment_stop`, configure the permanent secret
+cleaning webhook and change the skill endpoint to it. Enrollment never adds anyone
+to the allowlist automatically. Neither the temporary URL nor user IDs are exposed
+through the catalog/status sensor or written to integration logs.
+
 ## Verification and references
 
 The dedicated `Vacuum voice` CI job runs the focused planner, catalog, queue,

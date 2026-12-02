@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 HA_AVAILABLE = __import__("importlib.util").util.find_spec("homeassistant") is not None
 
@@ -242,6 +244,82 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         response = await self.call("execute", {"text": "Борис убери кухню"})
         self.assertFalse(response["ok"])
         self.assertEqual(response["code"], "service_failed")
+
+    async def test_enrollment_services_require_admin(self) -> None:
+        from homeassistant.core import Context
+        from homeassistant.exceptions import Unauthorized
+
+        self.hass.auth = SimpleNamespace(
+            async_get_user=AsyncMock(return_value=SimpleNamespace(is_admin=False))
+        )
+        for service in ("enrollment_start", "enrollment_status", "enrollment_stop"):
+            data = {"skill_id": "skill"} if service == "enrollment_start" else {}
+            with self.subTest(service=service), self.assertRaises(Unauthorized):
+                await self.hass.services.async_call(
+                    "vacuum_voice",
+                    service,
+                    data,
+                    blocking=True,
+                    return_response=True,
+                    context=Context(user_id="nonadmin"),
+                )
+        self.assertIsNone(self.hass.data["vacuum_voice"].enrollment)
+
+    async def test_enrollment_observes_without_execution_and_stop_erases(self) -> None:
+        router = self.hass.data["vacuum_voice"]
+        with (
+            patch.object(router.backend, "catalog", side_effect=AssertionError),
+            patch.object(router.engine, "submit", side_effect=AssertionError),
+        ):
+            start = await self.call("enrollment_start", {"skill_id": "skill"})
+            self.assertRegex(
+                start["webhook_path"], r"^/api/webhook/[A-Za-z0-9_-]{32,}$"
+            )
+            data = {
+                "version": "1.0",
+                "session": {"skill_id": "skill", "user": {"user_id": "owner"}},
+            }
+            body = json.dumps(data).encode()
+            request = SimpleNamespace(
+                content_type="application/json",
+                content_length=len(body),
+                read=AsyncMock(return_value=body),
+            )
+            response = await router.enrollment_webhook(
+                self.hass, router.enrollment_webhook_id, request
+            )
+            self.assertNotIn("owner", response.text)
+            status = await self.call("enrollment_status", {})
+            self.assertEqual(status["user_ids"], ["owner"])
+            await self.call("enrollment_stop", {})
+            self.assertIsNone(router.enrollment_webhook_id)
+            self.assertEqual((await self.call("enrollment_status", {}))["user_ids"], [])
+        self.assertEqual(self.calls, [])
+
+    async def test_replaced_enrollment_url_cannot_observe_new_window(self) -> None:
+        from aiohttp import web
+
+        router = self.hass.data["vacuum_voice"]
+        start = await self.call("enrollment_start", {"skill_id": "skill"})
+        old_id = start["webhook_path"].rsplit("/", 1)[1]
+        await self.call("enrollment_start", {"skill_id": "skill"})
+        request = SimpleNamespace(read=AsyncMock())
+        with self.assertRaises(web.HTTPForbidden):
+            await router.enrollment_webhook(self.hass, old_id, request)
+        request.read.assert_not_called()
+        self.assertEqual((await self.call("enrollment_status", {}))["user_ids"], [])
+
+    async def test_enrollment_expiry_callback_removes_route(self) -> None:
+        router = self.hass.data["vacuum_voice"]
+        with patch.object(self.hass.loop, "call_later") as timer:
+            await router.enrollment_service(
+                SimpleNamespace(service="enrollment_start", data={"skill_id": "skill"})
+            )
+            seconds, expire = timer.call_args.args
+        self.assertEqual(seconds, 600)
+        expire()
+        self.assertIsNone(router.enrollment_webhook_id)
+        self.assertIsNone(router.enrollment)
 
     async def test_incomplete_dialogs_does_not_register_public_route(self) -> None:
         self.assertIsNone(self.hass.data["vacuum_voice"].dialogs)

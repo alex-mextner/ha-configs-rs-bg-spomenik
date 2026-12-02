@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 from dataclasses import asdict
 from typing import Any
 
@@ -23,11 +24,13 @@ from homeassistant.helpers import (
 from homeassistant.helpers import (
     entity_registry as er,
 )
+from homeassistant.helpers.service import async_register_admin_service
 
 from .backend import MODE_OPTIONS, HABackend
 from .core import MAX_STEPS, MODES, PlanError, fail, plan_text, structured_task, tokens
 from .dialogs import Dialogs, DialogsDeniedError
 from .engine import Engine, rejected
+from .enrollment import ENROLLMENT_TTL, Enrollment
 
 DOMAIN = "vacuum_voice"
 MAX_BODY = 16_384
@@ -117,6 +120,9 @@ class Router:
         self.engine = Engine(self.backend, self.publish)
         self.dialogs: Dialogs | None = None
         self.webhook_id: str | None = None
+        self.enrollment: Enrollment | None = None
+        self.enrollment_webhook_id: str | None = None
+        self.enrollment_timer: asyncio.TimerHandle | None = None
         self.unsubscribers: list[Any] = []
         self.event_lock = asyncio.Lock()
         self.watched: set[str] = set()
@@ -356,21 +362,81 @@ class Router:
         if current and event.data.get("entity_id") == current.robot_entity_id:
             self.engine.halt("Ошибка пылесоса. Очередь остановлена.")
 
-    async def webhook(
-        self, _hass: HomeAssistant, _webhook_id: str, request: web.Request
-    ) -> web.Response:
-        """Require the secret URL and configured skill/user allowlist together."""
-        if not self.dialogs:
-            raise web.HTTPForbidden
+    @callback
+    def stop_enrollment(self) -> None:
+        """Remove the observation route and erase its temporary identity list."""
+        if self.enrollment_timer:
+            self.enrollment_timer.cancel()
+            self.enrollment_timer = None
+        if self.enrollment_webhook_id:
+            webhook.async_unregister(self.hass, self.enrollment_webhook_id)
+            self.enrollment_webhook_id = None
+        if self.enrollment:
+            self.enrollment.close()
+            self.enrollment = None
+
+    async def enrollment_service(self, call: ServiceCall) -> dict[str, Any]:
+        """Manage a separate observe-only URL through HA's admin-service wrapper."""
+        if call.service == "enrollment_stop":
+            self.stop_enrollment()
+        if call.service == "enrollment_start":
+            self.stop_enrollment()
+            self.enrollment = Enrollment(call.data["skill_id"])
+            self.enrollment_webhook_id = secrets.token_urlsafe(32)
+            webhook.async_register(
+                self.hass,
+                DOMAIN,
+                "Vacuum owner enrollment",
+                self.enrollment_webhook_id,
+                self.enrollment_webhook,
+                local_only=False,
+                allowed_methods=("POST",),
+            )
+            self.enrollment_timer = self.hass.loop.call_later(
+                ENROLLMENT_TTL, self.stop_enrollment
+            )
+            return {
+                "active": True,
+                "expires_in": ENROLLMENT_TTL,
+                "webhook_path": f"/api/webhook/{self.enrollment_webhook_id}",
+            }
+        return (
+            self.enrollment.status()
+            if self.enrollment
+            else {"active": False, "user_ids": [], "expires_in": 0}
+        )
+
+    @staticmethod
+    async def _public_request(request: web.Request) -> Any:
         if (
             request.content_type != "application/json"
             or request.content_length is None
             or not 0 < request.content_length <= MAX_BODY
         ):
             raise web.HTTPBadRequest
+        return json.loads(await request.read())
+
+    async def enrollment_webhook(
+        self, _hass: HomeAssistant, _webhook_id: str, request: web.Request
+    ) -> web.Response:
+        """Observe one exact skill without consulting a parser, engine or catalog."""
+        enrollment = self.enrollment
+        if not enrollment or _webhook_id != self.enrollment_webhook_id:
+            raise web.HTTPForbidden
         try:
-            data = json.loads(await request.read())
-            response = await self.dialogs.handle(data)
+            response = enrollment.observe(await self._public_request(request))
+        except (ValueError, TypeError) as error:
+            raise web.HTTPForbidden from error
+        return web.json_response(response)
+
+    async def webhook(
+        self, _hass: HomeAssistant, _webhook_id: str, request: web.Request
+    ) -> web.Response:
+        """Require the secret URL and configured skill/user allowlist together."""
+        if not self.dialogs:
+            raise web.HTTPForbidden
+        try:
+            response = await self.dialogs.handle(await self._public_request(request))
         except (ValueError, TypeError, DialogsDeniedError) as error:
             raise web.HTTPForbidden from error
         return web.json_response(response)
@@ -378,6 +444,7 @@ class Router:
     @callback
     def close(self, _event: Any = None) -> None:
         """Unregister only our endpoint/listeners and discard the in-memory queue."""
+        self.stop_enrollment()
         self.engine.close()
         if self.dialogs:
             self.dialogs.close()
@@ -398,6 +465,26 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             router.service,
             schema=schema,
             supports_response=SupportsResponse.OPTIONAL,
+        )
+    for name in ("enrollment_start", "enrollment_status", "enrollment_stop"):
+        schema = (
+            vol.Schema(
+                {
+                    vol.Required("skill_id"): vol.All(
+                        cv.string, vol.Length(min=1, max=256)
+                    )
+                }
+            )
+            if name == "enrollment_start"
+            else vol.Schema({})
+        )
+        async_register_admin_service(
+            hass,
+            DOMAIN,
+            name,
+            router.enrollment_service,
+            schema,
+            SupportsResponse.OPTIONAL,
         )
     router.unsubscribers.extend(
         [

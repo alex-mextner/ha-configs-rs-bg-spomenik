@@ -86,3 +86,17 @@ cancel:
       selector:
         entity:
           domain: vacuum
+enrollment_start:
+  name: Начать привязку владельца навыка
+  description: Только администратор. Создает отдельный URL на десять минут; уборка через него невозможна.
+  fields:
+    skill_id:
+      required: true
+      selector:
+        text:
+enrollment_status:
+  name: Посмотреть пользователей навыка
+  description: Только администратор. Возвращает до пяти современных user_id из временного окна привязки.
+enrollment_stop:
+  name: Завершить привязку
+  description: Только администратор. Удаляет временный URL и стирает наблюденные user_id из памяти.
