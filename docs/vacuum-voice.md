@@ -16,10 +16,13 @@ hardware mode. Explicit mop-only requests are refused. The possessive «мой
 
 One step can name a list of rooms with one shared mode: «пропылесось и помой
 кухню и гостиную» or «убери кухню и гостиную влажной уборкой». Put the shared
-action/mode before the room list. Shared trailing modifiers are limited to
-«влажной уборкой», «мокрой уборкой» and «с мытьем»; a trailing «влажную уборку»
-may refer just to the last room and therefore requires clarification. Repeated
-room names or aliases within a multi-room clause also require clarification.
+action/mode before the room list. To introduce wet mode after the list, use
+«влажной уборкой», «мокрой уборкой» or «с мытьем»; instrumental variants such as
+«влажною уборкою» also work. A trailing «влажную уборку» may refer just to the
+last room and requires clarification, including when no action precedes the list.
+Other trailing forms such as «в режиме влажной уборки», «на влажную уборку» or a
+separate «помой» also require the mode/action before the list. Repeated room names
+or aliases within a multi-room clause require clarification.
 An action or mode between distinct room names requires clarification, even if
 both actions sound similar. For example, rephrase «помой кухню и помой гостиную» as «помой
 кухню и гостиную», or use «сначала помой кухню, затем помой гостиную» for separate

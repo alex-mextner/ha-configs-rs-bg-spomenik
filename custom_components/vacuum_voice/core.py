@@ -336,32 +336,27 @@ def _check_target_prepositions(clause: Clause) -> None:
             fail("missing_target", "Назовите цель уборки полностью.")
 
 
-def _mode_scope_marker(
-    clause: Clause, index: int, *, include_robot: bool = False
-) -> bool:
+def _mode_scope_marker(clause: Clause, index: int) -> bool:
     if any(
-        start <= index < end and (kind != "robot" or not include_robot)
-        for kind, start, end in clause.mentions
+        start <= index < end and kind != "robot" for kind, start, end in clause.mentions
     ):
         return False
     predicates = ACTIONS | _forms("пылесос") | _forms("уборка")
     return index in clause.consumed or clause.words[index] in predicates
 
 
-def _scope_predicates(
-    clause: Clause, start: int, end: int, *, include_robot: bool = False
-) -> set[str]:
+def _scope_predicates(clause: Clause, start: int, end: int) -> set[str]:
     return {
         clause.words[index]
         for index in range(start, end)
-        if _mode_scope_marker(clause, index, include_robot=include_robot)
+        if _mode_scope_marker(clause, index)
     }
 
 
 def _instrumental_modifier(predicates: set[str]) -> bool:
-    return predicates <= {"влажной", "мокрой", "уборкой", "мытьем"} and bool(
-        predicates & {"уборкой", "мытьем"}
-    )
+    adjectives = {"влажной", "влажною", "мокрой", "мокрою"}
+    nouns = {"уборкой", "уборкою", "мытьем"}
+    return predicates <= adjectives | nouns and bool(predicates & nouns)
 
 
 def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
@@ -370,7 +365,11 @@ def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
     prefix_mode = _mode(clause.words[:start])[0] if prefix else None
     suffix_mode = _mode(clause.words[end:])[0] if suffix else None
     if {prefix_mode, suffix_mode} - {None} == {clause.mode}:
-        return True
+        return (
+            prefix_mode is not None
+            or clause.mode == "vacuum_only"
+            or _instrumental_modifier(suffix)
+        )
     if clause.mode != "vacuum_and_mop":
         return False
     neutral_actions = ACTIONS - DRY_ACTIONS - WET_ACTIONS
@@ -396,7 +395,7 @@ def _check_shared_mode(
 ) -> None:
     if (
         len(spans) != target_count
-        or _scope_predicates(clause, spans[0][1], spans[-1][0], include_robot=True)
+        or _scope_predicates(clause, spans[0][1], spans[-1][0])
         or not _shared_outer_mode(clause, spans[0][0], spans[-1][1])
     ):
         fail(

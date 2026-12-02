@@ -127,6 +127,11 @@ class PlannerTests(unittest.TestCase):
             "Борис включи влажную уборку на кухне и влажную уборку в гостиной",
             "Борис пропылесось кухню и пропылесось гостиную",
             "Борис включи в кухне и гостиной влажную уборку",
+            "Борис на кухне и в гостиной влажную уборку",
+            "Борис в кухне и гостиной включи влажную уборку",
+            "Борис кухню и гостиную помой",
+            "Борис убери кухню и гостиную в режиме влажной уборки",
+            "Борис убери кухню и гостиную на влажную уборку",
         ):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
                 self.core.plan_text(phrase, self.robots)
@@ -139,16 +144,23 @@ class PlannerTests(unittest.TestCase):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
                 self.core.plan_text(phrase, self.robots)
 
-    def test_robot_names_cannot_hide_actions_between_rooms(self) -> None:
+    def test_robot_names_cannot_hide_room_specific_actions(self) -> None:
         for robot in (
             replace(self.robots[0], name="Пылесос", aliases=("Борис",)),
             replace(self.robots[0], aliases=("Пылесос",)),
         ):
             robots = (robot, self.robots[1])
-            with self.subTest(robot=robot), self.assertRaises(self.core.PlanError):
-                self.core.plan_text(
-                    "Влажную уборку на кухне и пылесос в гостиной включи", robots
-                )
+            for phrase in (
+                "Влажную уборку на кухне и пылесос в гостиной включи",
+                "Влажную уборку на кухне, в гостиной пылесос",
+                "Влажную уборку на кухне и в гостиной пылесос включи",
+                "Пылесос на кухне и в гостиной влажная уборка",
+            ):
+                with (
+                    self.subTest(robot=robot, phrase=phrase),
+                    self.assertRaises(self.core.PlanError),
+                ):
+                    self.core.plan_text(phrase, robots)
             task = self.core.plan_text("Пылесос, помой кухню и гостиную", robots)[0]
             self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
             self.assertEqual(task.segments, (1, 2))
@@ -163,6 +175,8 @@ class PlannerTests(unittest.TestCase):
             "Борис убери и помой кухню и гостиную",
             "Борис запусти пылесос и помой кухню и гостиную",
             "Борис убери кухню и гостиную влажной уборкой",
+            "Борис убери кухню и гостиную влажною уборкою",
+            "Борис убери кухню и гостиную мокрою уборкою",
             "Борис уберись на кухне и в гостиной влажной уборкой",
             "Борис убери кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис влажную уборку на кухне и в гостиной запусти",
