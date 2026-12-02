@@ -38,6 +38,8 @@ jobs:
           python3 -m pip install 'ruff==0.15.13' 'homeassistant==2026.9.3'
           ruff check custom_components/vacuum_voice tests/test_vacuum_voice*.py
           ruff format --check custom_components/vacuum_voice tests/test_vacuum_voice*.py
+          node --test tests/vacuum_control_card_test.mjs
+          python3 tests/test_vacuum_frontend_setup.py
           PYTHONPATH="$PWD" python3 -m unittest discover -s tests -p 'test_vacuum_voice*.py' -v
       - uses: actions/upload-artifact@v4
         if: always()
