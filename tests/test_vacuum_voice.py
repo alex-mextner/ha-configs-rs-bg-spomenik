@@ -87,6 +87,8 @@ class PlannerTests(unittest.TestCase):
             "Борис пропылесось кухню и помой гостиную",
             "Борис запусти пылесос на кухне и влажную уборку в гостиной",
             "Борис убери кухню и помой гостиную",
+            "Борис помой кухню и убери гостиную",
+            "Борис помой кухню и пылесос в гостиной",
             "Борис пылесос на кухне плюс влажная уборка в гостиной",
         ):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
@@ -95,6 +97,7 @@ class PlannerTests(unittest.TestCase):
     def test_global_wet_mode_applies_to_multiple_rooms(self) -> None:
         for phrase in (
             "Борис пропылесось и помой кухню и гостиную",
+            "Борис помой кухню и гостиную",
             "Борис включи в кухне и гостиной влажную уборку",
         ):
             with self.subTest(phrase=phrase):

@@ -354,6 +354,17 @@ def _check_target_prepositions(clause: Clause) -> None:
             fail("missing_target", "Назовите цель уборки полностью.")
 
 
+def _mode_scope_marker(clause: Clause, index: int) -> bool:
+    if any(
+        start <= index < end
+        for kind, start, end in clause.mentions
+        if kind in {"room", "zone"}
+    ):
+        return False
+    predicates = ACTIONS | _forms("пылесос") | _forms("уборка")
+    return index in clause.consumed or clause.words[index] in predicates
+
+
 def _check_mode_scope(clause: Clause) -> None:
     if clause.mode != "vacuum_and_mop":
         return
@@ -372,7 +383,7 @@ def _check_mode_scope(clause: Clause) -> None:
         return
     first_end = min(key[2] for key in mentions)
     last_start = max(key[1] for key in mentions)
-    if any(first_end <= index < last_start for index in clause.consumed):
+    if any(_mode_scope_marker(clause, index) for index in range(first_end, last_start)):
         fail(
             "conflicting_mode",
             "Для разных режимов по комнатам скажите: сначала, затем.",
