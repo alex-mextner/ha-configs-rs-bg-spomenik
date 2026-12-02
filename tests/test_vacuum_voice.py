@@ -116,6 +116,8 @@ class PlannerTests(unittest.TestCase):
             "Борис запусти на кухне и в гостиной влажную уборку",
             "Борис пылесос на кухне, в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис уборка на кухне, в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
+            "Борис пылесос кухню, в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
+            "Борис пылесос кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
         ):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
                 self.core.plan_text(phrase, self.robots)
@@ -134,6 +136,9 @@ class PlannerTests(unittest.TestCase):
             "Борис кухню и гостиную помой",
             "Борис убери кухню и гостиную в режиме влажной уборки",
             "Борис убери кухню и гостиную на влажную уборку",
+            "Борис кухню и гостиную влажной уборкой",
+            "Пылесос Борис, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
+            "Пылесос на первом этаже, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
         ):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
                 self.core.plan_text(phrase, self.robots)
@@ -159,6 +164,8 @@ class PlannerTests(unittest.TestCase):
                 "Пылесос на кухне и в гостиной влажная уборка",
                 "Пылесос на кухне, в гостиной влажной уборкой",
                 "Пылесос на кухне и в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
+                "Пылесос, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
+                "Пылесос кухню и в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
             ):
                 with (
                     self.subTest(robot=robot, phrase=phrase),
@@ -169,7 +176,7 @@ class PlannerTests(unittest.TestCase):
                 "Пылесос, помой кухню и гостиную",
                 "Пылесос, убери кухню и гостиную влажной уборкой",
                 "Пылесос, уберись на кухне и в гостиной влажной уборкой",
-                "Пылесос, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
+                "Пылесос, включи кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
             ):
                 with self.subTest(robot=robot, phrase=phrase):
                     task = self.core.plan_text(phrase, robots)[0]
@@ -184,7 +191,7 @@ class PlannerTests(unittest.TestCase):
             ):
                 with self.subTest(name=name, robot=robot):
                     task = self.core.plan_text(
-                        f"{name}, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
+                        f"{name}, убери кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
                         (robot, self.robots[1]),
                     )[0]
                     self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
@@ -194,20 +201,24 @@ class PlannerTests(unittest.TestCase):
         for first, second in (
             ("Под столом", "Под диваном"),
             ("На балконе", "В углу"),  # noqa: RUF001 - Russian prepositions.
+            ("По периметру", "Под диваном"),
+            ("При входе", "Под диваном"),
+            ("Поперек коридора", "Под диваном"),
         ):
             robot = replace(
                 self.robots[0],
-                aliases=("Пылесос",),
                 zones=(
                     self.core.Zone("first", first, ((0, 0, 100, 100),)),
                     self.core.Zone("second", second, ((200, 0, 300, 100),)),
                 ),
             )
-            with self.subTest(first=first), self.assertRaises(self.core.PlanError):
-                self.core.plan_text(
-                    f"Пылесос {first} и {second} с мытьем",  # noqa: RUF001 - Russian preposition.
-                    (robot,),
-                )
+            with self.subTest(first=first):
+                with self.assertRaises(self.core.PlanError) as caught:
+                    self.core.plan_text(
+                        f"Пылесос {first} и {second} с мытьем",  # noqa: RUF001 - Russian preposition.
+                        (robot,),
+                    )
+                self.assertEqual(caught.exception.code, "conflicting_mode")
             task = self.core.plan_text(
                 f"Пылесос, убери {first} и {second} с мытьем",  # noqa: RUF001 - Russian preposition.
                 (robot,),
@@ -215,6 +226,33 @@ class PlannerTests(unittest.TestCase):
             self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
             self.assertEqual(task.target_type, "zone")
             self.assertEqual(len(task.zone), 2)
+
+    def test_robot_labels_cannot_add_overlapping_targets(self) -> None:
+        for robot in (
+            replace(self.robots[0], name="Пылесос кухни"),
+            replace(self.robots[0], aliases=("Пылесос кухни", "Боря")),
+        ):
+            with self.subTest(robot=robot):
+                with self.assertRaises(self.core.PlanError) as caught:
+                    self.core.plan_text("Запусти Пылесос кухни в гостиной", (robot,))
+                self.assertEqual(caught.exception.code, "ambiguous_name")
+                task = self.core.plan_text("Боря убери в гостиной", (robot,))[0]
+                self.assertEqual(task.segments, (1,))
+        robot = replace(self.robots[0], name="Пылесос под столом")
+        with self.assertRaises(self.core.PlanError) as caught:
+            self.core.plan_text("Запусти Пылесос под столом", (robot,))
+        self.assertEqual(caught.exception.code, "ambiguous_name")
+
+    def test_target_labels_cannot_supply_a_cleaning_mode(self) -> None:
+        robot = replace(
+            self.robots[0], rooms=(self.core.Room(1, "Мокрая зона", ("Санузел",)),)
+        )
+        with self.assertRaises(self.core.PlanError) as caught:
+            self.core.plan_text("Борис убери мокрую зону", (robot,))
+        self.assertEqual(caught.exception.code, "ambiguous_name")
+        task = self.core.plan_text("Борис убери санузел", (robot,))[0]
+        self.assertEqual(task.cleaning_mode, "vacuum_only")
+        self.assertEqual(task.segments, (1,))
 
     def test_global_wet_mode_applies_to_multiple_rooms(self) -> None:
         for phrase in (
@@ -230,9 +268,9 @@ class PlannerTests(unittest.TestCase):
             "Борис убери кухню и гостиную мокрою уборкою",
             "Борис запусти пылесос на кухне и в гостиной с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис запусти уборку на кухне и в гостиной влажной уборкой",
-            "Пылесос Борис, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
-            "Алиса, мой пылесос, кухню и гостиную влажной уборкой",
-            "Пылесос на первом этаже, кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
+            "Пылесос Борис, убери кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
+            "Алиса, мой пылесос, убери кухню и гостиную влажной уборкой",
+            "Пылесос на первом этаже, убери кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис уберись на кухне и в гостиной влажной уборкой",
             "Борис убери кухню и гостиную с мытьем",  # noqa: RUF001 - Russian preposition.
             "Борис влажную уборку на кухне и в гостиной запусти",

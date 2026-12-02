@@ -359,68 +359,15 @@ def _instrumental_modifier(predicates: set[str]) -> bool:
     return predicates <= adjectives | nouns and bool(predicates & nouns)
 
 
-LOCATION_PREFIXES = {
-    "в",
-    "во",
-    "на",
-    "под",
-    "над",
-    "за",
-    "перед",
-    "у",
-    "около",
-    "возле",
-    "между",
-    "для",
-    "внутри",
-    "снаружи",
-    "вокруг",
-    "позади",
-    "напротив",
-    "рядом",
-    "слева",
-    "справа",
-    "вдоль",
-    "с",
-    "со",
-    "к",
-    "ко",
-    "от",
-    "до",
-    "из",
-}
-
-
-def _address_indices(clause: Clause, end: int) -> set[int]:
-    result: set[int] = set()
-    for kind, start, stop in clause.mentions:
-        if kind not in {"robot", "floor"} or stop > end:
-            continue
-        result.update(range(start, stop))
-        if kind == "floor" and start and clause.words[start - 1] in LOCATION_PREFIXES:
-            result.add(start - 1)
-    return result
-
-
 def _generic_prefix(clause: Clause, end: int, predicates: set[str]) -> bool:
     verbs = ACTIONS - DRY_ACTIONS - WET_ACTIONS
-    if predicates <= verbs:
-        return True
     if not predicates <= verbs | _forms("пылесос") | _forms("уборка"):
         return False
-    if predicates & verbs:
-        return True
-    if clause.words[end] in LOCATION_PREFIXES:
-        return False
-    address = _address_indices(clause, end)
-    unclaimed = set(range(end)) - address
-    if {clause.words[index] for index in unclaimed} & LOCATION_PREFIXES:
-        return False
-    # A generic descriptor can accompany a resolved robot/floor address, but
-    # cannot introduce a separate location-bound cleaning action.
-    return {
-        clause.words[index] for index in unclaimed if _mode_scope_marker(clause, index)
-    } <= _forms("пылесос")
+    return any(
+        clause.words[index] in verbs
+        and not any(start <= index < stop for _kind, start, stop in clause.mentions)
+        for index in range(end)
+    )
 
 
 def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
@@ -429,11 +376,7 @@ def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
     prefix_mode = _mode(clause.words[:start])[0] if prefix else None
     suffix_mode = _mode(clause.words[end:])[0] if suffix else None
     if {prefix_mode, suffix_mode} - {None} == {clause.mode}:
-        return (
-            prefix_mode is not None
-            or clause.mode == "vacuum_only"
-            or _instrumental_modifier(suffix)
-        )
+        return prefix_mode is not None or clause.mode == "vacuum_only"
     if clause.mode != "vacuum_and_mop":
         return False
     # A generic cleaning request can take a shared trailing mode modifier, not a
@@ -485,6 +428,21 @@ def _check_mode_scope(clause: Clause, selected: Robot) -> None:
     _check_shared_mode(clause, spans, len(targets))
 
 
+def _check_label_roles(clause: Clause) -> None:
+    robots = [(start, end) for kind, start, end in clause.mentions if kind == "robot"]
+    for kind, start, end in clause.mentions:
+        target_overlap = kind in {"room", "zone"} and any(
+            start < robot_end and robot_start < end for robot_start, robot_end in robots
+        )
+        mode_overlap = any(start <= index < end for index in clause.consumed)
+        if target_overlap or mode_overlap:
+            fail(
+                "ambiguous_name",
+                "Название совпадает с целью или режимом уборки. "
+                "Используйте однозначные имена или псевдонимы в Home Assistant.",
+            )
+
+
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
     words = tokens(text)
     if not words or words[-1] in {"в", "во", "на", "с", "для"}:
@@ -496,6 +454,7 @@ def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
     if set(words) & _forms("комната") and not any(k[0] == "room" for k in mentions):
         fail("missing_target", "Назовите комнату для уборки.")
     clause = Clause(words, mode, consumed, mentions, _whole_indices(words))
+    _check_label_roles(clause)
     _check_target_prepositions(clause)
     return clause
 

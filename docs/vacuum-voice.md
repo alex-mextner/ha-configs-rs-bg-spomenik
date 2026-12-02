@@ -16,26 +16,30 @@ hardware mode. Explicit mop-only requests are refused. The possessive «мой
 
 One step can name a list of rooms with one shared mode: «пропылесось и помой
 кухню и гостиную» or «убери кухню и гостиную влажной уборкой». Put the shared
-action/mode before the room list. To introduce wet mode after the list, use
-«влажной уборкой», «мокрой уборкой» or «с мытьем»; instrumental variants such as
-«влажною уборкою» also work. A trailing «влажную уборку» may refer just to the
-last room and requires clarification, including when no action precedes the list.
-Other trailing forms such as «в режиме влажной уборки», «на влажную уборку» or a
-separate «помой» also require the mode/action before the list. Repeated room names
-or aliases within a multi-room clause require clarification.
-An action or mode between distinct room names requires clarification, even if
-both actions sound similar. For example, rephrase «помой кухню и помой гостиную» as «помой
-кухню и гостиную», or use «сначала помой кухню, затем помой гостиную» for separate
-ordered jobs. Different modes for different rooms always need an explicit
-«сначала … затем …» sequence. The parser deliberately does not guess which room
-a middle or trailing independent action modifies.
+mode before the room/zone list. To introduce wet mode after several targets,
+include an explicit shared action before them and use «влажной уборкой», «мокрой
+уборкой» or «с мытьем»; instrumental variants such as «влажною уборкою» also work.
+For example, «Пылесос, убери кухню и гостиную с мытьем» works, while the verb-free
+«Пылесос, кухню и гостиную с мытьем» requires clarification. This rule applies to
+all room and zone names without trying to infer their grammar.
+
+A trailing «влажную уборку», «в режиме влажной уборки», «на влажную уборку» or a
+separate «помой» cannot introduce wet mode for the list; put that mode/action
+before the list. Repeated target mentions and actions/modes between distinct
+targets also require clarification. Rephrase «помой кухню и помой гостиную» as
+«помой кухню и гостиную», or use «сначала помой кухню, затем помой гостиную» for
+separate ordered jobs. Different modes for different targets require an explicit
+«сначала … затем …» sequence.
 
 The parser accepts inflected names and rooms, generic «пылесос» or «робот», floor
 names, several explicitly named rooms, and configured zone names. With several
 possible robots, it asks which one to use. Unknown names, rooms, negation,
 conflicting targets and incomplete commands are refused. A room alias shared by
 two rooms requires clarification. It never interprets an unrecognized room as
-whole-home cleaning.
+whole-home cleaning. A robot name that overlaps a room/zone name, or a label
+that also supplies a mode word, requires an unambiguous Home Assistant name or
+alias. For example, a room called «Мокрая зона» does not silently request mopping;
+a distinct alias such as «Санузел» can select it with the dry default.
 
 «Сначала … затем …», «потом» and «после этого» create an ordered plan of at most
 ten steps. Repeating the same robot name without a new target retains the previous
