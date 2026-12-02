@@ -18,7 +18,7 @@ sensor:
     max_age:
       minutes: 30
     precision: 1
-    keep_last_sample: false
+    keep_last_sample: true
 
 input_boolean:
   plant_care_voice_enabled:
