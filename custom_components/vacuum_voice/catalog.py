@@ -193,12 +193,13 @@ def _mode_ready(get_state: Callable, mode_id: str | None) -> bool:
     )
 
 
-def _reason(  # noqa: PLR0913, PLR0917 - explicit registry/state boundary
+def _reason(  # noqa: PLR0913 - explicit registry/state boundary
     entries: list[Any],
     get_state: Callable,
     entry: Any,
     vacuum: Any,
     map_id: str | None,
+    *,
     mode_id: str | None,
 ) -> str:
     if not vacuum or vacuum.state in BAD_STATES:
@@ -280,7 +281,9 @@ def _robot(entry: Any, sources: CatalogSources) -> Robot | None:
     camera = sources.get_state(map_entity) if map_entity else None
     map_id, source_map_id, raw_rooms = _map(camera, vacuum)
     mode_id = related(sources.entries, entry.device_id, "select", "cleaning_mode")
-    reason = _reason(sources.entries, sources.get_state, entry, vacuum, map_id, mode_id)
+    reason = _reason(
+        sources.entries, sources.get_state, entry, vacuum, map_id, mode_id=mode_id
+    )
     return Robot(
         entity_id=entry.entity_id,
         name=name,
@@ -313,12 +316,13 @@ def _vacuum_entry(entry: Any) -> bool:
     )
 
 
-def build_catalog(  # noqa: PLR0913, PLR0917 - distinct read-only registries
+def build_catalog(  # noqa: PLR0913 - distinct read-only registries
     entries: Iterable[Any],
     get_state: Callable,
     devices: Mapping[str, Any],
     areas: Mapping[str, Any],
     floors: Mapping[str, Any],
+    *,
     config: dict[str, Any],
 ) -> tuple[Robot, ...]:
     """Never invent a robot, room ID, selected map, or cleaning-mode capability."""

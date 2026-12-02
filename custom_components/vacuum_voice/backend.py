@@ -49,7 +49,7 @@ class HABackend:
             dr.async_get(self.hass).devices,
             ar.async_get(self.hass).areas,
             fr.async_get(self.hass).floors,
-            self.robots,
+            config=self.robots,
         )
 
     @callback

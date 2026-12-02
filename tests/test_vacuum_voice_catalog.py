@@ -74,7 +74,7 @@ class CatalogTests(unittest.TestCase):
             self.devices,
             self.areas,
             self.floors,
-            config or {},
+            config=config or {},
         )
 
     def test_registry_names_floor_aliases_and_real_room_ids(self) -> None:
