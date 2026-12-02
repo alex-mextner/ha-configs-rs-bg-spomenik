@@ -202,6 +202,7 @@ def structured_task(  # noqa: PLR0913 - explicit service contract
 
 
 DRY_ACTIONS = {"пропылесось", "пропылесосить", "пылесось"}
+DRY_WORDS = _forms("сухая") | _forms("обычная") | DRY_ACTIONS
 WET_ACTIONS = {"помой", "помыть", "протри"}
 
 
@@ -221,7 +222,7 @@ def _mode(words: list[str]) -> tuple[str, set[int]]:
         r"только (помой|мой|протри|влажн|мокр)|без (пылесоса|всасывания)", text
     ):
         fail("mop_only_unsupported", "Влажная уборка включает пылесос и мытье вместе.")
-    dry = _forms("сухая") | _forms("обычная") | DRY_ACTIONS
+    dry = DRY_WORDS
     wet = _forms("влажная") | _forms("мокрая") | WET_ACTIONS | {"мытьем", "мытье"}
     dry_indices = {i for i, word in enumerate(words) if word in dry}
     wet_indices = {i for i, word in enumerate(words) if word in wet}
@@ -281,21 +282,8 @@ def _mentions(words: list[str], robots: tuple[Robot, ...]) -> Mentions:
     }
 
 
-ACTIONS = (
-    {
-        "запусти",
-        "запустить",
-        "включи",
-        "включить",
-        "начни",
-        "начать",
-        "убери",
-        "убрать",
-        "уберись",
-    }
-    | DRY_ACTIONS
-    | WET_ACTIONS
-)
+START_ACTIONS = {"запусти", "запустить", "включи", "включить", "начни", "начать"}
+ACTIONS = START_ACTIONS | {"убери", "убрать", "уберись"} | DRY_ACTIONS | WET_ACTIONS
 FILLER = {
     "алиса",
     "пожалуйста",
@@ -362,55 +350,55 @@ def _implicit_predicate(clause: Clause, index: int) -> bool:
     return _mode_scope_marker(clause, index) and clause.words[index] in implicit
 
 
-def _mixed_predicates(clause: Clause) -> bool:
-    if any(
-        word in _forms("пылесос") and _mode_scope_marker(clause, index)
-        for index, word in enumerate(clause.words)
-    ):
-        return True
-    wet_action = any(
-        word in WET_ACTIONS and _mode_scope_marker(clause, index)
-        for index, word in enumerate(clause.words)
-    )
-    return wet_action and any(
-        _implicit_predicate(clause, index) for index in range(len(clause.words))
-    )
+def _shared_mode_tail(clause: Clause, start: int, end: int) -> bool:
+    modes = [
+        index
+        for index in range(start, end)
+        if index in clause.consumed and _mode_scope_marker(clause, index)
+    ]
+    if not modes:
+        return False
+    tail = set(clause.words[max(modes) + 1 : end])
+    connectors = {"и", "плюс"}
+    allowed = connectors | {"в", "во", "на"} | _forms("уборка") | _forms("режим")
+    return bool(tail & connectors) and tail <= allowed
 
 
-def _predicate_mode(clause: Clause, start: int, end: int) -> str | None:
-    if not any(_mode_scope_marker(clause, index) for index in range(start, end)):
-        return None
+def _intermediate_mode(clause: Clause, start: int, end: int) -> str:
     words = clause.words[start:end]
-    if (
-        start > 0
-        and end < len(clause.words)
-        and any(
-            clause.words[index] in DRY_ACTIONS and _mode_scope_marker(clause, index)
-            for index in range(start, end)
-        )
+    if _shared_mode_tail(clause, start, end):
+        return _mode(words)[0]
+    if any(
+        clause.words[index] in DRY_WORDS and _mode_scope_marker(clause, index)
+        for index in range(start, end)
     ):
         return "vacuum_only"
     if any(_implicit_predicate(clause, index) for index in range(start, end)):
-        # A separate wet verb cannot supply an omitted mode to another action.
+        # Separate room-bound actions cannot lend their mode to each other.
         words = [word for word in words if word not in WET_ACTIONS]
     return _mode(words)[0]
 
 
+def _predicate_mode(clause: Clause, start: int, end: int) -> str | None:
+    predicates = {
+        clause.words[index]
+        for index in range(start, end)
+        if _mode_scope_marker(clause, index)
+    }
+    if not predicates or (start == 0 and predicates <= START_ACTIONS):
+        return None
+    if start > 0 and end < len(clause.words):
+        return _intermediate_mode(clause, start, end)
+    return _mode(clause.words[start:end])[0]
+
+
 def _check_wet_predicates(clause: Clause, spans: list[tuple[int, int]]) -> None:
-    if not (
-        _mixed_predicates(clause)
-        or any(
-            _mode_scope_marker(clause, index)
-            for index in range(spans[0][1], spans[-1][0])
-        )
-    ):
-        return
     cursor = 0
     for start, end in [*spans, (len(clause.words), len(clause.words))]:
         if _predicate_mode(clause, cursor, start) == "vacuum_only":
             fail(
                 "conflicting_mode",
-                "Для разных режимов по комнатам скажите: сначала, затем.",
+                "Уточните общий режим или скажите порядок: сначала, затем.",
             )
         cursor = end
 
