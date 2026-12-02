@@ -18,6 +18,7 @@ const QUEUE_STATES = {
   waiting: "Ожидание", halted: "План приостановлен",
   paused: "План приостановлен", cancelled: "План отменён",
   completed: "План выполнен", rejected: "План не запущен",
+  unconfirmed: "Результат не подтверждён",
 };
 
 function node(tag, text, className) {
