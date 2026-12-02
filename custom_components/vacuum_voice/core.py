@@ -338,7 +338,7 @@ def _check_target_prepositions(clause: Clause) -> None:
         i for i in clause.consumed if clause.words[i] not in ACTIONS
     }
     for kind, start, end in clause.mentions:
-        if kind != "robot":
+        if kind != "robot" and not _inside_robot(clause.mentions, start, end):
             targets.update(range(start, end))
     for index, word in enumerate(clause.words):
         if (

@@ -477,6 +477,25 @@ class PlannerTests(unittest.TestCase):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
                 self.core.plan_text(phrase, self.robots)
 
+    def test_external_prepositions_cannot_use_robot_label_targets(self) -> None:
+        for name, phrase in (
+            ("Пылесос второго этажа", "помой на Пылесос второго этажа"),
+            ("Пылесос на весь этаж", "Пылесос на весь этаж в помой"),
+        ):
+            for robot in (
+                replace(self.robots[1], name=name),
+                replace(self.robots[1], aliases=(name,)),
+            ):
+                with (
+                    self.subTest(name=name, robot=robot),
+                    self.assertRaises(self.core.PlanError) as caught,
+                ):
+                    self.core.plan_text(
+                        f"сначала убери спальню затем {phrase}",
+                        (self.robots[0], robot),
+                    )
+                self.assertEqual(caught.exception.code, "missing_target")
+
     def test_later_invalid_step_rejects_entire_plan(self) -> None:
         with self.assertRaises(self.core.PlanError):
             self.core.plan_text(
