@@ -208,7 +208,8 @@ class Engine:
     ) -> dict[str, Any]:
         """Record physical intent before any wait so cancellation has real targets."""
         if not dry_run and (
-            self._command_lock.locked()
+            self._pending
+            or self._command_lock.locked()
             or self.status in ACTIVE
             or any(lock.locked() for lock in self._robot_locks.values())
         ):

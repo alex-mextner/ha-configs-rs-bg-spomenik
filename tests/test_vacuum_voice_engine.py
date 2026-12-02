@@ -375,6 +375,101 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             [task.robot_entity_id for task in self.backend.calls], ["vacuum.test"]
         )
 
+    async def test_physical_admission_is_reserved_during_dry_run_lock_handoff(
+        self,
+    ) -> None:
+        first_entered, first_release = asyncio.Event(), asyncio.Event()
+        next_entered, next_release = asyncio.Event(), asyncio.Event()
+
+        async def authorize(tasks: Any, context: Any) -> None:
+            if context == "first_dry_run":
+                first_entered.set()
+                await first_release.wait()
+            elif context == "next_dry_run":
+                next_entered.set()
+                await next_release.wait()
+            elif context == "restricted" or (
+                context == "owner_a"
+                and any(task.robot_entity_id != "vacuum.test" for task in tasks)
+            ):
+                message = "unauthorized"
+                raise self.core.PlanError(message, "No control permission")
+
+        self.backend.authorize = authorize
+        first = asyncio.create_task(
+            self.engine.submit(self.tasks, dry_run=True, context="first_dry_run")
+        )
+        await asyncio.wait_for(first_entered.wait(), 1)
+        next_preview = asyncio.create_task(
+            self.engine.submit(self.tasks, dry_run=True, context="next_dry_run")
+        )
+        await asyncio.sleep(0)
+        # Releasing wakes the preview after the physical requests already scheduled.
+        first_release.set()
+        physical = asyncio.create_task(
+            self.engine.submit(self.tasks[:1], dry_run=False, context="owner_a")
+        )
+        other = replace(self.tasks[0], robot_entity_id="vacuum.other")
+        restricted = asyncio.create_task(
+            self.engine.submit([other], dry_run=False, context="restricted")
+        )
+        await asyncio.wait_for(next_entered.wait(), 1)
+        cancelled = await self.engine.cancel_and_wait("vacuum.test", context="owner_a")
+        next_release.set()
+        _, _, physical_result, restricted_result = await asyncio.gather(
+            first, next_preview, physical, restricted
+        )
+        self.assertTrue(cancelled["ok"], cancelled)
+        self.assertEqual(physical_result["code"], "cancelled")
+        self.assertEqual(restricted_result["code"], "busy")
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_settling_robot_call_blocks_after_caller_cancel_and_halt(
+        self,
+    ) -> None:
+        entered, settled = asyncio.Event(), asyncio.Event()
+        self.backend.pause = asyncio.Event()
+        real_dispatch = self.backend.dispatch
+
+        async def dispatch(task: Any, valid: Any, *, context: Any = None) -> None:
+            entered.set()
+            try:
+                await real_dispatch(task, valid, context=context)
+            finally:
+                settled.set()
+
+        self.backend.dispatch = dispatch
+        # Python 3.15 explicitly logs exceptions from cancelled shielded futures.
+        loop = asyncio.get_running_loop()
+        previous_handler = loop.get_exception_handler()
+        reported: list[dict[str, Any]] = []
+        loop.set_exception_handler(lambda _loop, details: reported.append(details))
+        try:
+            request = asyncio.create_task(
+                self.engine.submit(self.tasks[:1], dry_run=False)
+            )
+            await asyncio.wait_for(entered.wait(), 1)
+            request.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await request
+            self.engine.halt("Device error")
+            other = replace(self.tasks[0], robot_entity_id="vacuum.other")
+            response = await self.engine.submit([other], dry_run=False)
+            self.assertEqual(response["code"], "busy")
+            self.assertEqual(self.backend.calls, [])
+            self.backend.pause.set()
+            await asyncio.wait_for(settled.wait(), 1)
+            retry = await self.engine.submit([other], dry_run=False)
+            self.assertTrue(retry["ok"], retry)
+            self.assertEqual(
+                [task.robot_entity_id for task in self.backend.calls], ["vacuum.other"]
+            )
+        finally:
+            loop.set_exception_handler(previous_handler)
+        for details in reported:
+            self.assertIsInstance(details.get("exception"), self.core.PlanError)
+            self.assertEqual(details["exception"].code, "cancelled")
+
     async def test_empty_cancel_preserves_terminal_result(self) -> None:
         self.engine.status = "unconfirmed"
         self.engine.message = "Результат не подтвержден."
@@ -445,7 +540,9 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(self.backend.calls, [])
 
-    async def test_cancel_invalidates_submit_already_waiting_for_lock(self) -> None:
+    async def test_concurrent_submit_is_busy_before_active_start_is_cancelled(
+        self,
+    ) -> None:
         self.backend.pause = asyncio.Event()
         first = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
         await asyncio.sleep(0)
@@ -456,6 +553,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         first_result, waiting_result = await asyncio.gather(first, waiting)
         self.assertFalse(first_result["ok"])
         self.assertFalse(waiting_result["ok"])
+        self.assertEqual(waiting_result["code"], "busy")
         self.assertEqual(self.backend.calls, [])
 
     async def test_native_success_reason_allows_next_step(self) -> None:
