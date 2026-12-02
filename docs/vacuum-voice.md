@@ -11,10 +11,18 @@ into its rules.
 «Сухая уборка» means **vacuum only**. «Влажная уборка», «пропылесось и помой»,
 «сухая и влажная уборка» and «пылесос плюс влажная уборка» mean **vacuum and mop
 together**. An omitted mode defaults to vacuum only, regardless of the previous
-hardware mode. Explicit mop-only requests are refused. Different modes attached to
-different rooms within one clause are refused; use «сначала … затем …» to make
-the intended sequence explicit. The possessive «мой пылесос» retains the dry
-default; use «помой» for the wet action.
+hardware mode. Explicit mop-only requests are refused. The possessive «мой
+пылесос» retains the dry default; use «помой» for the wet action.
+
+One step can name a list of rooms with one shared mode: «пропылесось и помой
+кухню и гостиную» or «убери кухню и гостиную влажной уборкой». Put the shared
+action/mode before the room list, or use a clear trailing mode modifier. An action
+or mode between distinct room names requires clarification, even if both actions
+sound similar. For example, rephrase «помой кухню и помой гостиную» as «помой
+кухню и гостиную», or use «сначала помой кухню, затем помой гостиную» for separate
+ordered jobs. Different modes for different rooms always need an explicit
+«сначала … затем …» sequence. The parser deliberately does not guess which room
+a middle or trailing independent action modifies.
 
 The parser accepts inflected names and rooms, generic «пылесос» or «робот», floor
 names, several explicitly named rooms, and configured zone names. With several

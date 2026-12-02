@@ -343,69 +343,52 @@ def _mode_scope_marker(clause: Clause, index: int) -> bool:
     return index in clause.consumed or clause.words[index] in predicates
 
 
-def _implicit_predicate(clause: Clause, index: int) -> bool:
-    implicit = (
-        (ACTIONS - DRY_ACTIONS - WET_ACTIONS) | _forms("пылесос") | _forms("уборка")
-    )
-    return _mode_scope_marker(clause, index) and clause.words[index] in implicit
-
-
-def _shared_mode_tail(clause: Clause, start: int, end: int) -> bool:
-    modes = [
-        index
-        for index in range(start, end)
-        if index in clause.consumed and _mode_scope_marker(clause, index)
-    ]
-    if not modes:
-        return False
-    tail = set(clause.words[max(modes) + 1 : end])
-    connectors = {"и", "плюс"}
-    allowed = connectors | {"в", "во", "на"} | _forms("уборка") | _forms("режим")
-    return bool(tail & connectors) and tail <= allowed
-
-
-def _intermediate_mode(clause: Clause, start: int, end: int) -> str:
-    words = clause.words[start:end]
-    if _shared_mode_tail(clause, start, end):
-        return _mode(words)[0]
-    if any(
-        clause.words[index] in DRY_WORDS and _mode_scope_marker(clause, index)
-        for index in range(start, end)
-    ):
-        return "vacuum_only"
-    if any(_implicit_predicate(clause, index) for index in range(start, end)):
-        # Separate room-bound actions cannot lend their mode to each other.
-        words = [word for word in words if word not in WET_ACTIONS]
-    return _mode(words)[0]
-
-
-def _predicate_mode(clause: Clause, start: int, end: int) -> str | None:
-    predicates = {
+def _scope_predicates(clause: Clause, start: int, end: int) -> set[str]:
+    return {
         clause.words[index]
         for index in range(start, end)
         if _mode_scope_marker(clause, index)
     }
-    if not predicates or (start == 0 and predicates <= START_ACTIONS):
-        return None
-    if start > 0 and end < len(clause.words):
-        return _intermediate_mode(clause, start, end)
-    return _mode(clause.words[start:end])[0]
 
 
-def _check_wet_predicates(clause: Clause, spans: list[tuple[int, int]]) -> None:
-    cursor = 0
-    for start, end in [*spans, (len(clause.words), len(clause.words))]:
-        if _predicate_mode(clause, cursor, start) == "vacuum_only":
-            fail(
-                "conflicting_mode",
-                "Уточните общий режим или скажите порядок: сначала, затем.",
-            )
-        cursor = end
+def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
+    prefix = _scope_predicates(clause, 0, start)
+    suffix = _scope_predicates(clause, end, len(clause.words))
+    prefix_mode = _mode(clause.words[:start])[0] if prefix else None
+    suffix_mode = _mode(clause.words[end:])[0] if suffix else None
+    if {prefix_mode, suffix_mode} - {None} == {clause.mode}:
+        return True
+    if clause.mode != "vacuum_and_mop":
+        return False
+    neutral_actions = ACTIONS - DRY_ACTIONS - WET_ACTIONS
+    # A generic imperative can take a shared trailing mode modifier, not a
+    # separate action. Conversely, a leading mode can take a trailing start.
+    trailing_modifier = (
+        prefix_mode == "vacuum_only"
+        and prefix <= neutral_actions
+        and suffix_mode == "vacuum_and_mop"
+        and not suffix & ACTIONS
+    )
+    trailing_start = (
+        prefix_mode == "vacuum_and_mop"
+        and not prefix & ACTIONS
+        and suffix_mode == "vacuum_only"
+        and suffix <= START_ACTIONS
+    )
+    return trailing_modifier or trailing_start
+
+
+def _check_shared_mode(clause: Clause, spans: list[tuple[int, int]]) -> None:
+    if _scope_predicates(clause, spans[0][1], spans[-1][0]) or not _shared_outer_mode(
+        clause, spans[0][0], spans[-1][1]
+    ):
+        fail(
+            "conflicting_mode",
+            "Укажите общий режим перед списком комнат или порядок: сначала, затем.",
+        )
 
 
 def _check_mode_scope(clause: Clause, selected: Robot) -> None:
-    if clause.mode != "vacuum_and_mop":
-        return
     mentions = {
         key: values
         for key, values in clause.mentions.items()
@@ -420,7 +403,7 @@ def _check_mode_scope(clause: Clause, selected: Robot) -> None:
     if len(targets) <= 1:
         return
     spans = sorted({(start, end) for _kind, start, end in mentions})
-    _check_wet_predicates(clause, spans)
+    _check_shared_mode(clause, spans)
 
 
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
