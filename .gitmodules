@@ -75,3 +75,11 @@
 [submodule "submodules/allow-locked-remote-desktop"]
 	path = submodules/allow-locked-remote-desktop
 	url = https://github.com/jikamens/allow-locked-remote-desktop.git
+[submodule "submodules/dreame-vacuum"]
+	path = submodules/dreame-vacuum
+	url = https://github.com/Tasshack/dreame-vacuum.git
+	branch = master
+[submodule "submodules/lovelace-xiaomi-vacuum-map-card"]
+	path = submodules/lovelace-xiaomi-vacuum-map-card
+	url = https://github.com/PiotrMachowski/lovelace-xiaomi-vacuum-map-card.git
+	branch = master

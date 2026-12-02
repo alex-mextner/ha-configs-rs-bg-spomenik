@@ -117,5 +117,10 @@
     "aliases": [
       "aavdberg/ha-petkit"
     ]
+  },
+  "dreame_vacuum": {
+    "submodule": "submodules/dreame-vacuum",
+    "repository": "Tasshack/dreame-vacuum",
+    "branch": "master"
   }
 }
