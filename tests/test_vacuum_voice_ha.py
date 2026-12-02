@@ -377,6 +377,9 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             permissions=SimpleNamespace(check_entity=Mock(return_value=True)),
         )
         self.hass.auth = SimpleNamespace(async_get_user=AsyncMock(return_value=user))
+        self.hass.states.async_set(
+            self.ids["cleaning_history"], "2026-12-01T00:00:00+00:00"
+        )
         response = await self.hass.services.async_call(
             "vacuum_voice",
             "execute",
@@ -385,7 +388,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             return_response=True,
             context=Context(user_id="owner"),
         )
-        self.assertTrue(response["ok"])
+        self.assertTrue(response["ok"], response)
         user.is_active = False
         engine = self.hass.data["vacuum_voice"].engine
         await engine.task_event(
