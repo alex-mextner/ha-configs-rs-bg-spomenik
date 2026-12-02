@@ -5,9 +5,13 @@ from __future__ import annotations
 
 import importlib
 import unittest
+from pathlib import Path
+from runpy import run_path
 from types import SimpleNamespace as Item
 
-from test_vacuum_voice_engine import load_modules
+load_modules = run_path(str(Path(__file__).with_name("test_vacuum_voice_engine.py")))[
+    "load_modules"
+]
 
 
 class CatalogTests(unittest.TestCase):

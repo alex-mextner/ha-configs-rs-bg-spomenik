@@ -24,7 +24,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .catalog import build_catalog
-from .core import CleanTask, PlanError, Robot, structured_task
+from .core import CleanTask, PlanError, Robot, fail, structured_task
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -136,6 +136,12 @@ class HABackend:
                 msg = "cancelled"
                 raise PlanError(msg, "Очередь отменена до запуска.")
             self.preflight(task)
+            mode = self.hass.states.get(robot.mode_entity_id)
+            if not mode or mode.state != target:
+                fail(
+                    "mode_changed",
+                    "Режим изменился перед запуском. Уборка не запущена.",
+                )
             domain, service, data = self._service(task)
             await self.hass.services.async_call(
                 domain,

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -51,7 +52,8 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             unique_id="fixture",
             version=1,
         )
-        self.hass.config_entries.async_add(entry)
+        with patch.object(self.hass.config_entries, "async_setup", return_value=True):
+            await self.hass.config_entries.async_add(entry)
         device = dr.async_get(self.hass).async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={("dreame_vacuum", "fixture")},
@@ -176,6 +178,31 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.hass.async_block_till_done()
         self.assertEqual(self.hass.data["vacuum_voice"].engine.status, "halted")
+
+    async def test_mode_changed_after_confirmation_never_starts(self) -> None:
+        from custom_components.vacuum_voice.core import PlanError, plan_text
+
+        backend = self.hass.data["vacuum_voice"].backend
+        task = plan_text("Борис убери кухню", backend.catalog())[0]
+        wait_for = asyncio.wait_for
+
+        async def change_after_confirmation(awaitable, seconds) -> None:
+            await wait_for(awaitable, seconds)
+            self.hass.states.async_set(
+                self.ids["cleaning_mode"],
+                "mopping",
+                {"options": ["sweeping", "sweeping_and_mopping", "mopping"]},
+            )
+
+        with (
+            patch(
+                "custom_components.vacuum_voice.backend.asyncio.wait_for",
+                change_after_confirmation,
+            ),
+            self.assertRaises(PlanError),
+        ):
+            await backend.dispatch(task, lambda: True)
+        self.assertEqual([call[1] for call in self.calls], ["select_option"])
 
     async def test_mode_override_rejects_before_any_service(self) -> None:
         self.hass.states.async_set(self.ids["customized_cleaning"], "on")

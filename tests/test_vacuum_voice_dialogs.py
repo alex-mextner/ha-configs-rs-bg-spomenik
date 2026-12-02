@@ -7,8 +7,12 @@ import asyncio
 import importlib
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from runpy import run_path
 
-from test_vacuum_voice_engine import load_modules
+load_modules = run_path(str(Path(__file__).with_name("test_vacuum_voice_engine.py")))[
+    "load_modules"
+]
 
 
 class DialogsTests(unittest.IsolatedAsyncioTestCase):
