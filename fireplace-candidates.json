@@ -12,7 +12,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T03:24:12.395306+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:25.817579+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:43.158527+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UC_kH6nzXJ-RKasBZ4pBc7SA",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -362,7 +362,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T09:42:24.588610+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:24.588610+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:41.979957+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -396,7 +396,7 @@
       "duration_seconds": 0,
       "published_at": null,
       "first_seen_at": "2026-11-29T09:42:25.153158+00:00",
-      "metadata_checked_at": "2026-11-29T09:42:25.153158+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:42.620503+00:00",
       "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCQW6ArcP19LC8FvncUjB61Q",
       "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "selectable": false,
@@ -833,17 +833,221 @@
           "https://www.youtube.com/watch?v=sjLI1cvkjrI"
         ]
       }
+    },
+    {
+      "youtube_id": "jfC8o8xQIMY",
+      "id": "youtube-jfC8o8xQIMY",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=jfC8o8xQIMY",
+      "title": "Cambridge, Massachusetts – Quiet Midnight Walk • Autumn Night Ambience (4K Binaural)",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-12-02T07:12:37.947985+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:37.947985+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCZpe0xr8vHFKI7JgPH29xGg",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=jfC8o8xQIMY"
+        ]
+      }
+    },
+    {
+      "youtube_id": "I9BbQaXIWcA",
+      "id": "youtube-I9BbQaXIWcA",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=I9BbQaXIWcA",
+      "title": "Soft Drifting Rain & Moving Fog in the Old Forest — Calming Nature Ambience (4K)",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-12-02T07:12:38.596462+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:38.596462+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCflxoE14C6zalJV8s4UXJJA",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=I9BbQaXIWcA"
+        ]
+      }
+    },
+    {
+      "youtube_id": "36Z9CtcNCvw",
+      "id": "youtube-36Z9CtcNCvw",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=36Z9CtcNCvw",
+      "title": "Fireplace, no loop, 100% real",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-12-02T07:12:39.372084+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:39.372084+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=real%20fireplace%20room%20no%20loop%20camera%20recording",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=36Z9CtcNCvw"
+        ]
+      }
+    },
+    {
+      "youtube_id": "fbcs41bvWgs",
+      "id": "youtube-fbcs41bvWgs",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=fbcs41bvWgs",
+      "title": "[NO ADS] This Fire Isn't Going Anywhere Tonight | No AI, Fireplace 4K (3 Hours)",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-12-02T07:12:40.018461+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:40.018461+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=English%20pub%20fireplace%20real%20fire%20no%20music",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=fbcs41bvWgs"
+        ]
+      }
+    },
+    {
+      "youtube_id": "mSX3OyW9Rao",
+      "id": "youtube-mSX3OyW9Rao",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=mSX3OyW9Rao",
+      "title": "🔥 Fireplace Evenings of Calm: Burning Logs, Crackling Sounds, and the Serenity of Pure Relaxation",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-12-02T07:12:40.706446+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:40.706446+00:00",
+      "discovery_origin": "https://www.youtube.com/results?hl=en&search_query=cabin%20fireplace%20full%20room%20real%20recording",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=mSX3OyW9Rao"
+        ]
+      }
+    },
+    {
+      "youtube_id": "xV1sjxZ2DkM",
+      "id": "youtube-xV1sjxZ2DkM",
+      "kind": "youtube",
+      "url": "https://www.youtube.com/watch?v=xV1sjxZ2DkM",
+      "title": "Salem, Massachusetts - Quiet 2 AM Walk – Autumn Night Ambience (4K Binaural)",
+      "uploader": null,
+      "channel_id": null,
+      "duration_seconds": 0,
+      "published_at": null,
+      "first_seen_at": "2026-12-02T07:12:41.306878+00:00",
+      "metadata_checked_at": "2026-12-02T07:12:41.306878+00:00",
+      "discovery_origin": "https://www.youtube.com/feeds/videos.xml?channel_id=UCZpe0xr8vHFKI7JgPH29xGg",
+      "source_description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectable": false,
+      "reasons": [
+        "capture_unverified",
+        "room_unverified",
+        "video_repeat_unverified",
+        "audio_repeat_unverified",
+        "watch_metadata_unavailable"
+      ],
+      "verification": {
+        "status": "candidate",
+        "real_recording": null,
+        "room_visible": null,
+        "video_loop_seconds": null,
+        "audio_loop_seconds": null,
+        "reviewed_at": null,
+        "evidence": [
+          "https://www.youtube.com/watch?v=xV1sjxZ2DkM"
+        ]
+      }
     }
   ],
   "policy": "Candidate queue only. No metadata-based playback admission.",
-  "updated_at": "2026-11-29T10:11:46.900164+00:00",
+  "updated_at": "2026-12-02T07:12:43.158855+00:00",
   "last_run": {
-    "source_sha": "e3b1356ad91c21e9cf0612825e04b5d3d15602bd",
-    "run_id": "46251059283",
-    "indexed": 54,
+    "source_sha": "e3a3c6e2a5c099c90db2a7366b81cb1ecb95327e",
+    "run_id": "46830714633",
+    "indexed": 53,
     "new_candidates": 6,
     "metadata_retries": 3,
-    "bytes_downloaded": 16561637,
+    "bytes_downloaded": 17061086,
     "full_media_downloaded": false,
     "status": "completed",
     "errors": []
