@@ -22,8 +22,10 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         from homeassistant import loader
         from homeassistant.config_entries import ConfigEntries, ConfigEntry
         from homeassistant.core import HomeAssistant
+        from homeassistant.helpers import area_registry as ar
         from homeassistant.helpers import device_registry as dr
         from homeassistant.helpers import entity_registry as er
+        from homeassistant.helpers import floor_registry as fr
         from homeassistant.helpers import frame
 
         from custom_components.vacuum_voice import CONFIG_SCHEMA, async_setup
@@ -37,6 +39,8 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         dr.async_setup(self.hass)
         await dr.async_load(self.hass, load_empty=True)
         await er.async_load(self.hass, load_empty=True)
+        await ar.async_load(self.hass, load_empty=True)
+        await fr.async_load(self.hass, load_empty=True)
         self.config = CONFIG_SCHEMA({"vacuum_voice": {}})
         with patch("homeassistant.helpers.discovery.async_load_platform"):
             await async_setup(self.hass, self.config)
