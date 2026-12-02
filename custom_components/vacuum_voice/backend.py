@@ -64,9 +64,13 @@ class HABackend:
             for robot in self.catalog()
             if robot.entity_id in targets and robot.mode_entity_id
         )
-        if user is None or any(
-            not user.permissions.check_entity(entity_id, POLICY_CONTROL)
-            for entity_id in targets
+        if (
+            user is None
+            or not user.is_active
+            or any(
+                not user.permissions.check_entity(entity_id, POLICY_CONTROL)
+                for entity_id in targets
+            )
         ):
             fail("unauthorized", "Нет разрешения управлять выбранным пылесосом.")
 

@@ -133,6 +133,13 @@ class Engine:
 
     def cancel(self, entity_id: str | None = None) -> dict[str, Any]:
         """Clear ownership before a separate physical stop/return service is called."""
+        if not self.tasks:
+            return {
+                "ok": True,
+                "status": self.status,
+                "message": "Очередь пуста.",
+                "plan": [],
+            }
         if entity_id and not any(
             task.robot_entity_id == entity_id for task in self.tasks[self.index :]
         ):
@@ -218,23 +225,36 @@ class Engine:
             task.exception()  # A disconnected caller may no longer await this result.
 
     async def _dispatch_owned(self) -> None:
-        self._set_status("dispatching", "Проверяю и отправляю команду.")
-        dispatch = asyncio.create_task(
-            self._dispatch(self.tasks[self.index], self.generation, self.context)
+        task, generation, context = (
+            self.tasks[self.index],
+            self.generation,
+            self.context,
         )
-        dispatch.add_done_callback(self._dispatch_done)
-        await asyncio.shield(dispatch)
-
-    async def _dispatch(self, task: CleanTask, generation: int, context: Any) -> None:
-        if generation != self.generation:
-            fail("cancelled", "Очередь уже отменена.")
+        # No history event may observe the previous job's evidence after publication.
         self.started = self.finished = False
         self.started_at = time.time()
+        self._old_history = set()
         try:
             self._old_history = (
                 self._timestamps(self.backend.history(task.robot_entity_id))
                 | self._used_history
             )
+            self._set_status("dispatching", "Проверяю и отправляю команду.")
+            dispatch = asyncio.create_task(self._dispatch(task, generation, context))
+            dispatch.add_done_callback(self._dispatch_done)
+            await asyncio.shield(dispatch)
+        except Exception as error:
+            if generation == self.generation:
+                self.halt("Подготовка команды не завершена; очередь остановлена.")
+            if isinstance(error, PlanError):
+                raise
+            code = "dispatch_failed"
+            raise PlanError(code, "Не удалось подготовить команду уборки.") from error
+
+    async def _dispatch(self, task: CleanTask, generation: int, context: Any) -> None:
+        if generation != self.generation:
+            fail("cancelled", "Очередь уже отменена.")
+        try:
             async with self._robot_locks.setdefault(
                 task.robot_entity_id, asyncio.Lock()
             ):

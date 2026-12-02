@@ -254,7 +254,8 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.hass.auth = SimpleNamespace(
             async_get_user=AsyncMock(
                 return_value=SimpleNamespace(
-                    permissions=SimpleNamespace(check_entity=Mock(return_value=False))
+                    is_active=True,
+                    permissions=SimpleNamespace(check_entity=Mock(return_value=False)),
                 )
             )
         )
@@ -283,13 +284,14 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.hass.auth = SimpleNamespace(
             async_get_user=AsyncMock(
                 return_value=SimpleNamespace(
+                    is_active=True,
                     permissions=SimpleNamespace(
                         check_entity=Mock(
                             side_effect=lambda entity, _policy: (
                                 entity != "vacuum.second"
                             )
                         )
-                    )
+                    ),
                 )
             )
         )
@@ -311,7 +313,8 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.hass.auth = SimpleNamespace(
             async_get_user=AsyncMock(
                 return_value=SimpleNamespace(
-                    permissions=SimpleNamespace(check_entity=Mock(return_value=False))
+                    is_active=True,
+                    permissions=SimpleNamespace(check_entity=Mock(return_value=False)),
                 )
             )
         )
@@ -337,7 +340,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.hass.auth = SimpleNamespace(
             async_get_user=AsyncMock(
                 return_value=SimpleNamespace(
-                    permissions=SimpleNamespace(check_entity=permission)
+                    is_active=True, permissions=SimpleNamespace(check_entity=permission)
                 )
             )
         )
@@ -365,6 +368,42 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response["ok"])
         self.assertEqual([item.user_id for item in self.contexts], ["owner", "owner"])
         self.assertTrue(all(item is context for item in self.contexts))
+
+    async def test_deactivated_user_cannot_dispatch_the_next_step(self) -> None:
+        from homeassistant.core import Context
+
+        user = SimpleNamespace(
+            is_active=True,
+            permissions=SimpleNamespace(check_entity=Mock(return_value=True)),
+        )
+        self.hass.auth = SimpleNamespace(async_get_user=AsyncMock(return_value=user))
+        response = await self.hass.services.async_call(
+            "vacuum_voice",
+            "execute",
+            {"text": "сначала Борис пропылесось кухню потом помой там"},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id="owner"),
+        )
+        self.assertTrue(response["ok"])
+        user.is_active = False
+        engine = self.hass.data["vacuum_voice"].engine
+        await engine.task_event(
+            self.ids["vacuum"],
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await engine.task_event(self.ids["vacuum"], {"completed": True})
+        await engine.history_event(
+            self.ids["vacuum"],
+            {"new": {"timestamp": engine.started_at, "completed": True}},
+        )
+        self.assertEqual(len(self.calls), 2)  # First mode and start only.
+        self.assertEqual(engine.status, "halted")
 
     async def test_webhook_denial_returns_status_without_logging_secret(self) -> None:
         from homeassistant.components import webhook

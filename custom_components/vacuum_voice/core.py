@@ -206,7 +206,7 @@ def _combined_mode(words: list[str], dry: set[int], wet: set[int]) -> bool:
         return False
     first, last = min(dry | wet), max(dry | wet)
     between = set(words[first + 1 : last])
-    connectors = {"и", "плюс"}
+    connectors = {"и", "плюс", "с"}
     allowed = connectors | _forms("уборка") | _forms("режим")
     return bool(between & connectors) and between <= allowed
 

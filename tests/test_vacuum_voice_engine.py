@@ -186,6 +186,51 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.backend.contexts, [context, context])
 
+    async def test_old_completion_cannot_advance_before_dispatch_child_runs(
+        self,
+    ) -> None:
+        await self.engine.submit(self.tasks[:1], dry_run=False)
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        old_history = {"old": {"timestamp": self.engine.started_at, "completed": True}}
+        await self.engine.history_event("vacuum.test", old_history)
+        self.assertEqual(self.engine.status, "completed")
+        self.backend.records = old_history
+        scheduled = []
+
+        def history_already_queued() -> None:
+            if self.engine.status == "dispatching" and not scheduled:
+                scheduled.append(
+                    asyncio.create_task(
+                        self.engine.history_event("vacuum.test", old_history)
+                    )
+                )
+
+        self.engine.changed = history_already_queued
+        await self.engine.submit(self.tasks, dry_run=False)
+        await asyncio.gather(*scheduled)
+        self.assertEqual(len(self.backend.calls), 2)  # Previous job and new first step.
+        self.assertEqual(self.engine.index, 0)
+        self.assertEqual(self.backend.calls[-1].cleaning_mode, "vacuum_only")
+
+    async def test_empty_cancel_preserves_terminal_result(self) -> None:
+        self.engine.status = "unconfirmed"
+        self.engine.message = "Результат не подтвержден."
+        generation = self.engine.generation
+        response = await self.engine.cancel_and_wait()
+        self.assertTrue(response["ok"])
+        self.assertEqual(self.engine.status, "unconfirmed")
+        self.assertEqual(self.engine.message, "Результат не подтвержден.")
+        self.assertEqual(self.engine.generation, generation)
+
     async def test_active_job_blocks_concurrent_start(self) -> None:
         first = await self.engine.submit(self.tasks, dry_run=False)
         second = await self.engine.submit(self.tasks, dry_run=False)
