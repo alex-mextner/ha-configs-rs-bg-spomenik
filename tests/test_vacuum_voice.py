@@ -79,6 +79,40 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
                 self.assertEqual(task.segments, (2,))
 
+    def test_room_specific_modes_do_not_merge_into_wet_everywhere(self) -> None:
+        for phrase in (
+            "Борис сухая уборка на кухне и влажная уборка в гостиной",
+            "Борис помой кухню и пропылесось гостиную",
+            "Борис пропылесось кухню и помой гостиную",
+        ):
+            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(phrase, self.robots)
+
+    def test_possessive_my_vacuum_does_not_select_wet_mode(self) -> None:
+        task = self.core.plan_text("Алиса запусти мой пылесос", self.robots[:1])[0]
+        self.assertEqual(task.cleaning_mode, "vacuum_only")
+
+    def test_soft_adjective_and_fleeting_vowel_room_inflections(self) -> None:
+        robot = replace(
+            self.robots[0],
+            floor="Третий этаж",
+            rooms=(
+                self.core.Room(1, "Прихожая"),
+                self.core.Room(2, "Санузел"),
+                self.core.Room(3, "Лоджия"),
+            ),
+        )
+        for phrase, target in (
+            ("убери в прихожей", (1,)),
+            ("убери в санузле", (2,)),
+            ("убери в лоджии", (3,)),
+        ):
+            with self.subTest(phrase=phrase):
+                task = self.core.plan_text(phrase, (robot,))[0]
+                self.assertEqual(task.segments, target)
+        task = self.core.plan_text("запусти пылесос на третьем этаже", (robot,))[0]
+        self.assertEqual(task.target_type, "all")
+
     def test_floor_selects_robot(self) -> None:
         task = self.core.plan_text("запусти пылесос на втором этаже", self.robots)[0]
         self.assertEqual(task.robot_entity_id, "vacuum.robot_upstairs")
@@ -167,7 +201,14 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(tasks[0].segments, (1, 2))
 
     def test_dangling_target_preposition_refuses(self) -> None:
-        for phrase in ("Борис убери в", "Борис включи на", "Борис помой во"):
+        for phrase in (
+            "Борис убери в",
+            "Борис включи на",
+            "Борис помой во",
+            "Борис убери в, пожалуйста",
+            "Борис включи на, пожалуйста мне",
+            "Борис убери кухню в, пожалуйста",
+        ):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
                 self.core.plan_text(phrase, self.robots)
 

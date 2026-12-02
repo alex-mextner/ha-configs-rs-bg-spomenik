@@ -94,11 +94,15 @@ def tokens(text: str) -> list[str]:
 
 
 def _forms(word: str) -> set[str]:
-    result = {word}
+    irregular = {
+        "третий": ("третьего", "третьему", "третьим", "третьем"),
+        "санузел": ("санузла", "санузлу", "санузлом", "санузле"),
+    }
+    result = {word, *irregular.get(word, ())}
     if not re.fullmatch(r"[а-я]+", word):
         return result
     endings = (
-        ("ая", ("ой", "ую", "ою")),
+        ("ая", ("ой", "ей", "ую", "ою")),
         ("яя", ("ей", "юю", "ею")),
         ("ый", ("ого", "ому", "ым", "ом")),
         ("ий", ("его", "ему", "им", "ем", "ия", "ию", "ием", "ии")),
@@ -198,14 +202,13 @@ def structured_task(  # noqa: PLR0913 - explicit service contract
 
 
 def _combined_mode(words: list[str], dry: set[int], wet: set[int]) -> bool:
-    if (
-        not dry
-        or not wet
-        or any(words[i] not in _forms("сухая") | _forms("обычная") for i in dry)
-    ):
+    if not dry or not wet:
         return False
     first, last = min(dry | wet), max(dry | wet)
-    return any(words[i] in {"и", "плюс"} for i in range(first + 1, last))
+    between = set(words[first + 1 : last])
+    connectors = {"и", "плюс"}
+    allowed = connectors | _forms("уборка") | _forms("режим")
+    return bool(between & connectors) and between <= allowed
 
 
 def _mode(words: list[str]) -> tuple[str, set[int]]:
@@ -214,11 +217,15 @@ def _mode(words: list[str]) -> tuple[str, set[int]]:
         r"только (помой|мой|протри|влажн|мокр)|без (пылесоса|всасывания)", text
     ):
         fail("mop_only_unsupported", "Влажная уборка включает пылесос и мытье вместе.")
-    dry = _forms("сухая") | _forms("обычная")
+    dry = (
+        _forms("сухая")
+        | _forms("обычная")
+        | {"пропылесось", "пропылесосить", "пылесось"}
+    )
     wet = (
         _forms("влажная")
         | _forms("мокрая")
-        | {"помой", "помыть", "мой", "протри", "мытьем", "мытье"}
+        | {"помой", "помыть", "протри", "мытьем", "мытье"}
     )
     dry_indices = {i for i, word in enumerate(words) if word in dry}
     wet_indices = {i for i, word in enumerate(words) if word in wet}
@@ -293,7 +300,6 @@ ACTIONS = {
     "пылесось",
     "помой",
     "помыть",
-    "мой",
     "протри",
 }
 FILLER = {
@@ -307,6 +313,8 @@ FILLER = {
     "с",
     "для",
     "мне",
+    "мой",
+    "моего",
     "там",
 } | ACTIONS
 for _word in ("уборка", "режим", "пылесос", "робот", "пол", "комната"):
@@ -332,6 +340,20 @@ def _whole_indices(words: list[str]) -> set[int]:
     return result
 
 
+def _check_target_prepositions(clause: Clause) -> None:
+    targets = clause.whole | {
+        i for i in clause.consumed if clause.words[i] not in ACTIONS
+    }
+    for kind, start, end in clause.mentions:
+        if kind != "robot":
+            targets.update(range(start, end))
+    for index, word in enumerate(clause.words):
+        if word in {"в", "во", "на", "с", "для"} and not any(
+            target > index for target in targets
+        ):
+            fail("missing_target", "Назовите цель уборки полностью.")
+
+
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
     words = tokens(text)
     if not words or words[-1] in {"в", "во", "на", "с", "для"}:
@@ -342,7 +364,9 @@ def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
         fail("missing_action", "Скажите, какую уборку нужно выполнить.")
     if set(words) & _forms("комната") and not any(k[0] == "room" for k in mentions):
         fail("missing_target", "Назовите комнату для уборки.")
-    return Clause(words, mode, consumed, mentions, _whole_indices(words))
+    clause = Clause(words, mode, consumed, mentions, _whole_indices(words))
+    _check_target_prepositions(clause)
+    return clause
 
 
 def _check_unknown(clause: Clause) -> None:
