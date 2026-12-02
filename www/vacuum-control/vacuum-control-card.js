@@ -527,13 +527,18 @@ export class VacuumControlCard extends HTMLElement {
 
   _mapHass() {
     return selectionOnlyHass(this._hass, (data) => {
-      const robot = this._robot();
-      if (data.robot_entity_id !== robot?.entity_id ||
-          data.expected_map_id !== mapIdentity(robot) || data.cleaning_mode !== this._mode) {
-        throw new Error("Выбор устарел. Выберите комнаты или зоны заново.");
+      try {
+        const robot = this._robot();
+        if (data.robot_entity_id !== robot?.entity_id ||
+            data.expected_map_id !== mapIdentity(robot) || data.cleaning_mode !== this._mode) {
+          throw new Error("Выбор устарел. Выберите комнаты или зоны заново.");
+        }
+        const values = data.target_type === "segments" ? data.segments : data.zone;
+        this._append(tasksFromSelection(robot, this._mode, data.target_type, values));
+      } catch (error) {
+        this._message(error.message, true);
+        throw error;
       }
-      const values = data.target_type === "segments" ? data.segments : data.zone;
-      this._append(tasksFromSelection(robot, this._mode, data.target_type, values));
     });
   }
 

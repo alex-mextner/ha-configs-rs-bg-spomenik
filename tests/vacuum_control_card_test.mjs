@@ -91,3 +91,62 @@ test("queue limits and invalid coordinates fail before adding any step", () => {
     assert.throws(() => model.normalizeZone(zone));
   }
 });
+
+async function loadCardClass() {
+  const modelUrl = "data:text/javascript;base64," + Buffer.from(source).toString("base64");
+  const cardSource = (await readFile(
+    new URL("../www/vacuum-control/vacuum-control-card.js", import.meta.url), "utf8",
+  )).replace(
+    /from "\.\/vacuum-control-model\.js(?:\?[^"]*)?"/,
+    "from " + JSON.stringify(modelUrl),
+  );
+  const globals = ["HTMLElement", "customElements", "window"];
+  const previous = globals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  Object.assign(globalThis, {
+    HTMLElement: class {},
+    customElements: { get() {}, define() {} },
+    window: { customCards: [] },
+  });
+  try {
+    const module = await import("data:text/javascript;base64," + Buffer.from(cardSource).toString("base64"));
+    return module.VacuumControlCard;
+  } finally {
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+}
+
+test("map selection failures are visible and leave the draft and backend untouched", async () => {
+  const Card = await loadCardClass();
+  for (const scenario of [
+    { expectedMap: robot.map_id, expectedMessage: /не больше 10 шагов/ },
+    { expectedMap: "fixture:old_map", expectedMessage: /Выбор устарел/ },
+  ]) {
+    let backendCalls = 0;
+    const card = Object.create(Card.prototype);
+    card._hass = { callService() { backendCalls += 1; } };
+    card._robots = [robot];
+    card._selected = robot.entity_id;
+    card._mode = "vacuum_only";
+    card._busy = false;
+    card._draft = Array.from({ length: 9 }, () => ({
+      task: model.baseTask(robot, "vacuum_only", "all"),
+    }));
+    const originalDraft = structuredClone(card._draft);
+    card._els = { message: { textContent: "", dataset: {}, hidden: true } };
+
+    await assert.rejects(card._mapHass().callService("vacuum_voice", "clean", {
+      dry_run: true, robot_entity_id: robot.entity_id,
+      expected_map_id: scenario.expectedMap, cleaning_mode: "vacuum_only",
+      target_type: "segments", segments: [2, 1],
+    }), scenario.expectedMessage);
+
+    assert.match(card._els.message.textContent, scenario.expectedMessage);
+    assert.equal(card._els.message.dataset.error, "true");
+    assert.equal(card._els.message.hidden, false);
+    assert.deepEqual(card._draft, originalDraft);
+    assert.equal(backendCalls, 0);
+  }
+});
