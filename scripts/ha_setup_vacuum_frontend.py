@@ -42,8 +42,7 @@ class Progress:
         """Record the outcome and elapsed time, then close the log."""
         result = "complete" if success else "failed"
         self.write(
-            f"{result} elapsed_s={time.monotonic() - self.started:.1f} "
-            f"log={self.path}"
+            f"{result} elapsed_s={time.monotonic() - self.started:.1f} log={self.path}"
         )
         self.handle.close()
 
