@@ -134,6 +134,7 @@ class Engine:
     def cancel(self, entity_id: str | None = None) -> dict[str, Any]:
         """Clear ownership before a separate physical stop/return service is called."""
         if not self.tasks:
+            self.generation += 1  # Pending authorization is not yet an owned task.
             return {
                 "ok": True,
                 "status": self.status,

@@ -221,6 +221,25 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.index, 0)
         self.assertEqual(self.backend.calls[-1].cleaning_mode, "vacuum_only")
 
+    async def test_empty_cancel_invalidates_submit_waiting_for_authorization(
+        self,
+    ) -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def authorize(_tasks: Any, _context: Any) -> None:
+            entered.set()
+            await release.wait()
+
+        self.backend.authorize = authorize
+        request = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
+        await asyncio.wait_for(entered.wait(), 1)
+        await self.engine.cancel_and_wait()
+        release.set()
+        response = await request
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["code"], "cancelled")
+        self.assertEqual(self.backend.calls, [])
+
     async def test_empty_cancel_preserves_terminal_result(self) -> None:
         self.engine.status = "unconfirmed"
         self.engine.message = "Результат не подтвержден."
@@ -229,7 +248,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response["ok"])
         self.assertEqual(self.engine.status, "unconfirmed")
         self.assertEqual(self.engine.message, "Результат не подтвержден.")
-        self.assertEqual(self.engine.generation, generation)
+        self.assertEqual(self.engine.generation, generation + 1)
 
     async def test_active_job_blocks_concurrent_start(self) -> None:
         first = await self.engine.submit(self.tasks, dry_run=False)
