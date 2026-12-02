@@ -89,6 +89,8 @@ class PlannerTests(unittest.TestCase):
             "Борис убери кухню и помой гостиную",
             "Борис помой кухню и убери гостиную",
             "Борис помой кухню и пылесос в гостиной",
+            "Борис кухню убери, гостиную помой",
+            "Борис запусти влажную уборку на кухне и пылесос в гостиной",
             "Борис пылесос на кухне плюс влажная уборка в гостиной",
         ):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
@@ -98,6 +100,8 @@ class PlannerTests(unittest.TestCase):
         for phrase in (
             "Борис пропылесось и помой кухню и гостиную",
             "Борис помой кухню и гостиную",
+            "Борис помой кухню и помой гостиную",
+            "Борис включи влажную уборку на кухне и влажную уборку в гостиной",
             "Борис включи в кухне и гостиной влажную уборку",
         ):
             with self.subTest(phrase=phrase):
@@ -108,6 +112,18 @@ class PlannerTests(unittest.TestCase):
             "Борис на кухне включи влажную уборку на кухне", self.robots
         )[0]
         self.assertEqual(repeated.segments, (2,))
+
+    def test_shared_room_name_does_not_change_selected_robots_mode_scope(self) -> None:
+        robots = (
+            self.robots[0],
+            replace(self.robots[1], rooms=(self.core.Room(10, "Кухня"),)),
+        )
+        task = self.core.plan_text(
+            "Борис на кухне включи влажную уборку на кухне", robots
+        )[0]
+        self.assertEqual(task.robot_entity_id, "vacuum.robot_downstairs")
+        self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
+        self.assertEqual(task.segments, (2,))
 
     def test_possessive_my_vacuum_does_not_select_wet_mode(self) -> None:
         task = self.core.plan_text("Алиса запусти мой пылесос", self.robots[:1])[0]

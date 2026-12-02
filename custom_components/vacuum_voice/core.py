@@ -355,17 +355,27 @@ def _check_target_prepositions(clause: Clause) -> None:
 
 
 def _mode_scope_marker(clause: Clause, index: int) -> bool:
-    if any(
-        start <= index < end
-        for kind, start, end in clause.mentions
-        if kind in {"room", "zone"}
-    ):
+    if any(start <= index < end for _kind, start, end in clause.mentions):
         return False
     predicates = ACTIONS | _forms("пылесос") | _forms("уборка")
     return index in clause.consumed or clause.words[index] in predicates
 
 
-def _check_mode_scope(clause: Clause) -> None:
+def _check_wet_predicates(clause: Clause, spans: list[tuple[int, int]]) -> None:
+    cursor = 0
+    for start, end in [*spans, (len(clause.words), len(clause.words))]:
+        has_predicate = any(
+            _mode_scope_marker(clause, index) for index in range(cursor, start)
+        )
+        if has_predicate and _mode(clause.words[cursor:start])[0] != "vacuum_and_mop":
+            fail(
+                "conflicting_mode",
+                "Для разных режимов по комнатам скажите: сначала, затем.",
+            )
+        cursor = end
+
+
+def _check_mode_scope(clause: Clause, selected: Robot) -> None:
     if clause.mode != "vacuum_and_mop":
         return
     mentions = {
@@ -374,20 +384,17 @@ def _check_mode_scope(clause: Clause) -> None:
         if key[0] in {"room", "zone"}
     }
     targets = {
-        (robot.entity_id, kind, target.id)
+        (kind, target.id)
         for (kind, _start, _end), values in mentions.items()
         for robot, target in values
-        if target is not None
+        if target is not None and robot.entity_id == selected.entity_id
     }
     if len(targets) <= 1:
         return
-    first_end = min(key[2] for key in mentions)
-    last_start = max(key[1] for key in mentions)
+    spans = sorted({(start, end) for _kind, start, end in mentions})
+    first_end, last_start = spans[0][1], spans[-1][0]
     if any(_mode_scope_marker(clause, index) for index in range(first_end, last_start)):
-        fail(
-            "conflicting_mode",
-            "Для разных режимов по комнатам скажите: сначала, затем.",
-        )
+        _check_wet_predicates(clause, spans)
 
 
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
@@ -402,15 +409,23 @@ def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
         fail("missing_target", "Назовите комнату для уборки.")
     clause = Clause(words, mode, consumed, mentions, _whole_indices(words))
     _check_target_prepositions(clause)
-    _check_mode_scope(clause)
     return clause
 
 
 def _check_unknown(clause: Clause) -> None:
+    consumed = (
+        clause.consumed
+        | clause.whole
+        | {
+            index
+            for _kind, start, end in clause.mentions
+            for index in range(start, end)
+        }
+    )
     unknown = [
         word
         for i, word in enumerate(clause.words)
-        if i not in clause.consumed and word not in FILLER
+        if i not in consumed and word not in FILLER
     ]
     if unknown:
         fail(
@@ -423,14 +438,12 @@ def _select_robot(
     clause: Clause, robots: tuple[Robot, ...], previous: CleanTask | None
 ) -> Robot:
     candidates = {robot.entity_id for robot in robots}
-    for (_, start, end), values in clause.mentions.items():
+    for values in clause.mentions.values():
         candidates &= {robot.entity_id for robot, _ in values}
-        clause.consumed.update(range(start, end))
     if not clause.mentions and previous:
         candidates &= {previous.robot_entity_id}
     if not candidates:
         fail("conflicting_target", "Имя пылесоса, этаж и комната не совпадают.")
-    clause.consumed |= clause.whole
     _check_unknown(clause)
     if len(candidates) != 1:
         fail("ambiguous_robot", "Какой пылесос или этаж нужно убрать?")
@@ -488,6 +501,7 @@ def _clause(
     clause = _prepare_clause(text, robots)
     robot = _select_robot(clause, robots, previous)
     rooms, zones = _targets(clause, robot)
+    _check_mode_scope(clause, robot)
     if rooms:
         return structured_task(
             robots, robot.entity_id, clause.mode, "segments", segments=sorted(rooms)
