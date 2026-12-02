@@ -372,12 +372,14 @@ def _shared_outer_mode(clause: Clause, start: int, end: int) -> bool:
         )
     if clause.mode != "vacuum_and_mop":
         return False
-    neutral_actions = ACTIONS - DRY_ACTIONS - WET_ACTIONS
-    # A generic imperative can take a shared trailing mode modifier, not a
+    neutral_predicates = (
+        (ACTIONS - DRY_ACTIONS - WET_ACTIONS) | _forms("пылесос") | _forms("уборка")
+    )
+    # A generic cleaning request can take a shared trailing mode modifier, not a
     # separate action. Conversely, a leading mode can take a trailing start.
     trailing_modifier = (
         prefix_mode == "vacuum_only"
-        and prefix <= neutral_actions
+        and prefix <= neutral_predicates
         and suffix_mode == "vacuum_and_mop"
         and _instrumental_modifier(suffix)
     )
