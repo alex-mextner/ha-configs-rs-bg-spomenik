@@ -9,7 +9,7 @@ import json
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 HA_AVAILABLE = __import__("importlib.util").util.find_spec("homeassistant") is not None
 
@@ -98,9 +98,11 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(self.ids["customized_cleaning"], "off")
         self.hass.states.async_set(self.ids["cleaning_history"], "unknown")
         self.calls = []
+        self.contexts = []
 
         async def mode(call) -> None:
             self.calls.append((call.domain, call.service, dict(call.data)))
+            self.contexts.append(call.context)
             self.hass.states.async_set(
                 self.ids["cleaning_mode"],
                 call.data["option"],
@@ -109,6 +111,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
 
         async def clean(call) -> None:
             self.calls.append((call.domain, call.service, dict(call.data)))
+            self.contexts.append(call.context)
 
         self.hass.services.async_register("select", "select_option", mode)
         self.hass.services.async_register(
@@ -245,6 +248,116 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(response["ok"])
         self.assertEqual(response["code"], "service_failed")
 
+    async def test_restricted_user_cannot_start_or_change_mode(self) -> None:
+        from homeassistant.core import Context
+
+        self.hass.auth = SimpleNamespace(
+            async_get_user=AsyncMock(
+                return_value=SimpleNamespace(
+                    permissions=SimpleNamespace(check_entity=Mock(return_value=False))
+                )
+            )
+        )
+        response = await self.hass.services.async_call(
+            "vacuum_voice",
+            "execute",
+            {"text": "Борис помой кухню"},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id="restricted"),
+        )
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["code"], "unauthorized")
+        self.assertEqual(self.calls, [])
+
+    async def test_restricted_user_cannot_cancel_an_owned_queue(self) -> None:
+        from homeassistant.core import Context
+
+        await self.call("execute", {"text": "Борис помой кухню"})
+        self.hass.auth = SimpleNamespace(
+            async_get_user=AsyncMock(
+                return_value=SimpleNamespace(
+                    permissions=SimpleNamespace(check_entity=Mock(return_value=False))
+                )
+            )
+        )
+        response = await self.hass.services.async_call(
+            "vacuum_voice",
+            "cancel",
+            {},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id="restricted"),
+        )
+        self.assertFalse(response["ok"])
+        self.assertIsNotNone(self.hass.data["vacuum_voice"].engine.current)
+
+    async def test_mode_permission_required_and_authorized_context_is_retained(
+        self,
+    ) -> None:
+        from homeassistant.core import Context
+
+        permission = Mock(
+            side_effect=lambda entity, _policy: entity == self.ids["vacuum"]
+        )
+        self.hass.auth = SimpleNamespace(
+            async_get_user=AsyncMock(
+                return_value=SimpleNamespace(
+                    permissions=SimpleNamespace(check_entity=permission)
+                )
+            )
+        )
+        context = Context(user_id="owner")
+        response = await self.hass.services.async_call(
+            "vacuum_voice",
+            "execute",
+            {"text": "Борис помой кухню"},
+            blocking=True,
+            return_response=True,
+            context=context,
+        )
+        self.assertFalse(response["ok"])
+        self.assertEqual(self.calls, [])
+        permission.side_effect = None
+        permission.return_value = True
+        response = await self.hass.services.async_call(
+            "vacuum_voice",
+            "execute",
+            {"text": "Борис помой кухню"},
+            blocking=True,
+            return_response=True,
+            context=context,
+        )
+        self.assertTrue(response["ok"])
+        self.assertEqual([item.user_id for item in self.contexts], ["owner", "owner"])
+        self.assertTrue(all(item is context for item in self.contexts))
+
+    async def test_webhook_denial_returns_status_without_logging_secret(self) -> None:
+        from homeassistant.components import webhook
+
+        start = await self.call("enrollment_start", {"skill_id": "skill"})
+        webhook_id = start["webhook_path"].rsplit("/", 1)[1]
+        body = json.dumps({"version": "1.0", "session": {"skill_id": "wrong"}}).encode()
+        request = SimpleNamespace(
+            method="POST",
+            remote="127.0.0.1",
+            content=AsyncMock(),
+            content_type="application/json",
+            content_length=len(body),
+            read=AsyncMock(return_value=body),
+        )
+        with patch.object(webhook._LOGGER, "exception") as logged:
+            response = await webhook.async_handle_webhook(
+                self.hass, webhook_id, request
+            )
+            self.assertEqual(response.status, 403)
+            request.content_type = "text/plain"
+            response = await webhook.async_handle_webhook(
+                self.hass, webhook_id, request
+            )
+            self.assertEqual(response.status, 400)
+        logged.assert_not_called()
+
     async def test_enrollment_services_require_admin(self) -> None:
         from homeassistant.core import Context
         from homeassistant.exceptions import Unauthorized
@@ -297,15 +410,13 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
 
     async def test_replaced_enrollment_url_cannot_observe_new_window(self) -> None:
-        from aiohttp import web
-
         router = self.hass.data["vacuum_voice"]
         start = await self.call("enrollment_start", {"skill_id": "skill"})
         old_id = start["webhook_path"].rsplit("/", 1)[1]
         await self.call("enrollment_start", {"skill_id": "skill"})
         request = SimpleNamespace(read=AsyncMock())
-        with self.assertRaises(web.HTTPForbidden):
-            await router.enrollment_webhook(self.hass, old_id, request)
+        response = await router.enrollment_webhook(self.hass, old_id, request)
+        self.assertEqual(response.status, 403)
         request.read.assert_not_called()
         self.assertEqual((await self.call("enrollment_status", {}))["user_ids"], [])
 

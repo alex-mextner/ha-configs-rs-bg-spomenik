@@ -14,7 +14,13 @@ import voluptuous as vol
 from aiohttp import web
 from homeassistant.components import webhook
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_STATE_CHANGED
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.core import (
+    Context,
+    HomeAssistant,
+    ServiceCall,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.helpers import (
     config_validation as cv,
 )
@@ -197,25 +203,28 @@ class Router:
             return await self.engine.cancel_and_wait()
         return await self.command(text, dry_run=False)
 
-    async def command(self, text: str, *, dry_run: bool) -> dict[str, Any]:
+    async def command(
+        self, text: str, *, dry_run: bool, context: Context | None = None
+    ) -> dict[str, Any]:
         """Return a complete validated plan or a precise refusal."""
         try:
             tasks = plan_text(text, self.backend.catalog())
         except PlanError as error:
             return rejected(error)
-        return await self.engine.submit(tasks, dry_run=dry_run)
+        return await self.engine.submit(tasks, dry_run=dry_run, context=context)
 
     async def service(self, call: ServiceCall) -> dict[str, Any]:
         """Expose the same plan/dispatch boundary to the dashboard and automations."""
         if call.service == "catalog":
             return self.snapshot()
         if call.service == "cancel":
-            return await self.engine.cancel_and_wait(call.data.get("robot_entity_id"))
+            return await self._authorized_cancel(call)
         if call.service in {"command", "plan", "execute"}:
             return await self.command(
                 call.data["text"],
                 dry_run=call.service == "plan"
                 or (call.service == "command" and call.data["dry_run"]),
+                context=call.context,
             )
         try:
             if call.data.get("enqueue"):
@@ -245,7 +254,25 @@ class Router:
                 tasks.append(task)
         except PlanError as error:
             return rejected(error)
-        return await self.engine.submit(tasks, dry_run=call.data["dry_run"])
+        return await self.engine.submit(
+            tasks, dry_run=call.data["dry_run"], context=call.context
+        )
+
+    async def _authorized_cancel(self, call: ServiceCall) -> dict[str, Any]:
+        generation = self.engine.generation
+        entity_id = call.data.get("robot_entity_id")
+        tasks = [
+            task
+            for task in self.engine.tasks[self.engine.index :]
+            if not entity_id or task.robot_entity_id == entity_id
+        ]
+        try:
+            await self.backend.authorize(tasks, call.context)
+            if generation != self.engine.generation:
+                fail("queue_changed", "Очередь изменилась. Повторите отмену.")
+        except PlanError as error:
+            return rejected(error)
+        return await self.engine.cancel_and_wait(entity_id)
 
     @callback
     def _effective_mode(self, entity_id: str) -> str | None:
@@ -422,11 +449,13 @@ class Router:
         """Observe one exact skill without consulting a parser, engine or catalog."""
         enrollment = self.enrollment
         if not enrollment or _webhook_id != self.enrollment_webhook_id:
-            raise web.HTTPForbidden
+            return web.Response(status=403)
         try:
             response = enrollment.observe(await self._public_request(request))
-        except (ValueError, TypeError) as error:
-            raise web.HTTPForbidden from error
+        except web.HTTPException as error:
+            return web.Response(status=error.status)
+        except (ValueError, TypeError):
+            return web.Response(status=403)
         return web.json_response(response)
 
     async def webhook(
@@ -434,11 +463,13 @@ class Router:
     ) -> web.Response:
         """Require the secret URL and configured skill/user allowlist together."""
         if not self.dialogs:
-            raise web.HTTPForbidden
+            return web.Response(status=403)
         try:
             response = await self.dialogs.handle(await self._public_request(request))
-        except (ValueError, TypeError, DialogsDeniedError) as error:
-            raise web.HTTPForbidden from error
+        except web.HTTPException as error:
+            return web.Response(status=error.status)
+        except (ValueError, TypeError, DialogsDeniedError):
+            return web.Response(status=403)
         return web.json_response(response)
 
     @callback
@@ -491,7 +522,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             hass.bus.async_listen("dreame_vacuum_task_status", router.task_event),
             hass.bus.async_listen("dreame_vacuum_error", router.error_event),
             hass.bus.async_listen(EVENT_STATE_CHANGED, router.state_event),
-            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, router.close),
+            hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, router.close),
         ]
     )
     for event_type in (

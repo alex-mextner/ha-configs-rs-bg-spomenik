@@ -62,6 +62,8 @@ class FakeBackend:
         self.idle = True
         self.records = {}
         self.pause = None
+        self.unexpected_error = None
+        self.contexts = []
 
     def catalog(self) -> tuple[Any, ...]:
         return self.robots
@@ -71,7 +73,10 @@ class FakeBackend:
             msg = "stale_map"
             raise self.core.PlanError(msg, "Карта изменилась.")
 
-    async def dispatch(self, task: Any, valid: Any) -> None:
+    async def authorize(self, _tasks: Any, _context: Any) -> None:
+        return
+
+    async def dispatch(self, task: Any, valid: Any, *, context: Any = None) -> None:
         if self.pause:
             await self.pause.wait()
         if not valid():
@@ -80,7 +85,10 @@ class FakeBackend:
         if self.fail:
             msg = "service_failed"
             raise self.core.PlanError(msg, "Робот отклонил команду.")
+        if self.unexpected_error:
+            raise self.unexpected_error
         self.calls.append(task)
+        self.contexts.append(context)
 
     def is_idle(self, _entity_id: str) -> bool:
         return self.idle
@@ -118,6 +126,65 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(self.engine.status, "halted")
         self.assertEqual(self.backend.calls, [])
+
+    async def test_caller_cancellation_does_not_abandon_owned_dispatch(self) -> None:
+        self.backend.pause = asyncio.Event()
+        request = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
+        await asyncio.sleep(0)
+        request.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await request
+        self.assertEqual(self.engine.status, "dispatching")
+        busy = await self.engine.submit(self.tasks, dry_run=False)
+        self.assertFalse(busy["ok"])
+        self.backend.pause.set()
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.backend.calls), 1)
+        self.assertEqual(self.engine.status, "starting")
+
+    async def test_unexpected_dispatch_failure_halts_without_false_success(
+        self,
+    ) -> None:
+        self.backend.unexpected_error = ValueError("backend schema rejected")
+        response = await self.engine.submit(self.tasks, dry_run=False)
+        self.assertFalse(response["ok"])
+        self.assertEqual(self.engine.status, "halted")
+        self.assertEqual(self.backend.calls, [])
+
+    async def test_single_job_without_history_ends_unconfirmed(self) -> None:
+        self.backend.robots = (replace(self.backend.robots[0], history_entity_id=None),)
+        await self.engine.submit(self.tasks[:1], dry_run=False)
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        self.assertEqual(self.engine.status, "unconfirmed")
+        self.assertIsNone(self.engine.current)
+        self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_authorization_context_survives_queue_advance(self) -> None:
+        context = object()
+        await self.engine.submit(self.tasks, dry_run=False, context=context)
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        await self.engine.history_event(
+            "vacuum.test", {"new": {"timestamp": time.time(), "completed": True}}
+        )
+        self.assertEqual(self.backend.contexts, [context, context])
 
     async def test_active_job_blocks_concurrent_start(self) -> None:
         first = await self.engine.submit(self.tasks, dry_run=False)

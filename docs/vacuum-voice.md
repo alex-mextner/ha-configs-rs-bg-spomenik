@@ -11,7 +11,10 @@ into its rules.
 «Сухая уборка» means **vacuum only**. «Влажная уборка», «пропылесось и помой»,
 «сухая и влажная уборка» and «пылесос плюс влажная уборка» mean **vacuum and mop
 together**. An omitted mode defaults to vacuum only, regardless of the previous
-hardware mode. Explicit mop-only requests are refused.
+hardware mode. Explicit mop-only requests are refused. Different modes attached to
+different rooms within one clause are refused; use «сначала … затем …» to make
+the intended sequence explicit. The possessive «мой пылесос» retains the dry
+default; use «помой» for the wet action.
 
 The parser accepts inflected names and rooms, generic «пылесос» or «робот», floor
 names, several explicitly named rooms, and configured zone names. With several
@@ -92,6 +95,11 @@ the requested dry/wet mode. Disable those overrides using their normal controls
 before voice cleaning. The mode and map are checked again after asynchronous
 operations and before every later queue step.
 
+HA users must have control permission for every selected vacuum and its mode
+selector before any mutation. The original HA context is retained for later queue
+steps, and permissions are checked again before each dispatch. A restricted user
+cannot start a robot or cancel another robot's pending plan through this service.
+
 The household queue is deliberately serial. Per-robot locks prevent overlapping
 dispatch calls. The queue observes the **flat** `dreame_vacuum_task_status` event,
 checks the start's mode and selected target, then waits for a new matching record
@@ -99,7 +107,9 @@ in the robot's cleaning-history sensor. A record must say `completed: true`, hav
 no blocked rooms and no interruption other than the native normal `Task completed`
 reason. A cancelled job's completion event, an old history record, returning or
 docking alone cannot advance the queue. The next step starts only after success
-and robot readiness are both observed.
+and robot readiness are both observed. A single task without a history sensor can
+be started, but its terminal status is `unconfirmed`; it never claims successful
+cleaning from the ambiguous completion event. Multi-step plans require history.
 
 Dreame does not supply a native job ID. Correlation uses the owned dispatch
 generation, the matching start event, a history record not present before dispatch,
@@ -108,6 +118,9 @@ and its cleaning-start timestamp (within two seconds before dispatch through the
 instead of guessing. Errors, pausing, unavailable state, external conflicting
 activity, changed map and unsuccessful history also halt it. A confirmation timer
 can halt missing evidence; no periodic polling or arbitrary cleaning delay is used.
+A cancelled caller does not abandon a command already being dispatched: that
+owned task continues independently and blocks duplicate starts until its result
+is known. Unexpected backend failures halt the pending plan and return a refusal.
 No queue is persisted or automatically resumed after a Home Assistant restart.
 
 ## Configuration
@@ -142,7 +155,10 @@ settings are present, the public endpoint is not registered.
 
 The URL is a bearer secret: skill/user fields alone are not cryptographic proof
 of the sender. Keep the URL and all identity secrets out of repository files,
-logs and screenshots. The handler accepts only JSON POST requests with a bounded
+logs and screenshots. HA and reverse-proxy access logs may include request URLs;
+protect or redact those logs. Expected authorization and request-format refusals
+return an HTTP response without passing an exception to HA's webhook logger.
+The handler accepts only JSON POST requests with a bounded
 body and supports only cleaning, queue status and queue cancellation.
 
 Retries are keyed by skill/session/message. Concurrent identical messages share

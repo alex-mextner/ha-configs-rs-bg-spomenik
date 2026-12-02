@@ -34,8 +34,14 @@ class Backend(Protocol):
         """Validate without mutation."""
         ...
 
-    async def dispatch(self, task: CleanTask, valid: Callable[[], bool]) -> None:
-        """Send only a still-owned task."""
+    async def authorize(self, tasks: list[CleanTask], context: Any) -> None:
+        """Authorize every selected robot before any mutation."""
+        ...
+
+    async def dispatch(
+        self, task: CleanTask, valid: Callable[[], bool], *, context: Any = None
+    ) -> None:
+        """Send only a still-owned task with the original caller's authorization."""
         ...
 
     def history(self, entity_id: str) -> dict[str, Any]:
@@ -72,6 +78,7 @@ class Engine:
         self.message = "Очередь пуста."
         self.tasks: list[CleanTask] = []
         self.index = 0
+        self.context: Any = None
         self.generation = 0
         self.started_at = 0.0
         self.started = False
@@ -121,6 +128,7 @@ class Engine:
         self.generation += 1
         self.tasks = []
         self.index = 0
+        self.context = None
         self._set_status("halted", message)
 
     def cancel(self, entity_id: str | None = None) -> dict[str, Any]:
@@ -151,6 +159,7 @@ class Engine:
         if self._timer:
             self._timer.cancel()
         self.tasks = []
+        self.context = None
         self.status = "idle"
 
     def _validate_plan(self, tasks: list[CleanTask]) -> None:
@@ -167,7 +176,9 @@ class Engine:
                 "Для очереди нужен доступный журнал уборок Dreame.",
             )
 
-    async def submit(self, tasks: list[CleanTask], *, dry_run: bool) -> dict[str, Any]:
+    async def submit(
+        self, tasks: list[CleanTask], *, dry_run: bool, context: Any = None
+    ) -> dict[str, Any]:
         """Validate every step before reserving or dispatching the first one."""
         submitted_generation = self.generation
         async with self._command_lock:
@@ -175,6 +186,9 @@ class Engine:
                 if submitted_generation != self.generation:
                     fail("cancelled", "Ожидавшая команда отменена вместе с очередью.")
                 self._validate_plan(tasks)
+                await self.backend.authorize(tasks, context)
+                if submitted_generation != self.generation:
+                    fail("cancelled", "Ожидавшая команда отменена вместе с очередью.")
                 if dry_run:
                     return {
                         "ok": True,
@@ -186,8 +200,9 @@ class Engine:
                     fail("busy", "Уже выполняется очередь. Сначала отмените ее.")
                 self.generation += 1
                 self.tasks, self.index = list(tasks), 0
+                self.context = context
                 self._used_history = set()
-                await self._dispatch()
+                await self._dispatch_owned()
             except PlanError as error:
                 return rejected(error)
             return {
@@ -197,17 +212,29 @@ class Engine:
                 "plan": [task.as_dict() for task in tasks],
             }
 
-    async def _dispatch(self) -> None:
-        task = self.tasks[self.index]
-        generation = self.generation
+    @staticmethod
+    def _dispatch_done(task: asyncio.Task) -> None:
+        if not task.cancelled():
+            task.exception()  # A disconnected caller may no longer await this result.
+
+    async def _dispatch_owned(self) -> None:
         self._set_status("dispatching", "Проверяю и отправляю команду.")
+        dispatch = asyncio.create_task(
+            self._dispatch(self.tasks[self.index], self.generation, self.context)
+        )
+        dispatch.add_done_callback(self._dispatch_done)
+        await asyncio.shield(dispatch)
+
+    async def _dispatch(self, task: CleanTask, generation: int, context: Any) -> None:
+        if generation != self.generation:
+            fail("cancelled", "Очередь уже отменена.")
         self.started = self.finished = False
         self.started_at = time.time()
-        self._old_history = (
-            self._timestamps(self.backend.history(task.robot_entity_id))
-            | self._used_history
-        )
         try:
+            self._old_history = (
+                self._timestamps(self.backend.history(task.robot_entity_id))
+                | self._used_history
+            )
             async with self._robot_locks.setdefault(
                 task.robot_entity_id, asyncio.Lock()
             ):
@@ -215,13 +242,18 @@ class Engine:
                 await self.backend.dispatch(
                     task,
                     lambda: generation == self.generation and self.status in ACTIVE,
+                    context=context,
                 )
             if generation != self.generation:
                 fail("cancelled", "Очередь уже отменена.")
-        except PlanError:
+        except (Exception, asyncio.CancelledError) as error:
             if generation == self.generation:
                 self.halt("Пылесос отклонил команду; оставшаяся очередь отменена.")
-            raise
+            if isinstance(error, (PlanError, asyncio.CancelledError)):
+                raise
+            message = "Ошибка отправки команды. Проверьте состояние пылесоса."
+            code = "dispatch_failed"
+            raise PlanError(code, message) from error
         if self.status == "dispatching":
             self._set_status(
                 "starting", "Ожидаю подтверждение начала уборки.", START_TIMEOUT
@@ -251,6 +283,20 @@ class Engine:
             ]
         return job.get("status") in {"CLEANING", "SWEEPING", "SWEEPING_AND_MOPPING"}
 
+    def _history_available(self, entity_id: str) -> bool:
+        return any(
+            robot.entity_id == entity_id and robot.history_entity_id
+            for robot in self.backend.catalog()
+        )
+
+    def _unconfirmed_completion(self) -> None:
+        self.tasks, self.index, self.context = [], 0, None
+        self._set_status(
+            "unconfirmed",
+            "Уборка закончилась, но результат не подтвержден журналом Dreame. "
+            "Следующие шаги не запускаются.",
+        )
+
     async def task_event(self, entity_id: str, job: dict[str, Any]) -> None:
         """Observe native events; their completed flag also covers cancellation."""
         task = self.current
@@ -261,6 +307,9 @@ class Engine:
                 self.halt("Не подтверждено начало нашей уборки. Очередь остановлена.")
                 return
             self.finished = True
+            if not self._history_available(entity_id):
+                self._unconfirmed_completion()
+                return
             self._set_status(
                 "awaiting_history",
                 "Проверяю результат уборки по журналу Dreame.",
@@ -330,8 +379,8 @@ class Engine:
             return
         self.index += 1
         if self.index == len(self.tasks):
-            self.tasks, self.index = [], 0
+            self.tasks, self.index, self.context = [], 0, None
             self._set_status("completed", "Все шаги уборки успешно завершены.")
             return
         with suppress(PlanError):
-            await self._dispatch()
+            await self._dispatch_owned()

@@ -7,7 +7,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.auth.permissions.const import POLICY_CONTROL
+from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
@@ -51,6 +52,23 @@ class HABackend:
             fr.async_get(self.hass).floors,
             config=self.robots,
         )
+
+    async def authorize(self, tasks: list[CleanTask], context: Context | None) -> None:
+        """Apply HA entity permissions to the entire plan, including mode controls."""
+        if context is None or context.user_id is None:
+            return  # Trusted HA automations and our separately authenticated skill.
+        user = await self.hass.auth.async_get_user(context.user_id)
+        targets = {task.robot_entity_id for task in tasks}
+        targets.update(
+            robot.mode_entity_id
+            for robot in self.catalog()
+            if robot.entity_id in targets and robot.mode_entity_id
+        )
+        if user is None or any(
+            not user.permissions.check_entity(entity_id, POLICY_CONTROL)
+            for entity_id in targets
+        ):
+            fail("unauthorized", "Нет разрешения управлять выбранным пылесосом.")
 
     @callback
     def preflight(self, task: CleanTask) -> None:
@@ -96,8 +114,15 @@ class HABackend:
             )
         return "vacuum", "start", {}
 
-    async def dispatch(self, task: CleanTask, valid: Callable[[], bool]) -> None:
+    async def dispatch(
+        self,
+        task: CleanTask,
+        valid: Callable[[], bool],
+        *,
+        context: Context | None = None,
+    ) -> None:
         """Confirm mode and revalidate after awaits before issuing a start."""
+        await self.authorize([task], context)
         self.preflight(task)
         robot = next(
             robot for robot in self.catalog() if robot.entity_id == task.robot_entity_id
@@ -123,6 +148,7 @@ class HABackend:
                 "select_option",
                 {"entity_id": robot.mode_entity_id, "option": target},
                 blocking=True,
+                context=context,
             )
             mode_changed(None)
             try:
@@ -148,6 +174,7 @@ class HABackend:
                 service,
                 {"entity_id": task.robot_entity_id, **data},
                 blocking=True,
+                context=context,
             )
         except HomeAssistantError as error:
             msg = "service_failed"
