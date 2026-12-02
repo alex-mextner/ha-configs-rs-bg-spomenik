@@ -270,6 +270,40 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["code"], "unauthorized")
         self.assertEqual(self.calls, [])
 
+    async def test_named_cancel_requires_permission_for_the_complete_queue(
+        self,
+    ) -> None:
+        from dataclasses import replace
+
+        from homeassistant.core import Context
+
+        await self.call("execute", {"text": "Борис помой кухню"})
+        engine = self.hass.data["vacuum_voice"].engine
+        engine.tasks.append(replace(engine.current, robot_entity_id="vacuum.second"))
+        self.hass.auth = SimpleNamespace(
+            async_get_user=AsyncMock(
+                return_value=SimpleNamespace(
+                    permissions=SimpleNamespace(
+                        check_entity=Mock(
+                            side_effect=lambda entity, _policy: (
+                                entity != "vacuum.second"
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        response = await self.hass.services.async_call(
+            "vacuum_voice",
+            "cancel",
+            {"robot_entity_id": self.ids["vacuum"]},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id="limited"),
+        )
+        self.assertFalse(response["ok"])
+        self.assertEqual(len(engine.tasks), 2)
+
     async def test_restricted_user_cannot_cancel_an_owned_queue(self) -> None:
         from homeassistant.core import Context
 

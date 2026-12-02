@@ -261,11 +261,7 @@ class Router:
     async def _authorized_cancel(self, call: ServiceCall) -> dict[str, Any]:
         generation = self.engine.generation
         entity_id = call.data.get("robot_entity_id")
-        tasks = [
-            task
-            for task in self.engine.tasks[self.engine.index :]
-            if not entity_id or task.robot_entity_id == entity_id
-        ]
+        tasks = self.engine.tasks[self.engine.index :]
         try:
             await self.backend.authorize(tasks, call.context)
             if generation != self.engine.generation:
