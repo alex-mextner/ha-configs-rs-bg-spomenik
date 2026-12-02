@@ -354,6 +354,31 @@ def _check_target_prepositions(clause: Clause) -> None:
             fail("missing_target", "Назовите цель уборки полностью.")
 
 
+def _check_mode_scope(clause: Clause) -> None:
+    if clause.mode != "vacuum_and_mop":
+        return
+    mentions = {
+        key: values
+        for key, values in clause.mentions.items()
+        if key[0] in {"room", "zone"}
+    }
+    targets = {
+        (robot.entity_id, kind, target.id)
+        for (kind, _start, _end), values in mentions.items()
+        for robot, target in values
+        if target is not None
+    }
+    if len(targets) <= 1:
+        return
+    first_end = min(key[2] for key in mentions)
+    last_start = max(key[1] for key in mentions)
+    if any(first_end <= index < last_start for index in clause.consumed):
+        fail(
+            "conflicting_mode",
+            "Для разных режимов по комнатам скажите: сначала, затем.",
+        )
+
+
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
     words = tokens(text)
     if not words or words[-1] in {"в", "во", "на", "с", "для"}:
@@ -366,6 +391,7 @@ def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
         fail("missing_target", "Назовите комнату для уборки.")
     clause = Clause(words, mode, consumed, mentions, _whole_indices(words))
     _check_target_prepositions(clause)
+    _check_mode_scope(clause)
     return clause
 
 

@@ -84,9 +84,26 @@ class PlannerTests(unittest.TestCase):
             "Борис сухая уборка на кухне и влажная уборка в гостиной",
             "Борис помой кухню и пропылесось гостиную",
             "Борис пропылесось кухню и помой гостиную",
+            "Борис запусти пылесос на кухне и влажную уборку в гостиной",
+            "Борис убери кухню и помой гостиную",
+            "Борис пылесос на кухне плюс влажная уборка в гостиной",
         ):
             with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
                 self.core.plan_text(phrase, self.robots)
+
+    def test_global_wet_mode_applies_to_multiple_rooms(self) -> None:
+        for phrase in (
+            "Борис пропылесось и помой кухню и гостиную",
+            "Борис включи в кухне и гостиной влажную уборку",
+        ):
+            with self.subTest(phrase=phrase):
+                task = self.core.plan_text(phrase, self.robots)[0]
+                self.assertEqual(task.cleaning_mode, "vacuum_and_mop")
+                self.assertEqual(task.segments, (1, 2))
+        repeated = self.core.plan_text(
+            "Борис на кухне включи влажную уборку на кухне", self.robots
+        )[0]
+        self.assertEqual(repeated.segments, (2,))
 
     def test_possessive_my_vacuum_does_not_select_wet_mode(self) -> None:
         task = self.core.plan_text("Алиса запусти мой пылесос", self.robots[:1])[0]
