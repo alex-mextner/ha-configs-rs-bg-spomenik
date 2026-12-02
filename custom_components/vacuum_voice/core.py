@@ -363,6 +363,11 @@ def _implicit_predicate(clause: Clause, index: int) -> bool:
 
 
 def _mixed_predicates(clause: Clause) -> bool:
+    if any(
+        word in _forms("пылесос") and _mode_scope_marker(clause, index)
+        for index, word in enumerate(clause.words)
+    ):
+        return True
     wet_action = any(
         word in WET_ACTIONS and _mode_scope_marker(clause, index)
         for index, word in enumerate(clause.words)
@@ -376,6 +381,15 @@ def _predicate_mode(clause: Clause, start: int, end: int) -> str | None:
     if not any(_mode_scope_marker(clause, index) for index in range(start, end)):
         return None
     words = clause.words[start:end]
+    if (
+        start > 0
+        and end < len(clause.words)
+        and any(
+            clause.words[index] in DRY_ACTIONS and _mode_scope_marker(clause, index)
+            for index in range(start, end)
+        )
+    ):
+        return "vacuum_only"
     if any(_implicit_predicate(clause, index) for index in range(start, end)):
         # A separate wet verb cannot supply an omitted mode to another action.
         words = [word for word in words if word not in WET_ACTIONS]
