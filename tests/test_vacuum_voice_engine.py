@@ -227,8 +227,9 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def authorize(_tasks: Any, _context: Any) -> None:
-            entered.set()
-            await release.wait()
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
 
         self.backend.authorize = authorize
         request = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
@@ -239,6 +240,82 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(response["ok"])
         self.assertEqual(response["code"], "cancelled")
         self.assertEqual(self.backend.calls, [])
+
+    async def test_named_cancel_preserves_another_robots_pending_submit(self) -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def authorize(_tasks: Any, _context: Any) -> None:
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+
+        self.backend.authorize = authorize
+        request = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
+        await asyncio.wait_for(entered.wait(), 1)
+        response = await self.engine.cancel_and_wait("vacuum.other")
+        release.set()
+        submitted = await request
+        self.assertTrue(response["ok"])
+        self.assertTrue(submitted["ok"], submitted)
+        self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_pending_cancel_requires_permission_for_pending_targets(self) -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def authorize(tasks: Any, _context: Any) -> None:
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+            elif tasks:
+                message = "unauthorized"
+                raise self.core.PlanError(message, "No control permission")
+
+        self.backend.authorize = authorize
+        request = asyncio.create_task(self.engine.submit(self.tasks, dry_run=False))
+        await asyncio.wait_for(entered.wait(), 1)
+        response = await self.engine.cancel_and_wait()
+        release.set()
+        submitted = await request
+        self.assertFalse(response["ok"], response)
+        self.assertEqual(response["code"], "unauthorized")
+        self.assertTrue(submitted["ok"], submitted)
+        self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_restricted_cancel_cannot_kill_pending_work_behind_halted_dispatch(
+        self,
+    ) -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+        real_dispatch = self.backend.dispatch
+
+        async def dispatch(task: Any, valid: Any, *, context: Any = None) -> None:
+            if task.robot_entity_id == "vacuum.test":
+                entered.set()
+                await release.wait()
+            await real_dispatch(task, valid, context=context)
+
+        async def authorize(tasks: Any, context: Any) -> None:
+            if context == "restricted" and tasks:
+                message = "unauthorized"
+                raise self.core.PlanError(message, "No control permission")
+
+        self.backend.dispatch = dispatch
+        self.backend.authorize = authorize
+        first = asyncio.create_task(self.engine.submit(self.tasks[:1], dry_run=False))
+        await asyncio.wait_for(entered.wait(), 1)
+        self.engine.halt("Device error")
+        other = replace(self.tasks[0], robot_entity_id="vacuum.other")
+        pending = asyncio.create_task(self.engine.submit([other], dry_run=False))
+        await asyncio.sleep(0)
+        response = await self.engine.cancel_and_wait(context="restricted")
+        release.set()
+        first_result, pending_result = await asyncio.gather(first, pending)
+        self.assertFalse(response["ok"], response)
+        self.assertEqual(response["code"], "unauthorized")
+        self.assertFalse(first_result["ok"])
+        self.assertTrue(pending_result["ok"], pending_result)
+        self.assertEqual(
+            [task.robot_entity_id for task in self.backend.calls], ["vacuum.other"]
+        )
 
     async def test_empty_cancel_preserves_terminal_result(self) -> None:
         self.engine.status = "unconfirmed"

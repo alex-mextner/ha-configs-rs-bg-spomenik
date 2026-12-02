@@ -85,6 +85,7 @@ class Engine:
         self.finished = False
         self._timer: asyncio.TimerHandle | None = None
         self._command_lock = asyncio.Lock()
+        self._pending: dict[object, tuple[int, list[CleanTask]]] = {}
         self._robot_locks: dict[str, asyncio.Lock] = {}
         self._old_history: set[float] = set()
         self._used_history: set[float] = set()
@@ -131,30 +132,48 @@ class Engine:
         self.context = None
         self._set_status("halted", message)
 
+    def _cancellation_tasks(self, entity_id: str | None = None) -> list[CleanTask]:
+        tasks = self.tasks[self.index :] + [
+            task
+            for generation, pending in self._pending.values()
+            if generation == self.generation
+            for task in pending
+        ]
+        if entity_id and not any(task.robot_entity_id == entity_id for task in tasks):
+            return []
+        return tasks
+
     def cancel(self, entity_id: str | None = None) -> dict[str, Any]:
         """Clear ownership before a separate physical stop/return service is called."""
-        if not self.tasks:
-            self.generation += 1  # Pending authorization is not yet an owned task.
+        tasks = self._cancellation_tasks(entity_id)
+        if not tasks:
+            if entity_id is None:
+                self.generation += 1
             return {
                 "ok": True,
                 "status": self.status,
-                "message": "Очередь пуста.",
-                "plan": [],
-            }
-        if entity_id and not any(
-            task.robot_entity_id == entity_id for task in self.tasks[self.index :]
-        ):
-            return {
-                "ok": True,
-                "status": self.status,
-                "message": "У этого пылесоса нет очереди.",
+                "message": "У этого пылесоса нет очереди."
+                if entity_id
+                else "Очередь пуста.",
                 "plan": [],
             }
         self.halt("Очередь отменена. Текущая уборка физически не остановлена.")
         return {"ok": True, "status": "cancelled", "message": self.message, "plan": []}
 
-    async def cancel_and_wait(self, entity_id: str | None = None) -> dict[str, Any]:
-        """Invalidate pending starts, then settle already-issued calls before stop."""
+    async def cancel_and_wait(
+        self, entity_id: str | None = None, *, context: Any = None
+    ) -> dict[str, Any]:
+        """Authorize all affected work before cancelling and settling issued calls."""
+        generation = self.generation
+        tasks = self._cancellation_tasks(entity_id)
+        try:
+            await self.backend.authorize(tasks, context)
+            if generation != self.generation or tasks != self._cancellation_tasks(
+                entity_id
+            ):
+                fail("queue_changed", "Очередь изменилась. Повторите отмену.")
+        except PlanError as error:
+            return rejected(error)
         result = self.cancel(entity_id)
         for lock in tuple(self._robot_locks.values()):
             async with lock:
@@ -187,8 +206,30 @@ class Engine:
     async def submit(
         self, tasks: list[CleanTask], *, dry_run: bool, context: Any = None
     ) -> dict[str, Any]:
-        """Validate every step before reserving or dispatching the first one."""
+        """Record physical intent before any wait so cancellation has real targets."""
         submitted_generation = self.generation
+        tasks = list(tasks)
+        token = object()
+        if not dry_run:
+            self._pending[token] = submitted_generation, tasks
+        try:
+            return await self._submit(
+                tasks,
+                dry_run=dry_run,
+                context=context,
+                submitted_generation=submitted_generation,
+            )
+        finally:
+            self._pending.pop(token, None)
+
+    async def _submit(
+        self,
+        tasks: list[CleanTask],
+        *,
+        dry_run: bool,
+        context: Any,
+        submitted_generation: int,
+    ) -> dict[str, Any]:
         async with self._command_lock:
             try:
                 if submitted_generation != self.generation:

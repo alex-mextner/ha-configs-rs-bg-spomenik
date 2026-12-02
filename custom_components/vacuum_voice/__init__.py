@@ -259,16 +259,9 @@ class Router:
         )
 
     async def _authorized_cancel(self, call: ServiceCall) -> dict[str, Any]:
-        generation = self.engine.generation
-        entity_id = call.data.get("robot_entity_id")
-        tasks = self.engine.tasks[self.engine.index :]
-        try:
-            await self.backend.authorize(tasks, call.context)
-            if generation != self.engine.generation:
-                fail("queue_changed", "Очередь изменилась. Повторите отмену.")
-        except PlanError as error:
-            return rejected(error)
-        return await self.engine.cancel_and_wait(entity_id)
+        return await self.engine.cancel_and_wait(
+            call.data.get("robot_entity_id"), context=call.context
+        )
 
     @callback
     def _effective_mode(self, entity_id: str) -> str | None:
