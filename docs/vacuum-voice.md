@@ -14,6 +14,16 @@ together**. An omitted mode defaults to vacuum only, regardless of the previous
 hardware mode. Explicit mop-only requests are refused. The possessive «мой
 пылесос» retains the dry default; use «помой» for the wet action.
 
+The same catalog-based request can use «запусти пылесос», «отправь Бориса на
+сухую уборку в гостиной», «попроси Бориса сделать влажную уборку на кухне» or
+«сделать сухую уборку в гостиной». These parser examples apply inside an active skill or through
+Home Assistant services. Names are still taken from the registry. «Сделай/сделать»
+requires an explicit «уборка» phrase; «отправь/отправить» requires a destination
+or an explicit cleaning mode, or an already selected target in an ordered plan. A bare «попроси Бориса» or
+«отправь Бориса» does not start a whole-home clean. Ordinal floor references from
+zero through ten are equivalent to digits only immediately before «этаж» and its
+inflected forms, so Alice normalization preserves floor selection.
+
 One step can name a list of rooms with one shared mode: «пропылесось и помой
 кухню и гостиную» or «убери кухню и гостиную влажной уборкой». Put the shared
 mode before the room/zone list. To introduce wet mode after several targets,
@@ -56,11 +66,48 @@ or arbitrary room slots. Therefore this route requires invoking the skill or
 continuing an already active skill session. It does not promise interception of
 any uninvoked «Алиса, запусти …» phrase.
 
+Use functional activation phrases accepted by the private Dialogs console. The
+saved household draft uses «Коляна сделать», with aliases «Коляна убраться»,
+«Коляна пропылесосить» and «пылесос убраться». This satisfies the console's
+minimum of two words and forms natural requests: «Алиса, попроси Коляна сделать
+сухую уборку в гостиной», «попроси Коляна убраться в гостиной» and «попроси Коляна
+пропылесосить коридор». These phrases were saved in a private draft; its backend
+and actual Alice routing still require verification. The parser and webhook
+contain no household robot names.
+
+On a new session Yandex can remove both the robot name and an action fragment from
+`request.command`; in that example the remaining command can be «сухую уборку в
+гостиной». The handler recovers the selector from `request.original_utterance`
+only for the documented «попроси», «скажи», «спроси у» and «узнай у» prefixes,
+with a matching command suffix after punctuation, case, yo and bounded floor-number
+normalization. The recovered selector must contain only current catalog robot or
+floor names, generic robot words and one optional whitelisted action at its
+boundary. The action is recovered for the first queue step; «пропылесосить» keeps
+its dry-mode meaning and cannot silently become a conflicting wet request. The
+selector cannot add rooms, separate mode words or extra queue steps. An empty
+first step, including a bare «сначала», never becomes a cleaning request. Unknown
+or mismatched wording receives a spoken clarification without execution;
+malformed protocol data remains
+refused. The full selected target participates in request deduplication. Queue
+status and queue cancellation retain their existing household-wide meaning.
+
+«Отправь Коляна …» and «запусти пылесос …» are supported inside the skill or
+through the Home Assistant service. The handler cannot intercept ordinary Alice
+requests that the platform does not deliver to it. Ongoing sessions use
+`request.command` and normal catalog disambiguation; no persistent default robot
+is inferred.
+
 This integration owns a separate secret Home Assistant webhook. It does not change
 `/api/yandex_dialogs`, its global handler, or existing `search_tv` automations. An
 alternative native Smart Home design would expose one virtual vacuum per zone,
 but the private skill keeps one catalog and one compositional validator instead of
 exporting all name/mode/room combinations.
+
+The Dreame catalog binds global controls by the pinned integration's unique-ID
+contract, derived from the physical vacuum's registry entry. Per-room selectors
+have a different unique-ID namespace even when they share `cleaning_mode` as a
+translation key. They cannot replace the global mode control; two matching global
+controls still cause a refusal.
 
 ## Services and dashboard contract
 
@@ -107,6 +154,10 @@ The supported backend is Tasshack `dreame-vacuum` **v2.0.3**, commit
 called. Segments use `dreame_vacuum.vacuum_clean_segment`; rectangular zones use
 `dreame_vacuum.vacuum_clean_zone`; a whole-map task uses `vacuum.start`.
 
+Only modes present in the current Dreame selector are offered. Removed mop pads
+can leave dry cleaning available while wet cleaning is refused before any service
+call. A queued or stale selection cannot revive an unavailable mode.
+
 The current camera map must match the robot's selected saved map. A missing or
 mismatched map, unavailable mode selector, busy robot or missing service refuses
 the request. Enabled or unreadable customized room cleaning and CleanGenius
@@ -149,11 +200,20 @@ No queue is persisted or automatically resumed after a Home Assistant restart.
 
 ## Configuration
 
-`packages/vacuum_voice.yaml` enables the safe local catalog and actions with
-`vacuum_voice: {}`. The `robots` mapping is optional. Its keys are existing Dreame
-vacuum entity IDs. Per robot it accepts:
+An empty `vacuum_voice: {}` enables the local catalog and actions. The checked-in
+`packages/vacuum_voice.yaml` additionally binds `vacuum.kolian` to the verified
+saved-map camera `camera.kolian_map_1` (Floor1, map 339), pins its `saved_map_id`,
+and supplies Russian aliases for the discovered room IDs. A different selected
+map or a replaced saved-map camera slot is refused, so aliases cannot transfer to
+another map with reused IDs. After manually splitting, merging or renumbering
+rooms within the same saved map, review those ID-based aliases again.
+
+The `robots` mapping is optional. Its keys are existing Dreame vacuum entity IDs.
+Per robot it accepts:
 
 - `aliases`, `floor`, `floor_aliases` and an optional same-device `map_entity_id`.
+- `saved_map_id`: optional stable saved-map identity; require this when aliases
+  refer to IDs from one map, because camera slots can be reused.
 - `room_aliases`: a mapping from real current-map room IDs to lists of aliases.
 - `zones`: named entries with `name`, optional `aliases`, `zone` rectangles and
   mandatory `map_id` matching the catalog's underlying `source_map_id`.
@@ -229,5 +289,6 @@ selection without moving it.
 
 Primary contracts: [Yandex request](https://yandex.ru/dev/dialogs/alice/doc/ru/request),
 [skill activation](https://yandex.ru/dev/dialogs/alice/doc/ru/activation),
+[utterance fields](https://yandex.ru/dev/dialogs/alice/doc/ru/request-simpleutterance),
 [webhook protocol](https://yandex.ru/dev/dialogs/alice/doc/ru/protocol),
 [Dreame v2.0.3](https://github.com/Tasshack/dreame-vacuum/tree/v2.0.3).

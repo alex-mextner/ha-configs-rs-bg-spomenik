@@ -77,7 +77,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             item = registry.async_get_or_create(
                 domain,
                 "dreame_vacuum",
-                f"fixture_{key}",
+                f"fixture_{'dreame_vacuum' if domain == 'vacuum' else key}",
                 config_entry=entry,
                 device_id=device.id,
                 suggested_object_id=f"fixture_{key}",
@@ -106,7 +106,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             self.hass.states.async_set(
                 self.ids["cleaning_mode"],
                 call.data["option"],
-                {"options": ["sweeping", "sweeping_and_mopping"]},
+                dict(self.hass.states.get(self.ids["cleaning_mode"]).attributes),
             )
 
         async def clean(call) -> None:
@@ -150,6 +150,63 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
                 {"entity_id": self.ids["vacuum"], "segments": [1]},
             ),
         )
+
+    async def test_dry_only_capability_allows_dry_and_refuses_wet_before_services(
+        self,
+    ) -> None:
+        self.hass.states.async_set(
+            self.ids["cleaning_mode"], "sweeping", {"options": ["sweeping"]}
+        )
+        await self.hass.async_block_till_done()
+        robot = self.hass.data["vacuum_voice"].snapshot()["robots"][0]
+        self.assertTrue(robot["ready"])
+        self.assertEqual(robot["modes"], ["vacuum_only"])
+        wet = await self.call("execute", {"text": "Борис помой кухню"})
+        self.assertFalse(wet["ok"])
+        self.assertEqual(wet["code"], "mode_unavailable")
+        self.assertEqual(self.calls, [])
+        dry = await self.call("execute", {"text": "Борис сделай сухую уборку на кухне"})
+        self.assertTrue(dry["ok"])
+        self.assertEqual(self.calls[0][2]["option"], "sweeping")
+        self.assertEqual(self.calls[1][1], "vacuum_clean_segment")
+
+    async def test_named_activation_reaches_real_status_and_queue_cancel(self) -> None:
+        from custom_components.vacuum_voice.dialogs import Dialogs
+
+        router = self.hass.data["vacuum_voice"]
+        dialogs = Dialogs(
+            "test-skill", {"owner"}, router.voice, catalog=router.backend.catalog
+        )
+        payload = {
+            "version": "1.0",
+            "session": {
+                "skill_id": "test-skill",
+                "session_id": "test",
+                "message_id": 1,
+                "new": True,
+                "user": {"user_id": "owner"},
+            },
+            "request": {
+                "type": "SimpleUtterance",
+                "command": "статус",
+                "original_utterance": "Попроси Бориса статус",
+            },
+        }
+        try:
+            status = await dialogs.handle(payload)
+            self.assertEqual(status["response"]["text"], router.engine.message)
+            generation = router.engine.generation
+            payload["session"]["message_id"] = 2
+            payload["request"].update(
+                command="отмени очередь",
+                original_utterance="Попроси Бориса отмени очередь",
+            )
+            response = await dialogs.handle(payload)
+            self.assertEqual(response["response"]["text"], "Очередь пуста.")
+            self.assertEqual(router.engine.generation, generation + 1)
+            self.assertEqual(self.calls, [])
+        finally:
+            dialogs.close()
 
     async def test_flat_native_event_confirms_owned_start(self) -> None:
         result = await self.call("execute", {"text": "Борис убери кухню"})

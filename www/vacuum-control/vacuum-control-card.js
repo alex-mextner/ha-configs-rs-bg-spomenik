@@ -1,7 +1,7 @@
 import {
-  MODES, MAX_TASKS, mapIdentity, baseTask, tasksFromSelection,
+  MODES, MAX_TASKS, modeAvailable, mapIdentity, baseTask, tasksFromSelection,
   taskIsFresh, roomSelections, selectionOnlyHass,
-} from "./vacuum-control-model.js?v=20261202.1";
+} from "./vacuum-control-model.js?v=20261202.2";
 
 let cardSequence = 0;
 const VACUUM_STATES = {
@@ -151,6 +151,7 @@ export class VacuumControlCard extends HTMLElement {
                 <button id="dry" type="button" aria-pressed="true">Сухая уборка</button>
                 <button id="wet" type="button" aria-pressed="false">Влажная уборка</button>
               </div>
+              <p class="muted" id="mode-note" role="status" hidden></p>
             </section>
             <section>
               <h3>Добавить в план</h3>
@@ -178,7 +179,7 @@ export class VacuumControlCard extends HTMLElement {
             <p class="muted" id="queue-state"></p>
             <ol class="active-list" id="active"></ol>
             <button type="button" id="cancel">Отменить оставшиеся шаги</button>
-            <p class="muted">Текущая уборка продолжится.</p>
+            <p class="muted" id="cancel-note">Текущая уборка продолжится.</p>
           </section>
         </div>
       </ha-card>`;
@@ -212,6 +213,7 @@ export class VacuumControlCard extends HTMLElement {
     this._els.controls.hidden = !this._robots.length;
     this._els["draft-section"].hidden = !this._robots.length && !this._draft.length;
     this._updateRobot();
+    this._updateModes();
     this._updateChoices();
     this._updateMap();
     this._updateDraft();
@@ -242,7 +244,20 @@ export class VacuumControlCard extends HTMLElement {
     this._els["device-state"].textContent = text;
   }
 
+  _updateModes() {
+    const robot = this._robot();
+    const available = Object.keys(MODES).find((mode) => modeAvailable(robot, mode));
+    if (available && !modeAvailable(robot, this._mode)) this._setMode(available);
+    const missing = Object.keys(MODES).filter((mode) => !modeAvailable(robot, mode));
+    this._els["mode-note"].hidden = !robot || !missing.length;
+    this._els["mode-note"].textContent = missing.length
+      ? "Сейчас недоступны: " + missing.map((mode) => MODES[mode]).join(", ") +
+        ". Проверьте насадки и состояние пылесоса."
+      : "";
+  }
+
   _setMode(mode) {
+    if (mode && !modeAvailable(this._robot(), mode)) return;
     this._mode = mode;
     this._els.dry.setAttribute("aria-pressed", String(mode === "vacuum_only"));
     this._els.wet.setAttribute("aria-pressed", String(mode === "vacuum_and_mop"));
@@ -303,7 +318,21 @@ export class VacuumControlCard extends HTMLElement {
     ).join(", ");
   }
 
+  _syncDraftContext() {
+    const signature = JSON.stringify(this._draft.map(({ task }) => {
+      const robot = this._robots.find((entry) => entry.entity_id === task.robot_entity_id);
+      return [robot?.entity_id, mapIdentity(robot), robot?.modes];
+    }));
+    if (signature !== this._draftContextSignature) {
+      this._draftContextSignature = signature;
+      this._previewRevision = (this._previewRevision ?? 0) + 1;
+      this._validated = undefined;
+    }
+    return this._previewRevision;
+  }
+
   _updateDraft() {
+    this._syncDraftContext();
     const signature = JSON.stringify([this._draft, this._draft.map((item) =>
       [taskIsFresh(item.task, this._robots), this._describe(item.task)])]);
     if (signature !== this._draftSignature) {
@@ -324,7 +353,7 @@ export class VacuumControlCard extends HTMLElement {
     description.append(node("div",
       (robot?.name ?? item.task.robot_entity_id) + " · " + MODES[item.task.cleaning_mode], "muted"));
     if (!taskIsFresh(item.task, this._robots)) {
-      description.append(node("div", "Карта изменилась — выберите этот шаг заново.", "stale"));
+      description.append(node("div", "Карта или режимы изменились — проверьте этот шаг.", "stale"));
     }
     const tools = node("div", undefined, "step-tools");
     const up = button("↑", () => this._move(index, -1));
@@ -375,8 +404,13 @@ export class VacuumControlCard extends HTMLElement {
     this._els.cancel.disabled = this._busy || !this._hasService("cancel");
     this._els.robot.disabled = this._busy;
     for (const control of this.shadowRoot.querySelectorAll(
-      ".choices button, .modes button, #map-add",
-    )) control.disabled = this._busy || !this._hasService("start_queue");
+      ".choices button, #map-add",
+    )) control.disabled = this._busy || !this._hasService("start_queue") ||
+      !modeAvailable(this._robot(), this._mode);
+    for (const [id, mode] of [["dry", "vacuum_only"], ["wet", "vacuum_and_mop"]]) {
+      this._els[id].disabled = this._busy || !this._hasService("start_queue") ||
+        !modeAvailable(this._robot(), mode);
+    }
     for (const control of this.shadowRoot.querySelectorAll("[data-edit]")) {
       control.disabled = this._busy || control.dataset.edge === "true";
     }
@@ -394,12 +428,21 @@ export class VacuumControlCard extends HTMLElement {
     return response;
   }
 
+  _applySubmitResult(response, dryRun, snapshot) {
+    if (response.ok && dryRun) this._validated = snapshot;
+    if (response.ok && !dryRun) this._draft = [];
+    this._message(response.message || (response.ok
+      ? (dryRun ? "План проверен. Можно запускать." : "План запущен.")
+      : "План не удалось выполнить."), !response.ok);
+  }
+
   async _submit(dryRun) {
     if (this._busy || !this._draft.length) return;
+    const revision = this._syncDraftContext();
     const tasks = this._draft.map((item) => structuredClone(item.task));
     const snapshot = JSON.stringify(tasks);
     if (!tasks.every((task) => taskIsFresh(task, this._robots))) {
-      this._message("Карта изменилась. Выберите комнаты и зоны заново.", true);
+      this._message("Карта или доступные режимы изменились. Проверьте план заново.", true);
       return;
     }
     if (!dryRun && this._validated !== snapshot) return;
@@ -409,11 +452,11 @@ export class VacuumControlCard extends HTMLElement {
     this._message(dryRun ? "Проверяется план…" : "Запускается план…");
     try {
       const response = await this._call("start_queue", { tasks, dry_run: dryRun });
-      if (response.ok && dryRun) this._validated = snapshot;
-      if (response.ok && !dryRun) this._draft = [];
-      this._message(response.message || (response.ok
-        ? (dryRun ? "План проверен. Можно запускать." : "План запущен.")
-        : "План не удалось выполнить."), !response.ok);
+      if (dryRun && revision !== this._syncDraftContext()) {
+        this._message("Карта или доступные режимы изменились. Проверьте план заново.", true);
+        return;
+      }
+      this._applySubmitResult(response, dryRun, snapshot);
     } catch (error) {
       this._message(error.message, true);
     } finally {
@@ -445,10 +488,12 @@ export class VacuumControlCard extends HTMLElement {
     const attrs = this._sensor?.attributes ?? {};
     const queue = Array.isArray(attrs.queue) ? attrs.queue : [];
     const status = attrs.queue_status ?? "idle";
-    const signature = JSON.stringify([queue, status, attrs.queue_message]);
+    const signature = JSON.stringify([queue, status, attrs.queue_message, Boolean(this._robots.length)]);
     if (signature === this._queueSignature) return;
     this._queueSignature = signature;
-    this._els["active-section"].hidden = status === "idle" && !queue.length;
+    this._els["active-section"].hidden = status === "idle" && !queue.length && !this._robots.length;
+    this._els.cancel.hidden = !queue.length;
+    this._els["cancel-note"].hidden = !queue.length;
     this._els["queue-state"].textContent = attrs.queue_message || QUEUE_STATES[status] || "Состояние плана обновляется";
     this._els.active.replaceChildren(...queue.map((item) =>
       node("li", (item.label ?? this._describe(item)) + " · " +

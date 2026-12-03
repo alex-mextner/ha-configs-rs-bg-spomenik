@@ -14,6 +14,9 @@ MAX_TARGETS = 20
 MAX_COORDINATE = 100_000
 RECTANGLE_SIZE = 4
 MODES = ("vacuum_only", "vacuum_and_mop")
+STATUS_COMMANDS = {"статус", "статус уборки", "что с уборкой"}
+CANCEL_COMMANDS = {"отмени очередь", "отменить очередь"}
+SEQUENCE_RE = re.compile(r"\b(?:а\s+)?(?:затем|потом|после этого)\b")
 
 
 class PlanError(ValueError):
@@ -66,6 +69,7 @@ class Robot:
     map_entity_id: str | None = None
     mode_entity_id: str | None = None
     history_entity_id: str | None = None
+    modes: tuple[str, ...] = MODES
     available: bool = True
     ready: bool = False
     reason: str = ""
@@ -90,7 +94,13 @@ class CleanTask:
 
 def tokens(text: str) -> list[str]:
     """Normalize punctuation and Russian yo without fuzzy substring matches."""
-    return re.findall(r"[a-zа-я0-9]+", text.casefold().replace("ё", "е"))
+    words = re.findall(r"[a-zа-я0-9]+", text.casefold().replace("ё", "е"))
+    return [
+        FLOOR_ORDINALS.get(word, word)
+        if index + 1 < len(words) and words[index + 1] in FLOOR_WORDS
+        else word
+        for index, word in enumerate(words)
+    ]
 
 
 def _forms(word: str) -> set[str]:
@@ -121,6 +131,38 @@ def _forms(word: str) -> set[str]:
     return result
 
 
+# Alice can normalize ordinal floor references to digits. Keep this equivalence
+# local to the floor noun, leaving numbers and named rooms otherwise untouched.
+FLOOR_WORDS = _forms("этаж")
+FLOOR_ORDINALS = {
+    form: str(number)
+    for number, ordinal in enumerate(
+        (
+            "нулевой",
+            "первый",
+            "второй",
+            "третий",
+            "четвертый",
+            "пятый",
+            "шестой",
+            "седьмой",
+            "восьмой",
+            "девятый",
+            "десятый",
+        )
+    )
+    for form in _forms(ordinal)
+}
+
+
+def _word_matches(words: list[str], index: int, part: str) -> bool:
+    forms = _forms(part)
+    if index + 1 < len(words) and words[index + 1] in FLOOR_WORDS:
+        # Retain competing name/alias matches when a floor ordinal became a digit.
+        forms |= {FLOOR_ORDINALS[form] for form in forms if form in FLOOR_ORDINALS}
+    return words[index] in forms
+
+
 def _spans(words: list[str], alias: str) -> list[tuple[int, int]]:
     parts = tokens(alias)
     if not parts:
@@ -129,7 +171,8 @@ def _spans(words: list[str], alias: str) -> list[tuple[int, int]]:
         (start, start + len(parts))
         for start in range(len(words) - len(parts) + 1)
         if all(
-            words[start + offset] in _forms(part) for offset, part in enumerate(parts)
+            _word_matches(words, start + offset, part)
+            for offset, part in enumerate(parts)
         )
     ]
 
@@ -162,6 +205,21 @@ def _segments(robot: Robot, segments: Any) -> tuple[tuple[int, ...], str]:
     return selected, ", ".join(known[value] for value in selected)
 
 
+def _check_available_mode(robot: Robot, cleaning_mode: str) -> None:
+    """Keep a disconnected vacuum's reason ahead of stale mode capabilities."""
+    if cleaning_mode not in MODES:
+        fail("invalid_mode", "Выберите сухую или влажную уборку.")
+    if not robot.available:
+        fail("not_ready", robot.reason or "Пылесос недоступен.")
+    if not robot.modes:
+        fail("not_ready", robot.reason or "Режимы пылесоса недоступны.")
+    if cleaning_mode not in robot.modes:
+        fail(
+            "mode_unavailable",
+            "Этот режим сейчас недоступен. Проверьте насадки и настройки уборки.",
+        )
+
+
 def structured_task(  # noqa: PLR0913 - explicit service contract
     robots: tuple[Robot, ...],
     robot_entity_id: str,
@@ -175,8 +233,7 @@ def structured_task(  # noqa: PLR0913 - explicit service contract
     robot = next((r for r in robots if r.entity_id == robot_entity_id), None)
     if robot is None:
         fail("unknown_robot", "Этот пылесос не найден.")
-    if cleaning_mode not in MODES:
-        fail("invalid_mode", "Выберите сухую или влажную уборку.")
+    _check_available_mode(robot, cleaning_mode)
     if target_type not in ("all", "segments", "zone"):
         fail("invalid_target", "Неизвестный тип уборки.")
     if (target_type != "segments" and segments) or (target_type != "zone" and zone):
@@ -282,11 +339,29 @@ def _mentions(words: list[str], robots: tuple[Robot, ...]) -> Mentions:
     }
 
 
-START_ACTIONS = {"запусти", "запустить", "включи", "включить", "начни", "начать"}
-ACTIONS = START_ACTIONS | {"убери", "убрать", "уберись"} | DRY_ACTIONS | WET_ACTIONS
+SEND_ACTIONS = {"отправь", "отправить"}
+PERFORM_ACTIONS = {"сделай", "сделать"}
+ACTIVATION_SUFFIX_ACTIONS = PERFORM_ACTIONS | {"убраться", "убираться", "пропылесосить"}
+START_ACTIONS = {
+    "запусти",
+    "запустить",
+    "включи",
+    "включить",
+    "начни",
+    "начать",
+} | SEND_ACTIONS
+ACTIONS = (
+    START_ACTIONS
+    | PERFORM_ACTIONS
+    | {"убери", "убрать", "уберись", "убраться", "убираться"}
+    | DRY_ACTIONS
+    | WET_ACTIONS
+)
 FILLER = {
     "алиса",
     "пожалуйста",
+    "попроси",
+    "попросить",
     "на",
     "в",
     "во",
@@ -458,10 +533,57 @@ def _check_label_roles(clause: Clause) -> None:
             )
 
 
+def _take_activation_action(words: list[str]) -> str | None:
+    """Remove at most one whitelisted action from a selector boundary."""
+    action = None
+    if words and words[0] in START_ACTIONS:
+        action = words.pop(0)
+    if words and words[-1] in ACTIVATION_SUFFIX_ACTIONS and action is None:
+        action = words.pop()
+    return action
+
+
+def activation_target(
+    text: str, robots: tuple[Robot, ...]
+) -> tuple[list[str], str | None]:
+    """Accept only registry selectors and one generic action in a skill name."""
+    if not robots:
+        fail("no_robots", "Пылесосы еще не подключены.")
+    words = tokens(text)
+    action = _take_activation_action(words)
+    if not words or set(words) & (ACTIONS | {"сначала", "затем", "потом", "после"}):
+        fail("invalid_activation", "Уточните имя пылесоса и команду уборки.")
+    mode, consumed = _mode(words)
+    mentions = _mentions(words, robots)
+    clause = Clause(words, mode, consumed, mentions, _whole_indices(words, mentions))
+    _check_label_roles(clause)
+    _check_target_prepositions(clause)
+    if (
+        consumed
+        or clause.whole
+        or any(kind in {"room", "zone"} for kind, _start, _end in mentions)
+    ):
+        fail(
+            "invalid_activation",
+            "В имени навыка не должно быть комнат или режимов уборки.",
+        )
+    covered = {index for _kind, start, end in mentions for index in range(start, end)}
+    filler = _forms("пылесос") | _forms("робот") | {"на", "в", "во", "пожалуйста"}
+    if any(
+        index not in covered and word not in filler for index, word in enumerate(words)
+    ):
+        fail("unknown_robot", "Не удалось распознать имя пылесоса в обращении.")
+    if not covered and not set(words) & (_forms("пылесос") | _forms("робот")):
+        fail("unknown_robot", "Уточните имя пылесоса в обращении.")
+    return words, action
+
+
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
     words = tokens(text)
     if not words or words[-1] in {"в", "во", "на", "с", "для"}:
         fail("missing_target", "Назовите цель уборки полностью.")
+    if set(words) & PERFORM_ACTIONS and not set(words) & _forms("уборка"):
+        fail("missing_action", "Скажите, какую уборку нужно выполнить.")
     mode, consumed = _mode(words)
     mentions = _mentions(words, robots)
     if not (set(words) & ACTIONS or consumed):
@@ -582,6 +704,8 @@ def _clause(
     )
     if "там" in clause.words or (previous and not clause.whole and not explicit_floor):
         return _inherit_target(robots, robot, clause.mode, previous)
+    if set(clause.words) & SEND_ACTIONS and not (clause.whole or clause.consumed):
+        fail("missing_target", "Уточните, куда отправить пылесос на уборку.")
     return structured_task(robots, robot.entity_id, clause.mode, "all")
 
 
@@ -592,7 +716,7 @@ def plan_text(text: str, robots: tuple[Robot, ...]) -> list[CleanTask]:
     if not robots:
         fail("no_robots", "Пылесосы еще не подключены.")
     cleaned = re.sub(r"^\s*(алиса\W+)?сначала\s+", "", text.casefold())
-    clauses = re.split(r"\b(?:а\s+)?(?:затем|потом|после этого)\b", cleaned)
+    clauses = SEQUENCE_RE.split(cleaned)
     if len(clauses) > MAX_STEPS or any(not part.strip() for part in clauses):
         fail("invalid_sequence", "Уточните последовательность уборки.")
     tasks: list[CleanTask] = []

@@ -8,7 +8,19 @@ import hashlib
 import time
 from typing import TYPE_CHECKING, Any
 
-from .core import MAX_TEXT
+from .core import (
+    ACTIONS,
+    CANCEL_COMMANDS,
+    DRY_ACTIONS,
+    MAX_TEXT,
+    SEQUENCE_RE,
+    STATUS_COMMANDS,
+    PlanError,
+    Robot,
+    activation_target,
+    fail,
+    tokens,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -23,6 +35,62 @@ class DialogsDeniedError(ValueError):
     """Malformed or unauthorized public input, never forwarded to services."""
 
 
+def _original_utterance(request: dict[str, Any]) -> str | None:
+    """Validate a supplied protocol field before recovery branch shortcuts."""
+    original = request.get("original_utterance")
+    if "original_utterance" in request and (
+        not isinstance(original, str) or len(original) > MAX_TEXT
+    ):
+        raise DialogsDeniedError
+    return original
+
+
+def _activation_prefix(prefix: list[str]) -> list[str]:
+    """Strip only documented invocation wrappers, preserving the skill selector."""
+    if prefix[:1] == ["алиса"]:
+        prefix = prefix[1:]
+    if not prefix:
+        return []
+    for invocation in (("попроси",), ("скажи",), ("спроси", "у"), ("узнай", "у")):  # noqa: RUF001 - Russian preposition.
+        if prefix[: len(invocation)] != list(invocation):
+            continue
+        target = prefix[len(invocation) :]
+        if target[:1] in (["навык"], ["навыка"], ["навыку"]):
+            target = target[1:]
+        return target
+    error_code = "invalid_activation"
+    raise PlanError(error_code, "Уточните обращение к пылесосу и команду уборки.")
+
+
+def _activation_command(
+    text: str, original: Any, new_session: Any, robots: tuple[Robot, ...]
+) -> str:
+    """Retain a named skill target only beside the unchanged command suffix."""
+    if new_session is not True or original is None or not text:
+        return text
+    words, command = tokens(original), tokens(text)
+    if words == command:
+        return text
+    if not command or words[-len(command) :] != command:
+        error_code = "invalid_activation"
+        raise PlanError(
+            error_code,
+            "Уточните обращение и команду: их тексты не совпали.",
+        )
+    target = _activation_prefix(words[: -len(command)])
+    if not target:
+        return text
+    selector, action = activation_target(" ".join(target), robots)
+    if command[:1] == ["сначала"]:
+        command = command[1:]
+    first = SEQUENCE_RE.split(" ".join(command), maxsplit=1)[0]
+    if not first.strip():
+        fail("invalid_sequence", "Уточните первый шаг уборки.")
+    if action and (action in DRY_ACTIONS or not set(tokens(first)) & ACTIONS):
+        selector.append(action)
+    return " ".join((*selector, *command))
+
+
 class Dialogs:
     """Coalesce retries while retaining an in-flight physical dispatch on timeout."""
 
@@ -33,10 +101,12 @@ class Dialogs:
         command: Callable[[str], Awaitable[dict[str, Any]]],
         *,
         timeout: float = RESPONSE_TIMEOUT,
+        catalog: Callable[[], tuple[Robot, ...]] | None = None,
     ) -> None:
         """Keep bounded request replay state separate from robot ownership."""
         self.skill_id, self.user_ids, self.command = skill_id, user_ids, command
         self.timeout = timeout
+        self.catalog = catalog
         self.requests: dict[tuple[str, str, int], tuple[str, float, asyncio.Task]] = {}
 
     def close(self) -> None:
@@ -73,7 +143,14 @@ class Dialogs:
             or len(text) > MAX_TEXT
         ):
             raise DialogsDeniedError
-        return (self.skill_id, session_id, message_id), text.strip()
+        original = _original_utterance(request)
+        text = _activation_command(
+            text.strip(),
+            original,
+            session.get("new"),
+            self.catalog() if self.catalog else (),
+        )
+        return (self.skill_id, session_id, message_id), text
 
     @staticmethod
     def response(text: str) -> dict[str, Any]:
@@ -85,7 +162,10 @@ class Dialogs:
 
     async def handle(self, data: Any) -> dict[str, Any]:
         """Authenticate, deduplicate, and answer within the Dialogs request budget."""
-        key, text = self._request(data)
+        try:
+            key, text = self._request(data)
+        except PlanError as error:
+            return self.response(error.message)
         if not text:
             return self.response(
                 "Скажите, какой пылесос, режим и комнату выбрать для уборки."
@@ -105,7 +185,10 @@ class Dialogs:
         else:
             if len(self.requests) >= MAX_REQUESTS:
                 return self.response("Слишком много запросов. Попробуйте позже.")
-            task = asyncio.create_task(self.command(text))
+            command = data["request"]["command"].strip()
+            if " ".join(tokens(command)) not in STATUS_COMMANDS | CANCEL_COMMANDS:
+                command = text
+            task = asyncio.create_task(self.command(command))
             self.requests[key] = (fingerprint, now, task)
         try:
             result = await asyncio.wait_for(asyncio.shield(task), self.timeout)

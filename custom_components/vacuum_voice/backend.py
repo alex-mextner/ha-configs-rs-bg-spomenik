@@ -24,13 +24,12 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .catalog import build_catalog
+from .catalog import MODE_OPTIONS, build_catalog
 from .core import CleanTask, PlanError, Robot, fail, structured_task
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-MODE_OPTIONS = {"vacuum_only": "sweeping", "vacuum_and_mop": "sweeping_and_mopping"}
 MODE_CONFIRM_TIMEOUT = 2
 
 

@@ -1,5 +1,4 @@
 # Copyright (C) 2026 alex-mextner
-# ruff: noqa: RUF001 - User-facing responses intentionally contain Russian text.
 """Russian vacuum plans, a strict queue, and a private Yandex Dialogs webhook."""
 
 from __future__ import annotations
@@ -33,7 +32,17 @@ from homeassistant.helpers import (
 from homeassistant.helpers.service import async_register_admin_service
 
 from .backend import MODE_OPTIONS, HABackend
-from .core import MAX_STEPS, MODES, PlanError, fail, plan_text, structured_task, tokens
+from .core import (
+    CANCEL_COMMANDS,
+    MAX_STEPS,
+    MODES,
+    STATUS_COMMANDS,
+    PlanError,
+    fail,
+    plan_text,
+    structured_task,
+    tokens,
+)
 from .dialogs import Dialogs, DialogsDeniedError
 from .engine import Engine, rejected
 from .enrollment import ENROLLMENT_TTL, Enrollment
@@ -47,6 +56,7 @@ ROBOT_SCHEMA = vol.Schema(
         vol.Optional("floor"): cv.string,
         vol.Optional("floor_aliases", default=list): STRINGS,
         vol.Optional("map_entity_id"): cv.entity_id,
+        vol.Optional("saved_map_id"): vol.Coerce(str),
         vol.Optional("room_aliases", default=dict): {vol.Any(str, int): STRINGS},
         vol.Optional("zones", default=dict): {
             cv.string: {
@@ -141,7 +151,10 @@ class Router:
         ):
             self.webhook_id = settings["webhook_id"]
             self.dialogs = Dialogs(
-                settings["skill_id"], set(settings["user_ids"]), self.voice
+                settings["skill_id"],
+                set(settings["user_ids"]),
+                self.voice,
+                catalog=self.backend.catalog,
             )
 
     @callback
@@ -185,7 +198,7 @@ class Router:
         for robot in self.backend.catalog():
             data = asdict(robot)
             data["named_zones"] = data.pop("zones")
-            data["modes"] = list(MODES)
+            data["modes"] = list(robot.modes)
             robots.append(data)
         return {
             "configured": bool(robots),
@@ -197,9 +210,9 @@ class Router:
     async def voice(self, text: str) -> dict[str, Any]:
         """Only cleaning, queue status and queue cancellation are public commands."""
         normalized = " ".join(tokens(text))
-        if normalized in {"статус", "статус уборки", "что с уборкой"}:
+        if normalized in STATUS_COMMANDS:
             return {"ok": True, "message": self.engine.message}
-        if normalized in {"отмени очередь", "отменить очередь"}:
+        if normalized in CANCEL_COMMANDS:
             return await self.engine.cancel_and_wait()
         return await self.command(text, dry_run=False)
 

@@ -61,6 +61,47 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(task.segments, (1,))
         self.assertEqual(task.map_id, "downstairs")
 
+    def test_request_send_and_do_actions_keep_catalog_selection(self) -> None:
+        for phrase, mode in (
+            ("Алиса, попроси Бориса сделать сухую уборку в гостиной", "vacuum_only"),
+            ("Борис, сделай влажную уборку на кухне", "vacuum_and_mop"),
+            ("Отправь Борю на сухую уборку в гостиной", "vacuum_only"),
+            (
+                "Отправить пылесос на первом этаже на влажную уборку в гостиной",
+                "vacuum_and_mop",
+            ),
+            ("Отправь робота на первом этаже убираться в гостиной", "vacuum_only"),
+            ("Сделать сухую уборку в гостиной", "vacuum_only"),
+            ("Запусти пылесос на первом этаже в гостиной", "vacuum_only"),
+        ):
+            with self.subTest(phrase=phrase):
+                task = self.core.plan_text(phrase, self.robots)[0]
+                self.assertEqual(task.robot_entity_id, "vacuum.robot_downstairs")
+                self.assertEqual(task.cleaning_mode, mode)
+                self.assertEqual(task.segments, (2,) if "кухне" in phrase else (1,))
+
+    def test_incomplete_request_and_send_are_not_whole_home_cleaning(self) -> None:
+        for phrase in (
+            "Попроси Бориса",
+            "Сделай Бориса",
+            "Отправь Бориса",
+            "Отправь пылесос на первом этаже",
+        ):
+            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(phrase, self.robots)
+
+    def test_new_action_words_preserve_unknown_and_mode_scope_refusals(self) -> None:
+        for phrase in (
+            "Отправь Бориса на сухую уборку в гараж",
+            "Попроси неизвестного робота сделать сухую уборку в гостиной",
+            "Борис сделай сухую уборку на кухне и влажную уборку в гостиной",
+            "Борис отправь на кухню и помой гостиную",
+            "Не отправляй Бориса в гостиную",  # noqa: RUF001 - Russian negation.
+            "Попроси Бориса не делать сухую уборку в гостиной",
+        ):
+            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(phrase, self.robots)
+
     def test_aliases_are_catalog_data(self) -> None:
         task = self.core.plan_text("Борю включи в зале", self.robots)[0]
         self.assertEqual(task.segments, (1,))
@@ -329,6 +370,34 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual(task.segments, target)
         task = self.core.plan_text("запусти пылесос на третьем этаже", (robot,))[0]
         self.assertEqual(task.target_type, "all")
+
+    def test_numeric_and_ordinal_floor_references_select_the_same_robot(self) -> None:
+        for phrase in ("запусти пылесос на втором этаже", "запусти пылесос на 2 этаже"):
+            with self.subTest(phrase=phrase):
+                task = self.core.plan_text(phrase, self.robots)[0]
+                self.assertEqual(task.robot_entity_id, "vacuum.robot_upstairs")
+        self.assertEqual(self.core.tokens("первый кабинет"), ["первый", "кабинет"])
+
+    def test_floor_number_normalization_does_not_erase_competing_robot_alias(
+        self,
+    ) -> None:
+        robots = (replace(self.robots[0], aliases=("Второй",)), self.robots[1])
+        for phrase in ("запусти пылесос на втором этаже", "запусти пылесос на 2 этаже"):
+            with self.subTest(phrase=phrase), self.assertRaises(self.core.PlanError):
+                self.core.plan_text(phrase, robots)
+
+    def test_unavailable_mode_is_refused_before_a_structured_plan_exists(self) -> None:
+        robot = replace(self.robots[0], modes=("vacuum_only",))
+        dry = self.core.plan_text("Борис сделай сухую уборку в гостиной", (robot,))[0]
+        self.assertEqual(dry.cleaning_mode, "vacuum_only")
+        with self.assertRaises(self.core.PlanError) as caught:
+            self.core.structured_task(
+                (robot,), robot.entity_id, "vacuum_and_mop", "segments", segments=[1]
+            )
+        self.assertEqual(caught.exception.code, "mode_unavailable")
+        with self.assertRaises(self.core.PlanError) as caught:
+            self.core.plan_text("Борис помой гостиную", (robot,))
+        self.assertEqual(caught.exception.code, "mode_unavailable")
 
     def test_floor_selects_robot(self) -> None:
         task = self.core.plan_text("запусти пылесос на втором этаже", self.robots)[0]

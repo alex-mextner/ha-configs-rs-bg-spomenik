@@ -25,7 +25,7 @@ class CatalogTests(unittest.TestCase):
                 entity_id=f"{domain}.robot_{key}",
                 domain=domain,
                 platform="dreame_vacuum",
-                unique_id=f"mac_{key}",
+                unique_id=f"mac_{'dreame_vacuum' if domain == 'vacuum' else key}",
                 translation_key=key,
                 device_id="device",
                 disabled_by=None,
@@ -111,6 +111,92 @@ class CatalogTests(unittest.TestCase):
                 self.states[entity_id].state = "on"
                 self.assertFalse(self.catalog()[0].ready)
                 self.states[entity_id].state = "off"
+
+    def test_removed_mop_pads_keep_dry_mode_and_map_ready(self) -> None:
+        self.states["select.robot_cleaning_mode"].attributes["options"] = ["sweeping"]
+        robot = self.catalog()[0]
+        self.assertTrue(robot.ready)
+        self.assertEqual(robot.modes, ("vacuum_only",))
+        self.assertEqual(robot.rooms[0].id, 1)
+        self.assertIsNotNone(robot.map_id)
+        self.states["select.robot_cleaning_mode"].attributes["options"] = ["mopping"]
+        self.assertFalse(self.catalog()[0].ready)
+        self.assertEqual(self.catalog()[0].modes, ())
+
+    def test_configured_saved_map_does_not_transfer_aliases_to_another_map(
+        self,
+    ) -> None:
+        saved = Item(**vars(self.entries[1]))
+        saved.entity_id = "camera.robot_saved_map"
+        saved.translation_key = "saved_map"
+        self.entries.append(saved)
+        self.states[saved.entity_id] = self.states["camera.robot_map"]
+        config = {
+            "vacuum.robot_vacuum": {
+                "map_entity_id": saved.entity_id,
+                "saved_map_id": "7",
+                "room_aliases": {"1": ["Living room"]},
+            }
+        }
+        self.assertIn("Living room", self.catalog(config)[0].rooms[0].aliases)
+        self.states["vacuum.robot_vacuum"].attributes["selected_map_id"] = 8
+        robot = self.catalog(config)[0]
+        self.assertFalse(robot.ready)
+        self.assertEqual(robot.rooms, ())
+        # Dreame reuses the camera entity for a saved-map slot after a remap.
+        self.states[saved.entity_id].attributes["saved_map_id"] = 8
+        replaced = self.catalog(config)[0]
+        self.assertFalse(replaced.ready)
+        self.assertEqual(replaced.rooms, ())
+
+    def test_global_mode_ignores_segment_controls_but_refuses_duplicate_global(
+        self,
+    ) -> None:
+        global_mode = self.entries[2]
+        for segment_id in (1, 2, 3, 5):
+            room_mode = Item(**vars(global_mode))
+            room_mode.entity_id = f"select.robot_room_{segment_id}_cleaning_mode"
+            room_mode.unique_id = f"mac_room_{segment_id}_cleaning_mode"
+            self.entries.append(room_mode)
+            self.states[room_mode.entity_id] = Item(state="unavailable", attributes={})
+        for _ in range(2):
+            robot = self.catalog()[0]
+            self.assertEqual(robot.mode_entity_id, global_mode.entity_id)
+            self.assertTrue(robot.ready)
+            self.entries.reverse()
+        duplicate = Item(**vars(global_mode))
+        duplicate.entity_id = "select.duplicate_global_mode"
+        self.entries.append(duplicate)
+        self.states[duplicate.entity_id] = self.states[global_mode.entity_id]
+        robot = self.catalog()[0]
+        self.assertIsNone(robot.mode_entity_id)
+        self.assertFalse(robot.ready)
+
+    def test_segment_mode_cannot_replace_missing_global(self) -> None:
+        mode = self.entries[2]
+        mode.unique_id = "mac_room_1_cleaning_mode"
+        self.assertIsNone(self.catalog()[0].mode_entity_id)
+        self.assertFalse(self.catalog()[0].ready)
+
+    def test_unavailable_robot_or_modes_report_readiness_reason(self) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        for vacuum_state, mode_state, requested in (
+            ("unavailable", "unavailable", "vacuum_only"),
+            ("docked", "unavailable", "vacuum_only"),
+            ("unavailable", "sweeping", "vacuum_and_mop"),
+        ):
+            self.states["vacuum.robot_vacuum"].state = vacuum_state
+            mode = self.states["select.robot_cleaning_mode"]
+            mode.state = mode_state
+            mode.attributes["options"] = ["sweeping"]
+            robot = self.catalog()[0]
+            with (
+                self.subTest(state=vacuum_state, mode=mode_state, requested=requested),
+                self.assertRaises(core.PlanError) as caught,
+            ):
+                core.structured_task((robot,), robot.entity_id, requested, "all")
+            self.assertEqual(caught.exception.code, "not_ready")
+            self.assertEqual(caught.exception.message, robot.reason)
 
     def test_named_zones_are_pinned_to_configured_map(self) -> None:
         config = {

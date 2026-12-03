@@ -14,20 +14,22 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
 BAD_STATES = {"unavailable", "unknown"}
-MODE_OPTIONS = {"sweeping", "sweeping_and_mopping"}
+MODE_OPTIONS = {"vacuum_only": "sweeping", "vacuum_and_mop": "sweeping_and_mopping"}
 
 
-def related(
-    entries: Iterable[Any], device_id: str, domain: str, key: str
-) -> str | None:
-    """Resolve exactly one entity of the same integration and physical device."""
+def related(entries: Iterable[Any], owner: Any, domain: str, key: str) -> str | None:
+    """Bind a global Dreame entity; segment controls share translation keys."""
+    suffix = "_dreame_vacuum"
+    if not owner.unique_id.endswith(suffix):
+        return None
+    unique_id = f"{owner.unique_id.removesuffix(suffix)}_{key}"
     found = [
         entry.entity_id
         for entry in entries
-        if entry.device_id == device_id
+        if entry.device_id == owner.device_id
         and entry.platform == "dreame_vacuum"
         and entry.domain == domain
-        and (entry.translation_key == key or entry.unique_id.endswith(f"_{key}"))
+        and entry.unique_id == unique_id
         and not entry.disabled_by
     ]
     return found[0] if len(found) == 1 else None
@@ -184,13 +186,12 @@ def _override_off(
     return bool(state and state.state == "off")
 
 
-def _mode_ready(get_state: Callable, mode_id: str | None) -> bool:
+def _modes(get_state: Callable, mode_id: str | None) -> tuple[str, ...]:
     mode = get_state(mode_id) if mode_id else None
-    return bool(
-        mode
-        and mode.state not in BAD_STATES
-        and MODE_OPTIONS.issubset(set(mode.attributes.get("options", [])))
-    )
+    if not mode or mode.state in BAD_STATES:
+        return ()
+    options = mode.attributes.get("options", [])
+    return tuple(key for key, option in MODE_OPTIONS.items() if option in options)
 
 
 def _reason(  # noqa: PLR0913 - explicit registry/state boundary
@@ -206,8 +207,8 @@ def _reason(  # noqa: PLR0913 - explicit registry/state boundary
         return "Пылесос недоступен."
     if not map_id:
         return "Нет достоверной текущей карты Dreame."
-    if not _mode_ready(get_state, mode_id):
-        return "Недоступен выбор сухой и совместной влажной уборки."
+    if not _modes(get_state, mode_id):
+        return "Нет доступного режима сухой или совместной влажной уборки."
     overrides = (("switch", "customized_cleaning"), ("select", "cleangenius"))
     if not all(
         _override_off(entries, get_state, entry.device_id, domain, key)
@@ -239,7 +240,7 @@ def _map_entity(
 ) -> str | None:
     configured = config.get("map_entity_id")
     if not configured:
-        return related(sources.entries, entry.device_id, "camera", "map")
+        return related(sources.entries, entry, "camera", "map")
     same = [
         item
         for item in sources.entries
@@ -253,7 +254,7 @@ def _map_entity(
 
 
 def _history_entity(sources: CatalogSources, entry: Any) -> str | None:
-    entity_id = related(sources.entries, entry.device_id, "sensor", "cleaning_history")
+    entity_id = related(sources.entries, entry, "sensor", "cleaning_history")
     history = sources.get_state(entity_id) if entity_id else None
     return entity_id if history and history.state not in BAD_STATES else None
 
@@ -280,7 +281,10 @@ def _robot(entry: Any, sources: CatalogSources) -> Robot | None:
     map_entity = _map_entity(sources, entry, override)
     camera = sources.get_state(map_entity) if map_entity else None
     map_id, source_map_id, raw_rooms = _map(camera, vacuum)
-    mode_id = related(sources.entries, entry.device_id, "select", "cleaning_mode")
+    expected_map = override.get("saved_map_id")
+    if expected_map is not None and str(expected_map) != source_map_id:
+        map_id, source_map_id, raw_rooms = None, None, {}
+    mode_id = related(sources.entries, entry, "select", "cleaning_mode")
     reason = _reason(
         sources.entries, sources.get_state, entry, vacuum, map_id, mode_id=mode_id
     )
@@ -300,6 +304,7 @@ def _robot(entry: Any, sources: CatalogSources) -> Robot | None:
         source_map_id=source_map_id,
         map_entity_id=map_entity,
         mode_entity_id=mode_id,
+        modes=_modes(sources.get_state, mode_id),
         history_entity_id=_history_entity(sources, entry),
         available=bool(vacuum and vacuum.state not in BAD_STATES),
         ready=not reason,

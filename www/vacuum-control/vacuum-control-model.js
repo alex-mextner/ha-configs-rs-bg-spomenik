@@ -5,6 +5,10 @@ export const MODES = Object.freeze({
 });
 export const MAX_TASKS = 10;
 
+export function modeAvailable(robot, mode) {
+  return Object.hasOwn(MODES, mode) && Array.isArray(robot?.modes) && robot.modes.includes(mode);
+}
+
 export function mapIdentity(robot) {
   const value = robot?.map_id;
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
@@ -23,6 +27,9 @@ export function normalizeZone(value) {
 export function baseTask(robot, mode, targetType) {
   if (!/^vacuum\.[a-z0-9_]+$/.test(robot?.entity_id ?? "") || !MODES[mode]) {
     throw new Error("Выберите подключённый пылесос и режим уборки.");
+  }
+  if (!modeAvailable(robot, mode)) {
+    throw new Error("Этот режим сейчас недоступен. Проверьте насадки и состояние пылесоса.");
   }
   const task = {
     robot_entity_id: robot.entity_id,
@@ -58,7 +65,7 @@ export function tasksFromSelection(robot, mode, targetType, selection) {
 
 export function taskIsFresh(task, robots) {
   const robot = robots.find((item) => item.entity_id === task.robot_entity_id);
-  if (!robot) return false;
+  if (!robot || !modeAvailable(robot, task.cleaning_mode)) return false;
   if (task.expected_map_id && task.expected_map_id !== mapIdentity(robot)) return false;
   if (task.target_type !== "all" && !task.expected_map_id) return false;
   if (task.target_type === "segments") {
