@@ -8,7 +8,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .core import PlanError, Robot, Room, Zone, rectangles
+from .core import CleanTask, PlanError, Robot, Room, Zone, rectangles
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -33,6 +33,41 @@ def related(entries: Iterable[Any], owner: Any, domain: str, key: str) -> str | 
         and not entry.disabled_by
     ]
     return found[0] if len(found) == 1 else None
+
+
+def busy_control_is_expected(
+    key: str, vacuum: Any, task: CleanTask, robot: Robot | None, *, confirmed: bool
+) -> bool:
+    """Prove the two pinned Dreame availability phases without changing readiness."""
+    if (
+        not confirmed
+        or not robot
+        or robot.entity_id != task.robot_entity_id
+        or not robot.map_id
+        or robot.map_id != task.map_id
+    ):
+        return False
+    if not vacuum or vacuum.state in {"unknown", "unavailable", "error", "paused"}:
+        return False
+    expected = {
+        "vacuum_only": "Sweeping",
+        "vacuum_and_mop": "Sweeping and mopping",
+    }.get(task.cleaning_mode)
+    attrs = vacuum.attributes
+    if (
+        expected is None
+        or attrs.get("started") is not True
+        or attrs.get("customized_cleaning") is not False
+        or attrs.get("cleaning_mode") != expected
+    ):
+        return False
+    if key == "customized_cleaning":
+        return True
+    return (
+        key == "cleaning_mode"
+        and task.cleaning_mode == "vacuum_and_mop"
+        and attrs.get("returning_to_wash") is True
+    )
 
 
 def _names(values: Iterable[Any]) -> tuple[str, ...]:
@@ -194,6 +229,16 @@ def _modes(get_state: Callable, mode_id: str | None) -> tuple[str, ...]:
     return tuple(key for key, option in MODE_OPTIONS.items() if option in options)
 
 
+def controls_ready(entries: list[Any], get_state: Callable, entry: Any) -> bool:
+    """Wait for usable global controls without swallowing map preflight failures."""
+    mode_id = related(entries, entry, "select", "cleaning_mode")
+    overrides = (("switch", "customized_cleaning"), ("select", "cleangenius"))
+    return bool(_modes(get_state, mode_id)) and all(
+        _override_off(entries, get_state, entry.device_id, domain, key)
+        for domain, key in overrides
+    )
+
+
 def _reason(  # noqa: PLR0913 - explicit registry/state boundary
     entries: list[Any],
     get_state: Callable,
@@ -207,6 +252,8 @@ def _reason(  # noqa: PLR0913 - explicit registry/state boundary
         return "Пылесос недоступен."
     if not map_id:
         return "Нет достоверной текущей карты Dreame."
+    if vacuum.state not in {"idle", "docked"}:
+        return "Пылесос уже занят или приостановлен."
     if not _modes(get_state, mode_id):
         return "Нет доступного режима сухой или совместной влажной уборки."
     overrides = (("switch", "customized_cleaning"), ("select", "cleangenius"))
@@ -218,8 +265,6 @@ def _reason(  # noqa: PLR0913 - explicit registry/state boundary
             "Отключите индивидуальные настройки комнат и CleanGenius "
             "перед запуском голосовой уборки."
         )
-    if vacuum.state not in {"idle", "docked"}:
-        return "Пылесос уже занят или приостановлен."
     return ""
 
 

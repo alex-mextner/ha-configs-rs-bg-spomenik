@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace as Item
@@ -101,6 +102,134 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.catalog()[0].rooms, ())
         self.states["camera.robot_map"].state = "unavailable"
         self.assertIsNone(self.catalog()[0].map_id)
+
+    def _busy_control_fixture(self, mode: str = "vacuum_only") -> tuple:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        robot = self.catalog()[0]
+        task = core.CleanTask(
+            robot.entity_id, mode, "segments", segments=(1,), map_id=robot.map_id
+        )
+        vacuum = Item(
+            state="cleaning",
+            attributes={
+                "started": True,
+                "customized_cleaning": False,
+                "cleaning_mode": "Sweeping"
+                if mode == "vacuum_only"
+                else "Sweeping and mopping",
+            },
+        )
+        return vacuum, task, robot
+
+    def test_busy_customized_requires_positive_raw_proof_and_owned_map(self) -> None:
+        vacuum, task, robot = self._busy_control_fixture()
+        check = self.module.busy_control_is_expected
+        self.assertTrue(
+            check("customized_cleaning", vacuum, task, robot, confirmed=True)
+        )
+        self.assertFalse(
+            check("customized_cleaning", vacuum, task, robot, confirmed=False)
+        )
+        self.assertFalse(check("cleangenius", vacuum, task, robot, confirmed=True))
+        for changed in (
+            replace(robot, entity_id="vacuum.other"),
+            replace(robot, map_id="different-map"),
+            replace(robot, map_id=None),
+        ):
+            with self.subTest(robot=changed):
+                self.assertFalse(
+                    check("customized_cleaning", vacuum, task, changed, confirmed=True)
+                )
+        self.assertFalse(
+            check("customized_cleaning", vacuum, task, None, confirmed=True)
+        )
+
+    def test_busy_raw_missing_unknown_or_changed_values_are_not_expected(self) -> None:
+        vacuum, task, robot = self._busy_control_fixture()
+        check = self.module.busy_control_is_expected
+        for key, value in (
+            ("started", False),
+            ("started", 1),
+            ("customized_cleaning", True),
+            ("customized_cleaning", 0),
+            ("cleaning_mode", "Mopping"),
+            ("cleaning_mode", "Unknown"),
+        ):
+            attrs = {**vacuum.attributes, key: value}
+            with self.subTest(key=key, value=value):
+                self.assertFalse(
+                    check(
+                        "customized_cleaning",
+                        Item(state="cleaning", attributes=attrs),
+                        task,
+                        robot,
+                        confirmed=True,
+                    )
+                )
+        for key in vacuum.attributes:
+            attrs = {
+                name: value for name, value in vacuum.attributes.items() if name != key
+            }
+            with self.subTest(missing=key):
+                self.assertFalse(
+                    check(
+                        "customized_cleaning",
+                        Item(state="cleaning", attributes=attrs),
+                        task,
+                        robot,
+                        confirmed=True,
+                    )
+                )
+        for state in ("unknown", "unavailable", "error", "paused"):
+            with self.subTest(state=state):
+                self.assertFalse(
+                    check(
+                        "customized_cleaning",
+                        Item(state=state, attributes=vacuum.attributes),
+                        task,
+                        robot,
+                        confirmed=True,
+                    )
+                )
+
+    def test_unavailable_wet_mode_requires_the_exact_return_to_wash_phase(self) -> None:
+        vacuum, task, robot = self._busy_control_fixture("vacuum_and_mop")
+        check = self.module.busy_control_is_expected
+        self.assertFalse(check("cleaning_mode", vacuum, task, robot, confirmed=True))
+        vacuum.attributes["returning_to_wash"] = True
+        self.assertTrue(check("cleaning_mode", vacuum, task, robot, confirmed=True))
+        for value in (False, None, 1):
+            vacuum.attributes["returning_to_wash"] = value
+            self.assertFalse(
+                check("cleaning_mode", vacuum, task, robot, confirmed=True)
+            )
+        vacuum.attributes["returning_to_wash"] = True
+        vacuum.attributes["cleaning_mode"] = "Mopping"
+        self.assertFalse(check("cleaning_mode", vacuum, task, robot, confirmed=True))
+        dry_vacuum, dry_task, dry_robot = self._busy_control_fixture()
+        dry_vacuum.attributes["returning_to_wash"] = True
+        self.assertFalse(
+            check("cleaning_mode", dry_vacuum, dry_task, dry_robot, confirmed=True)
+        )
+
+    def test_unavailable_controls_still_fail_strict_preflight(self) -> None:
+        for entity_id in (
+            "switch.robot_customized_cleaning",
+            "select.robot_cleangenius",
+            "select.robot_cleaning_mode",
+        ):
+            with self.subTest(entity_id=entity_id):
+                old = self.states[entity_id].state
+                self.states[entity_id].state = "unavailable"
+                self.assertFalse(self.catalog()[0].ready)
+                self.states[entity_id].state = old
+
+        self.states["vacuum.robot_vacuum"].state = "cleaning"
+        self.states["switch.robot_customized_cleaning"].state = "unavailable"
+        self.states["select.robot_cleaning_mode"].state = "unavailable"
+        busy = self.catalog()[0]
+        self.assertFalse(busy.ready)
+        self.assertEqual(busy.reason, "Пылесос уже занят или приостановлен.")
 
     def test_mode_overrides_block_before_any_command(self) -> None:
         for entity_id in (

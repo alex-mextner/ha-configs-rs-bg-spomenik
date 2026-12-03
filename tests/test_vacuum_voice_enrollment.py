@@ -82,6 +82,28 @@ class EnrollmentTests(unittest.TestCase):
         with self.assertRaises(self.module.EnrollmentDeniedError):
             self.enrollment.observe(self.payload())
 
+    def test_rearm_id_preserves_exact_generated_secret_format(self) -> None:
+        webhook_id = ("aB0_" * 10) + "-ab"
+        self.assertEqual(
+            self.module.validate_enrollment_webhook_id(webhook_id), webhook_id
+        )
+
+    def test_rearm_id_rejects_nonsecret_or_path_values(self) -> None:
+        invalid = (
+            None,
+            123,
+            "",
+            "a" * 42,
+            "a" * 44,
+            "a" * 42 + "/",
+            "a" * 42 + "\n",
+            "\N{CYRILLIC SMALL LETTER A}" * 43,
+            "https://example.invalid/" + "a" * 43,
+        )
+        for value in invalid:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.module.validate_enrollment_webhook_id(value)
+
 
 if __name__ == "__main__":
     unittest.main()

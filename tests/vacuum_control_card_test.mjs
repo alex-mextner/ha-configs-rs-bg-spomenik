@@ -286,3 +286,248 @@ test("a brief empty capability update preserves the preferred mode through recon
   assert.equal(card._mode, "vacuum_and_mop");
   assert.equal(card._els.wet.disabled, false);
 });
+
+
+function coldMapCard(Card) {
+  const card = Object.create(Card.prototype);
+  card.isConnected = true;
+  card._robots = [{ ...robot, ready: true, map_entity_id: "camera.fixture_map" }];
+  card._selected = robot.entity_id;
+  card._mode = "vacuum_only";
+  card._actionId = "cold-camera-test";
+  card._serviceCalls = [];
+  card._hass = {
+    states: { "camera.fixture_map": { state: "ready", attributes: {
+      entity_picture: "/api/camera_proxy/camera.fixture_map?token=fixture",
+      calibration_points: null,
+      rooms: {},
+    } } },
+    hassUrl(path) { return "https://ha.invalid" + path; },
+    callService(...args) { card._serviceCalls.push(args); return Promise.resolve(); },
+  };
+  card._els = {
+    map: { replaceChildren() {}, append() {} },
+    "map-add": { hidden: false }, "map-note": { textContent: "" },
+  };
+  // Rendering the upstream card's shadow DOM is separate from the bootstrap boundary.
+  card._finishMap = () => {};
+  return card;
+}
+
+function installMapGlobals(fetchImage) {
+  const globals = ["fetch", "document", "customElements", "setTimeout", "clearTimeout"];
+  const originals = globals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  const originalNow = Date.now;
+  let now = 10000;
+  let timerId = 0;
+  const timers = new Map();
+  Date.now = () => now;
+  Object.assign(globalThis, {
+    fetch: fetchImage,
+    setTimeout(callback, delay = 0) {
+      const id = ++timerId;
+      timers.set(id, { callback, at: now + delay });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    customElements: { get() { return true; } },
+    document: { createElement(tag) {
+      assert.equal(tag, "xiaomi-vacuum-map-card");
+      return { style: {}, setConfig(value) { this.config = value; } };
+    } },
+  });
+  return {
+    tick(milliseconds) {
+      now += milliseconds;
+      for (;;) {
+        const next = [...timers].filter(([, timer]) => timer.at <= now)
+          .sort((left, right) => left[1].at - right[1].at)[0];
+        if (!next) return;
+        timers.delete(next[0]);
+        next[1].callback();
+      }
+    },
+    restore() {
+      Date.now = originalNow;
+      for (const [key, descriptor] of originals) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalThis[key];
+      }
+    },
+  };
+}
+
+const settleImageRead = () => new Promise((resolve) => setImmediate(resolve));
+const cameraCalibration = [
+  { vacuum: { x: 0, y: 0 }, map: { x: 10, y: 10 } },
+  { vacuum: { x: 100, y: 0 }, map: { x: 20, y: 10 } },
+  { vacuum: { x: 0, y: 100 }, map: { x: 10, y: 20 } },
+];
+
+function disposeMapCard(card, environment) {
+  card.isConnected = false;
+  card.disconnectedCallback?.();
+  environment.restore();
+  assert.deepEqual(card._serviceCalls, []);
+}
+
+test("a cold camera is fetched once before real calibration permits mounting", async () => {
+  const card = coldMapCard(await loadCardClass());
+  const requests = [];
+  let finish;
+  const environment = installMapGlobals((url, options) => {
+    requests.push({ url, options });
+    return new Promise((resolve) => { finish = resolve; });
+  });
+  try {
+    card._updateMap();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url,
+      "https://ha.invalid/api/camera_proxy/camera.fixture_map?token=fixture");
+    assert.equal(requests[0].options.cache, "no-store");
+    assert.ok(requests[0].options.signal instanceof AbortSignal);
+    assert.equal(card._mapCard, undefined);
+    assert.equal(card._els["map-add"].hidden, true);
+    for (let index = 0; index < 40; index += 1) card._updateMap();
+    assert.equal(requests.length, 1);
+    finish({ ok: true, blob: async () => new Blob(["PNG"]) });
+    await settleImageRead();
+    assert.equal(card._hass.states["camera.fixture_map"].attributes.calibration_points, null);
+    card._hass.states["camera.fixture_map"].attributes.calibration_points = cameraCalibration;
+    card._updateMap();
+    assert.ok(card._mapCard);
+    assert.equal(card._mapCard.config.map_source.camera, "camera.fixture_map");
+    environment.tick(120000);
+    await settleImageRead();
+    assert.equal(requests.length, 1);
+    // A later HA restart can remove calibration without changing the camera ID.
+    card._hass.states["camera.fixture_map"].attributes.calibration_points = null;
+    card._updateMap();
+    assert.equal(requests.length, 2);
+    finish({ ok: true, blob: async () => new Blob(["PNG"]) });
+    await settleImageRead();
+  } finally { disposeMapCard(card, environment); }
+});
+
+test("cold camera retries and recovers on its own clock without a fetch storm", async () => {
+  const card = coldMapCard(await loadCardClass());
+  const requests = [];
+  let recovered = false;
+  const environment = installMapGlobals((url) => {
+    requests.push(url);
+    return recovered
+      ? Promise.resolve({ ok: true, blob: async () => new Blob(["PNG"]) })
+      : Promise.reject(new Error("Camera temporarily unavailable"));
+  });
+  try {
+    card._updateMap();
+    await settleImageRead();
+    for (let index = 0; index < 40; index += 1) card._updateMap();
+    assert.equal(requests.length, 1);
+    environment.tick(4999);
+    await settleImageRead();
+    assert.equal(requests.length, 1);
+    environment.tick(1);
+    await settleImageRead();
+    assert.equal(requests.length, 2);
+    for (let index = 0; index < 40; index += 1) card._updateMap();
+    environment.tick(59999);
+    await settleImageRead();
+    assert.equal(requests.length, 2);
+    recovered = true;
+    environment.tick(1);
+    await settleImageRead();
+    assert.equal(requests.length, 3);
+    assert.ok(requests.every((url) =>
+      url === "https://ha.invalid/api/camera_proxy/camera.fixture_map?token=fixture"));
+    assert.equal(card._mapCard, undefined);
+    assert.equal(card._els["map-add"].hidden, true);
+  } finally { disposeMapCard(card, environment); }
+});
+
+test("a busy robot can load its trusted map without becoming ready for cleaning", async () => {
+  const card = coldMapCard(await loadCardClass());
+  card._robots[0] = { ...card._robots[0], ready: false };
+  const requests = [];
+  const environment = installMapGlobals((url) => {
+    requests.push(url);
+    return Promise.resolve({ ok: true, blob: async () => new Blob(["PNG"]) });
+  });
+  try {
+    card._updateMap();
+    await settleImageRead();
+    assert.equal(requests.length, 1);
+    assert.equal(card._robots[0].ready, false);
+    card._robots[0] = { ...card._robots[0], map_id: null };
+    card._updateMap();
+    environment.tick(120000);
+    await settleImageRead();
+    assert.equal(requests.length, 1);
+  } finally { disposeMapCard(card, environment); }
+});
+
+test("camera timeout works without AbortSignal.timeout and disconnect cancels retries", async () => {
+  const card = coldMapCard(await loadCardClass());
+  const requests = [];
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
+  Object.defineProperty(AbortSignal, "timeout", { configurable: true, value: undefined });
+  const environment = installMapGlobals((_url, options) => {
+    requests.push(options.signal);
+    return new Promise((_resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  });
+  try {
+    assert.doesNotThrow(() => card._updateMap());
+    assert.equal(requests.length, 1);
+    environment.tick(10000);
+    await settleImageRead();
+    assert.equal(requests[0].aborted, true);
+    environment.tick(0);
+    await settleImageRead();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].aborted, false);
+    card.isConnected = false;
+    card.disconnectedCallback();
+    await settleImageRead();
+    assert.equal(requests[1].aborted, true);
+    environment.tick(120000);
+    await settleImageRead();
+    assert.equal(requests.length, 2);
+  } finally {
+    Object.defineProperty(AbortSignal, "timeout", descriptor);
+    disposeMapCard(card, environment);
+  }
+});
+
+test("camera changes and real calibration cancel stale image reads and timers", async () => {
+  const card = coldMapCard(await loadCardClass());
+  const requests = [];
+  const environment = installMapGlobals((url, options) => {
+    requests.push({ url, signal: options.signal });
+    return new Promise((_resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  });
+  try {
+    card._updateMap();
+    card._robots[0] = { ...card._robots[0], map_entity_id: "camera.second_map" };
+    card._hass.states["camera.second_map"] = { state: "ready", attributes: {
+      entity_picture: "/api/camera_proxy/camera.second_map?token=fixture",
+      calibration_points: null, rooms: {},
+    } };
+    card._updateMap();
+    await settleImageRead();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].signal.aborted, true);
+    assert.equal(requests[1].signal.aborted, false);
+    card._hass.states["camera.second_map"].attributes.calibration_points = cameraCalibration;
+    card._updateMap();
+    await settleImageRead();
+    assert.equal(requests[1].signal.aborted, true);
+    environment.tick(120000);
+    await settleImageRead();
+    assert.equal(requests.length, 2);
+    assert.equal(card._mapCard.config.map_source.camera, "camera.second_map");
+  } finally { disposeMapCard(card, environment); }
+});

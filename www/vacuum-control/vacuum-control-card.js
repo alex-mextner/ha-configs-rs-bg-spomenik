@@ -1,7 +1,7 @@
 import {
   MODES, MAX_TASKS, modeAvailable, mapIdentity, baseTask, tasksFromSelection,
   taskIsFresh, roomSelections, selectionOnlyHass,
-} from "./vacuum-control-model.js?v=20261202.2";
+} from "./vacuum-control-model.js?v=20261203.1";
 
 let cardSequence = 0;
 const VACUUM_STATES = {
@@ -74,6 +74,8 @@ export class VacuumControlCard extends HTMLElement {
       }
     });
   }
+
+  disconnectedCallback() { this._resetMapBootstrap(); }
 
   getCardSize() { return 12; }
   getGridOptions() { return { columns: 12, rows: 12, min_columns: 6 }; }
@@ -533,11 +535,68 @@ export class VacuumControlCard extends HTMLElement {
     };
   }
 
+  _resetMapBootstrap() {
+    const attempt = this._mapBootstrap;
+    this._mapBootstrap = undefined;
+    clearTimeout(attempt?.retry);
+    clearTimeout(attempt?.timeout);
+    attempt?.controller?.abort();
+  }
+
+  _bootstrapMap(robot, attributes) {
+    const calibrated = attributes?.calibration_points?.length >= 3;
+    const identity = mapIdentity(robot);
+    if (!this.isConnected || !identity || !attributes?.entity_picture || calibrated) {
+      this._resetMapBootstrap();
+      return;
+    }
+    const key = JSON.stringify([robot.map_entity_id, identity]);
+    if (this._mapBootstrap?.key !== key) {
+      this._resetMapBootstrap();
+      this._mapBootstrap = { key, attempts: 0, pending: false, next: 0 };
+    }
+    this._fetchMapImage(attributes.entity_picture, this._mapBootstrap);
+  }
+
+  async _fetchMapImage(path, attempt) {
+    if (attempt.pending || Date.now() < attempt.next) return;
+    clearTimeout(attempt.retry);
+    attempt.pending = true;
+    attempt.attempts = attempt.attempts % 2 + 1;
+    // Two reads five seconds apart, then a cooldown before another pair.
+    attempt.next = Date.now() + (attempt.attempts === 1 ? 5000 : 60000);
+    const controller = new AbortController();
+    attempt.controller = controller;
+    attempt.timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      // Dreame publishes calibration only after its first real image render.
+      const response = await fetch(this._hass.hassUrl(path), {
+        cache: "no-store", signal: controller.signal,
+      });
+      await response.blob();
+    } catch {
+      // Temporary camera failures recover on our timer, without another HA event.
+    } finally {
+      clearTimeout(attempt.timeout);
+      attempt.pending = false;
+      attempt.controller = undefined;
+      this._scheduleMapBootstrap(attempt);
+    }
+  }
+
+  _scheduleMapBootstrap(attempt) {
+    if (this._mapBootstrap !== attempt || !this.isConnected) return;
+    attempt.retry = setTimeout(() => {
+      if (this._mapBootstrap === attempt) this._updateMap();
+    }, Math.max(0, attempt.next - Date.now()));
+  }
+
   _updateMap() {
     if (!this._els || !this._hass) return;
     const robot = this._robot();
     const camera = this._hass.states[robot?.map_entity_id];
     const attributes = camera?.attributes;
+    this._bootstrapMap(robot, attributes);
     const ready = robot && mapIdentity(robot) && attributes?.calibration_points?.length >= 3;
     const geometry = robot ? roomSelections(robot, attributes) : [];
     const signature = JSON.stringify([

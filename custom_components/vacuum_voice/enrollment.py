@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,14 @@ if TYPE_CHECKING:
 ENROLLMENT_TTL = 600
 MAX_OBSERVATIONS = 5
 MAX_USER_ID = 256
+
+
+def validate_enrollment_webhook_id(value: Any) -> str:
+    """Accept only the exact URL-safe format generated for an observer secret."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+        message = "Expected a 43-character URL-safe enrollment webhook ID"
+        raise ValueError(message)
+    return value
 
 
 class EnrollmentDeniedError(ValueError):

@@ -193,10 +193,21 @@ and its cleaning-start timestamp (within two seconds before dispatch through the
 instead of guessing. Errors, pausing, unavailable state, external conflicting
 activity, changed map and unsuccessful history also halt it. A confirmation timer
 can halt missing evidence; no periodic polling or arbitrary cleaning delay is used.
-A cancelled caller does not abandon a command already being dispatched: that
-owned task continues independently and blocks duplicate starts until its result
-is known. Unexpected backend failures halt the pending plan and return a refusal.
-No queue is persisted or automatically resumed after a Home Assistant restart.
+Dispatch has a separate **30-second queue deadline** covering mode selection and
+the cleaning service. It remains active if the calling script or request is
+cancelled, or if a native event has already confirmed that cleaning started. If
+the service has not settled by the deadline, the queue halts and a waiting caller
+receives a refusal. This is a deliberate queue limit, not an upper bound
+on every Dreame or cloud network retry.
+
+The physical service is not forcibly cancelled. If the cleaning command was
+already sent, the robot may continue cleaning. Its dispatch lock keeps new
+physical submissions `busy` until that service settles, and a late result cannot
+resume the discarded queue. If only mode selection was pending, the ownership
+check after it returns prevents the subsequent cleaning command. A cancelled
+caller therefore cannot remove either the deadline or protection against duplicate
+starts. Unexpected backend failures also halt the plan and return a refusal. No
+queue is persisted or automatically resumed after a Home Assistant restart.
 
 ## Configuration
 
@@ -259,6 +270,16 @@ Create the private skill first and obtain its exact skill ID. Before enabling th
 cleaning webhook, an HA administrator can call `vacuum_voice.enrollment_start`
 with that `skill_id`. The response contains a new secret `webhook_path`. Use the
 existing external HTTPS base plus that path as the skill's temporary endpoint.
+
+Yandex publication can outlast the ten-minute observation window. After the skill
+is published and invited users are ready, an administrator can explicitly pass the
+previous observer's `webhook_id` to `enrollment_start` with the exact `skill_id`.
+This rearms the same published URL for a fresh ten-minute window with no retained
+observations. The supplied secret must have the original 43-character URL-safe
+format; keep it private. An ID used by the permanent cleaning endpoint or any
+registered webhook is rejected before the current window is changed. Expiry still
+removes the route and its identities. Omitting `webhook_id` still generates a new
+random URL, and neither path grants access or executes cleaning automatically.
 
 Invoke this private skill from the owner's Alice account, then call
 `vacuum_voice.enrollment_status` in Home Assistant. The administrator sees the

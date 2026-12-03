@@ -48,7 +48,7 @@ class Backend(Protocol):
         """Read cached job evidence."""
         ...
 
-    def is_idle(self, entity_id: str) -> bool:
+    def is_idle(self, entity_id: str, *, require_controls: bool = True) -> bool:
         """Read readiness separately from success."""
         ...
 
@@ -278,6 +278,16 @@ class Engine:
         if not task.cancelled():
             task.exception()  # A disconnected caller may no longer await this result.
 
+    def _arm_dispatch_deadline(self, dispatch: asyncio.Task, generation: int) -> None:
+        def expired() -> None:
+            if generation == self.generation and not dispatch.done():
+                self.halt(
+                    "Отправка команды не завершилась вовремя. Очередь остановлена."
+                )
+
+        deadline = asyncio.get_running_loop().call_later(START_TIMEOUT, expired)
+        dispatch.add_done_callback(lambda _task: deadline.cancel())
+
     async def _dispatch_owned(self) -> None:
         task, generation, context = (
             self.tasks[self.index],
@@ -296,7 +306,16 @@ class Engine:
             self._set_status("dispatching", "Проверяю и отправляю команду.")
             dispatch = asyncio.create_task(self._dispatch(task, generation, context))
             dispatch.add_done_callback(self._dispatch_done)
-            await asyncio.shield(dispatch)
+            self._arm_dispatch_deadline(dispatch, generation)
+            # Bound the caller independently of acknowledgements and job timers.
+            # The owned task keeps the robot lock until the physical call settles.
+            done, _ = await asyncio.wait({dispatch}, timeout=START_TIMEOUT)
+            if dispatch not in done:
+                fail(
+                    "dispatch_timeout",
+                    "Отправка команды не завершилась вовремя. Очередь остановлена.",
+                )
+            dispatch.result()
         except Exception as error:
             if generation == self.generation:
                 self.halt("Подготовка команды не завершена; очередь остановлена.")
@@ -449,9 +468,16 @@ class Engine:
         if state in {"error", "unavailable", "unknown", "paused"}:
             self.halt("Пылесос остановлен или недоступен. Очередь остановлена.")
             return
-        if self.status != "awaiting_ready" or not self.backend.is_idle(entity_id):
+        if self.status != "awaiting_ready":
             return
-        self.index += 1
+        next_index = self.index + 1
+        same_robot = (
+            next_index < len(self.tasks)
+            and self.tasks[next_index].robot_entity_id == entity_id
+        )
+        if not self.backend.is_idle(entity_id, require_controls=same_robot):
+            return
+        self.index = next_index
         if self.index == len(self.tasks):
             self.tasks, self.index, self.context = [], 0, None
             self._set_status("completed", "Все шаги уборки успешно завершены.")
