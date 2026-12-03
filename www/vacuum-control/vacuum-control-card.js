@@ -1,7 +1,7 @@
 import {
   MODES, MAX_TASKS, modeAvailable, mapIdentity, baseTask, tasksFromSelection,
   taskIsFresh, roomSelections, selectionOnlyHass,
-} from "./vacuum-control-model.js?v=20261202.2";
+} from "./vacuum-control-model.js?v=20261203.1";
 
 let cardSequence = 0;
 const VACUUM_STATES = {
@@ -533,11 +533,36 @@ export class VacuumControlCard extends HTMLElement {
     };
   }
 
+  _bootstrapMap(robot, attributes) {
+    const calibrated = attributes?.calibration_points?.length >= 3;
+    const key = JSON.stringify([robot?.map_entity_id, mapIdentity(robot)]);
+    if (calibrated || this._mapBootstrap?.key !== key) {
+      this._mapBootstrap = { key, attempts: 0, pending: false, next: 0 };
+    }
+    if (!this.isConnected || !robot?.ready || !mapIdentity(robot) ||
+        !attributes?.entity_picture || calibrated) return;
+    this._fetchMapImage(attributes.entity_picture, this._mapBootstrap);
+  }
+
+  _fetchMapImage(path, attempt) {
+    if (attempt.pending || attempt.attempts >= 2 || Date.now() < attempt.next) return;
+    attempt.pending = true;
+    attempt.attempts += 1;
+    attempt.next = Date.now() + 5000;
+    // Dreame publishes calibration only after its first real image render.
+    fetch(this._hass.hassUrl(path), {
+      cache: "no-store", signal: AbortSignal.timeout(10000),
+    }).then((response) => response.blob()).catch(() => {
+      // A later HA update may retry, within this camera/map's fixed budget.
+    }).finally(() => { attempt.pending = false; });
+  }
+
   _updateMap() {
     if (!this._els || !this._hass) return;
     const robot = this._robot();
     const camera = this._hass.states[robot?.map_entity_id];
     const attributes = camera?.attributes;
+    this._bootstrapMap(robot, attributes);
     const ready = robot && mapIdentity(robot) && attributes?.calibration_points?.length >= 3;
     const geometry = robot ? roomSelections(robot, attributes) : [];
     const signature = JSON.stringify([

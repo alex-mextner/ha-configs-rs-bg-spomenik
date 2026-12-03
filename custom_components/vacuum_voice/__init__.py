@@ -7,6 +7,7 @@ import asyncio
 import json
 import secrets
 from dataclasses import asdict
+from functools import partial
 from typing import Any
 
 import voluptuous as vol
@@ -20,6 +21,7 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import (
     config_validation as cv,
 )
@@ -46,7 +48,7 @@ from .core import (
 )
 from .dialogs import Dialogs, DialogsDeniedError
 from .engine import Engine, rejected
-from .enrollment import ENROLLMENT_TTL, Enrollment
+from .enrollment import ENROLLMENT_TTL, Enrollment, validate_enrollment_webhook_id
 
 DOMAIN = "vacuum_voice"
 MAX_BODY = 16_384
@@ -400,8 +402,10 @@ class Router:
             self.engine.halt("Ошибка пылесоса. Очередь остановлена.")
 
     @callback
-    def stop_enrollment(self) -> None:
-        """Remove the observation route and erase its temporary identity list."""
+    def stop_enrollment(self, expected: Enrollment | None = None) -> None:
+        """Remove only the current window and erase its temporary identities."""
+        if expected is not None and self.enrollment is not expected:
+            return
         if self.enrollment_timer:
             self.enrollment_timer.cancel()
             self.enrollment_timer = None
@@ -417,20 +421,32 @@ class Router:
         if call.service == "enrollment_stop":
             self.stop_enrollment()
         if call.service == "enrollment_start":
-            self.stop_enrollment()
-            self.enrollment = Enrollment(call.data["skill_id"])
-            self.enrollment_webhook_id = secrets.token_urlsafe(32)
-            webhook.async_register(
-                self.hass,
-                DOMAIN,
-                "Vacuum owner enrollment",
-                self.enrollment_webhook_id,
-                self.enrollment_webhook,
-                local_only=False,
-                allowed_methods=("POST",),
+            collision_message = "Enrollment webhook ID is already in use"
+            webhook_id = (
+                validate_enrollment_webhook_id(call.data["webhook_id"])
+                if "webhook_id" in call.data
+                else secrets.token_urlsafe(32)
             )
+            if webhook_id == self.webhook_id:
+                raise ServiceValidationError(collision_message)
+            enrollment = Enrollment(call.data["skill_id"])
+            try:
+                webhook.async_register(
+                    self.hass,
+                    DOMAIN,
+                    "Vacuum owner enrollment",
+                    webhook_id,
+                    partial(self.enrollment_webhook, window=enrollment),
+                    local_only=False,
+                    allowed_methods=("POST",),
+                )
+            except ValueError:
+                raise ServiceValidationError(collision_message) from None
+            self.stop_enrollment()
+            self.enrollment = enrollment
+            self.enrollment_webhook_id = webhook_id
             self.enrollment_timer = self.hass.loop.call_later(
-                ENROLLMENT_TTL, self.stop_enrollment
+                ENROLLMENT_TTL, partial(self.stop_enrollment, expected=enrollment)
             )
             return {
                 "active": True,
@@ -454,11 +470,20 @@ class Router:
         return json.loads(await request.read())
 
     async def enrollment_webhook(
-        self, _hass: HomeAssistant, _webhook_id: str, request: web.Request
+        self,
+        _hass: HomeAssistant,
+        _webhook_id: str,
+        request: web.Request,
+        *,
+        window: Enrollment | None = None,
     ) -> web.Response:
-        """Observe one exact skill without consulting a parser, engine or catalog."""
-        enrollment = self.enrollment
-        if not enrollment or _webhook_id != self.enrollment_webhook_id:
+        """Observe only the registered window, even when its URL is later reused."""
+        enrollment = self.enrollment if window is None else window
+        if (
+            not enrollment
+            or enrollment is not self.enrollment
+            or _webhook_id != self.enrollment_webhook_id
+        ):
             return web.Response(status=403)
         try:
             response = enrollment.observe(await self._public_request(request))
@@ -513,7 +538,8 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 {
                     vol.Required("skill_id"): vol.All(
                         cv.string, vol.Length(min=1, max=256)
-                    )
+                    ),
+                    vol.Optional("webhook_id"): validate_enrollment_webhook_id,
                 }
             )
             if name == "enrollment_start"

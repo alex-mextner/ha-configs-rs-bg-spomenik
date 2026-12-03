@@ -203,7 +203,7 @@ lovelace:
       type: module
     - url: /local/community/lovelace-xiaomi-vacuum-map-card/xiaomi-vacuum-map-card.js?v=2.4.1
       type: module
-    - url: /local/vacuum-control/vacuum-control-card.js?v=20261202.2
+    - url: /local/vacuum-control/vacuum-control-card.js?v=20261203.1
       type: module
   dashboards:
     3d-printers:

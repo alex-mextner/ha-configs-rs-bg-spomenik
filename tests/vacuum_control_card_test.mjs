@@ -286,3 +286,135 @@ test("a brief empty capability update preserves the preferred mode through recon
   assert.equal(card._mode, "vacuum_and_mop");
   assert.equal(card._els.wet.disabled, false);
 });
+
+
+function coldMapCard(Card) {
+  const card = Object.create(Card.prototype);
+  card.isConnected = true;
+  card._robots = [{ ...robot, ready: true, map_entity_id: "camera.fixture_map" }];
+  card._selected = robot.entity_id;
+  card._mode = "vacuum_only";
+  card._actionId = "cold-camera-test";
+  card._hass = {
+    states: { "camera.fixture_map": { state: "ready", attributes: {
+      entity_picture: "/api/camera_proxy/camera.fixture_map?token=fixture",
+      calibration_points: null,
+      rooms: {},
+    } } },
+    hassUrl(path) { return "https://ha.invalid" + path; },
+    callService() { assert.fail("Camera bootstrap must not call a robot service"); },
+  };
+  card._els = {
+    map: { replaceChildren() {}, append() {} },
+    "map-add": { hidden: false }, "map-note": { textContent: "" },
+  };
+  // Rendering the upstream card's shadow DOM is separate from the bootstrap boundary.
+  card._finishMap = () => {};
+  return card;
+}
+
+function installMapGlobals(fetchImage) {
+  const originals = ["fetch", "document", "customElements"].map((key) =>
+    [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  Object.assign(globalThis, {
+    fetch: fetchImage,
+    customElements: { get() { return true; } },
+    document: { createElement(tag) {
+      assert.equal(tag, "xiaomi-vacuum-map-card");
+      return { style: {}, setConfig(value) { this.config = value; } };
+    } },
+  });
+  return () => {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  };
+}
+
+const settleImageRead = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a cold camera is fetched once before real calibration permits mounting", async () => {
+  const card = coldMapCard(await loadCardClass());
+  const requests = [];
+  let finish;
+  const restore = installMapGlobals((url, options) => {
+    requests.push({ url, options });
+    return new Promise((resolve) => { finish = resolve; });
+  });
+  try {
+    card._updateMap();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url,
+      "https://ha.invalid/api/camera_proxy/camera.fixture_map?token=fixture");
+    assert.equal(requests[0].options.cache, "no-store");
+    assert.ok(requests[0].options.signal instanceof AbortSignal);
+    assert.equal(card._mapCard, undefined);
+    assert.equal(card._els["map-add"].hidden, true);
+    for (let index = 0; index < 40; index += 1) card._updateMap();
+    assert.equal(requests.length, 1);
+    finish({ ok: true, blob: async () => new Blob(["PNG"]) });
+    await settleImageRead();
+    card._updateMap();
+    assert.equal(card._mapCard, undefined);
+    assert.equal(card._hass.states["camera.fixture_map"].attributes.calibration_points, null);
+    card._hass.states["camera.fixture_map"].attributes.calibration_points = [
+      { vacuum: { x: 0, y: 0 }, map: { x: 10, y: 10 } },
+      { vacuum: { x: 100, y: 0 }, map: { x: 20, y: 10 } },
+      { vacuum: { x: 0, y: 100 }, map: { x: 10, y: 20 } },
+    ];
+    card._updateMap();
+    assert.ok(card._mapCard);
+    assert.equal(card._mapCard.config.map_source.camera, "camera.fixture_map");
+    assert.equal(requests.length, 1);
+    // A later HA restart can remove calibration without changing the camera ID.
+    card._hass.states["camera.fixture_map"].attributes.calibration_points = null;
+    card._updateMap();
+    assert.equal(requests.length, 2);
+    finish({ ok: true, blob: async () => new Blob(["PNG"]) });
+    await settleImageRead();
+  } finally { restore(); }
+});
+
+test("failed cold camera reads are bounded across hass updates and reset for a new camera", async () => {
+  const card = coldMapCard(await loadCardClass());
+  const requests = [];
+  const restore = installMapGlobals((url) => {
+    requests.push(url);
+    return Promise.reject(new Error("Camera temporarily unavailable"));
+  });
+  const originalNow = Date.now;
+  let now = 10000;
+  Date.now = () => now;
+  try {
+    card._updateMap();
+    await settleImageRead();
+    for (let index = 0; index < 40; index += 1) card._updateMap();
+    assert.equal(requests.length, 1);
+    now += 10000;
+    card._updateMap();
+    await settleImageRead();
+    assert.equal(requests.length, 2);
+    for (let index = 0; index < 40; index += 1) {
+      now += 10000;
+      card._updateMap();
+      await settleImageRead();
+    }
+    assert.equal(requests.length, 2);
+    assert.equal(card._mapCard, undefined);
+    assert.equal(card._els["map-add"].hidden, true);
+    card._robots = [{ ...card._robots[0], map_entity_id: "camera.second_map" }];
+    card._hass.states["camera.second_map"] = { state: "ready", attributes: {
+      entity_picture: "/api/camera_proxy/camera.second_map?token=fixture",
+      calibration_points: null, rooms: {},
+    } };
+    card._updateMap();
+    await settleImageRead();
+    assert.equal(requests.length, 3);
+    assert.equal(requests[2], "https://ha.invalid/api/camera_proxy/camera.second_map?token=fixture");
+    card._robots = [{ ...card._robots[0], ready: false, map_entity_id: "camera.unready_map" }];
+    card._hass.states["camera.unready_map"] = card._hass.states["camera.second_map"];
+    card._updateMap();
+    assert.equal(requests.length, 3);
+  } finally { Date.now = originalNow; restore(); }
+});

@@ -585,9 +585,16 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_replaced_enrollment_url_cannot_observe_new_window(self) -> None:
         router = self.hass.data["vacuum_voice"]
-        start = await self.call("enrollment_start", {"skill_id": "skill"})
-        old_id = start["webhook_path"].rsplit("/", 1)[1]
-        await self.call("enrollment_start", {"skill_id": "skill"})
+        with patch(
+            "custom_components.vacuum_voice.secrets.token_urlsafe",
+            side_effect=["a" * 43, "b" * 43],
+        ) as generated:
+            start = await self.call("enrollment_start", {"skill_id": "skill"})
+            old_id = start["webhook_path"].rsplit("/", 1)[1]
+            replacement = await self.call("enrollment_start", {"skill_id": "skill"})
+        self.assertNotEqual(start["webhook_path"], replacement["webhook_path"])
+        self.assertEqual(generated.call_count, 2)
+        self.assertTrue(all(call.args == (32,) for call in generated.call_args_list))
         request = SimpleNamespace(read=AsyncMock())
         response = await router.enrollment_webhook(self.hass, old_id, request)
         self.assertEqual(response.status, 403)
@@ -605,6 +612,174 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         expire()
         self.assertIsNone(router.enrollment_webhook_id)
         self.assertIsNone(router.enrollment)
+
+    @staticmethod
+    def _enrollment_request(user_id: str = "owner") -> SimpleNamespace:
+        body = json.dumps(
+            {
+                "version": "1.0",
+                "session": {"skill_id": "skill", "user": {"user_id": user_id}},
+                "request": {"command": "запусти уборку"},
+            }
+        ).encode()
+        return SimpleNamespace(
+            method="POST",
+            remote="127.0.0.1",
+            content=AsyncMock(),
+            content_type="application/json",
+            content_length=len(body),
+            read=AsyncMock(return_value=body),
+        )
+
+    async def test_invalid_rearm_id_preserves_current_window(self) -> None:
+        import voluptuous as vol
+
+        router = self.hass.data["vacuum_voice"]
+        await self.call("enrollment_start", {"skill_id": "skill"})
+        active, active_id = router.enrollment, router.enrollment_webhook_id
+        for value in (None, "", "a" * 42, "a" * 42 + "/", "a" * 42 + "\n"):
+            with self.subTest(value=value), self.assertRaises(vol.Invalid):
+                await self.call(
+                    "enrollment_start",
+                    {
+                        "skill_id": "skill",
+                        "webhook_id": value,
+                    },
+                )
+            self.assertIs(router.enrollment, active)
+            self.assertEqual(router.enrollment_webhook_id, active_id)
+        self.assertEqual(self.calls, [])
+
+    async def test_rearm_collision_preserves_routes_and_current_window(self) -> None:
+        from aiohttp import web
+        from homeassistant.components import webhook
+        from homeassistant.exceptions import ServiceValidationError
+
+        router = self.hass.data["vacuum_voice"]
+        await self.call("enrollment_start", {"skill_id": "skill"})
+        active, active_id = router.enrollment, router.enrollment_webhook_id
+        permanent_id, foreign_id = "p" * 43, "f" * 43
+        router.webhook_id = permanent_id
+        foreign = AsyncMock(return_value=web.Response(status=204))
+        webhook.async_register(
+            self.hass,
+            "fixture",
+            "foreign",
+            foreign_id,
+            foreign,
+            local_only=False,
+            allowed_methods=("POST",),
+        )
+        try:
+            for occupied in (permanent_id, foreign_id, active_id):
+                with (
+                    self.subTest(kind=occupied[0]),
+                    self.assertRaises(ServiceValidationError) as error,
+                ):
+                    await self.call(
+                        "enrollment_start",
+                        {
+                            "skill_id": "skill",
+                            "webhook_id": occupied,
+                        },
+                    )
+                self.assertNotIn(occupied, str(error.exception))
+                self.assertIs(router.enrollment, active)
+                self.assertEqual(router.enrollment_webhook_id, active_id)
+            response = await webhook.async_handle_webhook(
+                self.hass, foreign_id, self._enrollment_request()
+            )
+            self.assertEqual(response.status, 204)
+            foreign.assert_awaited_once()
+        finally:
+            router.webhook_id = None
+            webhook.async_unregister(self.hass, foreign_id)
+        self.assertEqual(self.calls, [])
+
+    async def test_expired_url_rearm_has_fresh_window_and_ignores_stale_callbacks(
+        self,
+    ) -> None:
+        from homeassistant.components import webhook
+
+        router = self.hass.data["vacuum_voice"]
+        release, entered = asyncio.Event(), asyncio.Event()
+        with (
+            patch.object(
+                webhook, "async_register", wraps=webhook.async_register
+            ) as register,
+            patch.object(
+                self.hass.loop, "call_later", wraps=self.hass.loop.call_later
+            ) as timer,
+            patch.object(router.backend, "catalog", side_effect=AssertionError),
+            patch.object(router.engine, "submit", side_effect=AssertionError),
+        ):
+            start = await self.call("enrollment_start", {"skill_id": "skill"})
+            old_id = router.enrollment_webhook_id
+            old_window = router.enrollment
+            old_handler = register.call_args.args[4]
+            old_expiry = [
+                call.args[1] for call in timer.call_args_list if call.args[0] == 600
+            ][-1]
+            await old_handler(
+                self.hass, old_id, self._enrollment_request("first-owner")
+            )
+            late = self._enrollment_request("late-old-owner")
+            late_body = await late.read()
+
+            async def blocked_read() -> bytes:
+                entered.set()
+                await release.wait()
+                return late_body
+
+            late.read = blocked_read
+            pending = asyncio.create_task(old_handler(self.hass, old_id, late))
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            try:
+                old_expiry()
+                self.assertIsNone(router.enrollment)
+                self.assertEqual(old_window.user_ids, [])
+                with patch(
+                    "custom_components.vacuum_voice.secrets.token_urlsafe",
+                    side_effect=AssertionError,
+                ):
+                    rearmed = await self.call(
+                        "enrollment_start",
+                        {
+                            "skill_id": "skill",
+                            "webhook_id": old_id,
+                        },
+                    )
+                current = router.enrollment
+                new_handler = register.call_args.args[4]
+                self.assertEqual(rearmed["webhook_path"], start["webhook_path"])
+                self.assertEqual(rearmed["expires_in"], 600)
+                self.assertIsNot(current, old_window)
+                self.assertEqual(current.user_ids, [])
+                old_expiry()
+                self.assertIs(router.enrollment, current)
+                unread = SimpleNamespace(read=AsyncMock())
+                denied = await old_handler(self.hass, old_id, unread)
+                self.assertEqual(denied.status, 403)
+                unread.read.assert_not_called()
+            finally:
+                release.set()
+            self.assertEqual((await asyncio.wait_for(pending, timeout=1)).status, 403)
+            self.assertEqual(current.user_ids, [])
+            accepted = await new_handler(
+                self.hass, old_id, self._enrollment_request("new-owner")
+            )
+            self.assertEqual(accepted.status, 200)
+            self.assertEqual(current.user_ids, ["new-owner"])
+            self.assertNotIn("new-owner", accepted.text)
+            expiries = [
+                call.args[1] for call in timer.call_args_list if call.args[0] == 600
+            ]
+            self.assertEqual(len(expiries), 2)
+            expiries[-1]()
+            self.assertEqual(
+                (router.enrollment, router.enrollment_webhook_id), (None, None)
+            )
+        self.assertEqual(self.calls, [])
 
     async def test_incomplete_dialogs_does_not_register_public_route(self) -> None:
         self.assertIsNone(self.hass.data["vacuum_voice"].dialogs)
