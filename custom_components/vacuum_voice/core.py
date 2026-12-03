@@ -578,6 +578,14 @@ def activation_target(
     return words, action
 
 
+def has_spatial_target(text: str, robots: tuple[Robot, ...]) -> bool:
+    """Recognize catalog locations with the planner's exact label rules."""
+    return any(
+        kind in {"floor", "room", "zone"}
+        for kind, _start, _end in _mentions(tokens(text), robots)
+    )
+
+
 def _prepare_clause(text: str, robots: tuple[Robot, ...]) -> Clause:
     words = tokens(text)
     if not words or words[-1] in {"в", "во", "на", "с", "для"}:

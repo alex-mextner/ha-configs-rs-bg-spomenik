@@ -7,6 +7,7 @@ import asyncio
 import importlib
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from runpy import run_path
@@ -316,11 +317,57 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 command=command,
                 original_utterance=f"Попроси {activation} {command}",
             )
-            await self.dialogs.handle(self.payload)
-            task = core.plan_text(self.calls[-1], self.robots)[0]
-            self.assertEqual(task.robot_entity_id, "vacuum.first")
-            self.assertEqual(task.target_type, "all")
-            self.assertEqual(task.cleaning_mode, "vacuum_only")
+            with self.subTest(command=command):
+                self.calls.clear()
+                await self.dialogs.handle(self.payload)
+                self.assertEqual(len(self.calls), 1)
+                task = core.plan_text(self.calls[0], self.robots)[0]
+                self.assertEqual(task.robot_entity_id, "vacuum.first")
+                self.assertEqual(task.target_type, "all")
+                self.assertEqual(task.cleaning_mode, "vacuum_only")
+
+    async def test_catalog_filler_names_preserve_rooms_and_target_conflicts(
+        self,
+    ) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        original_robots = self.robots
+        for index, (owner, room) in enumerate(
+            (
+                (0, core.Room(1, "Алиса")),
+                (0, core.Room(1, "Игровая", ("Алиса",))),
+                (1, core.Room(8, "Алиса")),
+            )
+        ):
+            robots = list(original_robots)
+            robots[owner] = replace(robots[owner], rooms=(room,))
+            self.robots = tuple(robots)
+            self.calls.clear()
+            self.payload["session"].update(new=True, message_id=index)
+            self.payload["request"].update(
+                command="алиса", original_utterance="Попроси Бориса убраться Алиса"
+            )
+            with self.subTest(owner=owner, room=room):
+                await self.dialogs.handle(self.payload)
+                self.assertEqual(len(self.calls), 1)
+                if owner == 1:
+                    with self.assertRaises(core.PlanError) as raised:
+                        core.plan_text(self.calls[0], self.robots)
+                    self.assertEqual(raised.exception.code, "conflicting_target")
+                    continue
+                task = core.plan_text(self.calls[0], self.robots)[0]
+                self.assertEqual(task.robot_entity_id, "vacuum.first")
+                self.assertEqual(task.target_type, "segments")
+                self.assertEqual(task.segments, (1,))
+                self.assertEqual(task.cleaning_mode, "vacuum_only")
+
+    async def test_robot_alias_cannot_revive_filler_only_clause(self) -> None:
+        self.robots = (replace(self.robots[0], aliases=("Алиса",)), *self.robots[1:])
+        self.payload["session"]["new"] = True
+        self.payload["request"].update(
+            command="алиса", original_utterance="Попроси Бориса убраться Алиса"
+        )
+        await self.dialogs.handle(self.payload)
+        self.assertEqual(self.calls, [])
 
     async def test_later_actions_do_not_suppress_first_step_action(self) -> None:
         core = importlib.import_module("vacuum_voice_engine_tests.core")

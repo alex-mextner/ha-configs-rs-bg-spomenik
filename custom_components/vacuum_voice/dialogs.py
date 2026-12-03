@@ -20,6 +20,7 @@ from .core import (
     Robot,
     activation_target,
     fail,
+    has_spatial_target,
     tokens,
 )
 
@@ -88,7 +89,7 @@ def _activation_command(
         command = command[1:]
     first = SEQUENCE_RE.split(" ".join(command), maxsplit=1)[0]
     content = set(tokens(first)) - ACTIVATION_FILLER
-    if not content:
+    if not content and not has_spatial_target(first, robots):
         fail("invalid_sequence", "Уточните первый шаг уборки.")
     if action and (action in DRY_ACTIONS or not content & ACTIONS):
         selector.append(action)
