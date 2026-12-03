@@ -34,6 +34,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers.service import async_register_admin_service
 
 from .backend import MODE_OPTIONS, HABackend
+from .catalog import busy_control_is_expected, related
 from .core import (
     CANCEL_COMMANDS,
     MAX_STEPS,
@@ -359,22 +360,94 @@ class Router:
         )
 
     @callback
+    def _expected_busy_control(self, entity_id: str, state: Any, key: str) -> bool:
+        current = self.engine.current
+        if not current or state.state != "unavailable":
+            return False
+        registry = er.async_get(self.hass)
+        owner = registry.async_get(current.robot_entity_id)
+        domain = "switch" if key == "customized_cleaning" else "select"
+        if not owner or entity_id != related(
+            registry.entities.values(), owner, domain, key
+        ):
+            return False
+        robot = next(
+            (
+                item
+                for item in self.backend.catalog()
+                if item.entity_id == current.robot_entity_id
+            ),
+            None,
+        )
+        return busy_control_is_expected(
+            key,
+            self.hass.states.get(current.robot_entity_id),
+            current,
+            robot,
+            confirmed=self.engine.started,
+        )
+
+    @callback
+    def _raw_control_intervention(self) -> None:
+        """Recheck hidden controls even when the vacuum's state string is unchanged."""
+        current = self.engine.current
+        if not current or not self.engine.started:
+            return
+        registry = er.async_get(self.hass)
+        owner = registry.async_get(current.robot_entity_id)
+        if not owner:
+            self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+            return
+        for domain, key in (
+            ("select", "cleaning_mode"),
+            ("switch", "customized_cleaning"),
+            ("select", "cleangenius"),
+        ):
+            entity_id = related(registry.entities.values(), owner, domain, key)
+            if not entity_id and key != "cleaning_mode":
+                continue
+            state = self.hass.states.get(entity_id) if entity_id else None
+            expected = (
+                MODE_OPTIONS[current.cleaning_mode] if key == "cleaning_mode" else "off"
+            )
+            if state and (
+                state.state == expected
+                or self._expected_busy_control(entity_id, state, key)
+            ):
+                continue
+            self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+            return
+
+    @callback
     def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
         """Preserve manual changes to controls of owned robots."""
-        if not self.engine.current or (old_state and old_state.state == state.state):
+        current = self.engine.current
+        if not current:
+            return
+        if entity_id == current.robot_entity_id:
+            self._raw_control_intervention()
+            return
+        if old_state and old_state.state == state.state:
             return
         changed = self._owned_control(entity_id)
         if not changed:
             return
         if changed.domain == "select" and self._control_key(changed, "cleaning_mode"):
-            if not self._expected_mode(entity_id, state):
+            if not self._expected_mode(
+                entity_id, state
+            ) and not self._expected_busy_control(entity_id, state, "cleaning_mode"):
                 self.engine.halt("Режим изменен вручную. Очередь остановлена.")
             return
         override = any(
             self._control_key(changed, key)
             for key in ("customized_cleaning", "cleangenius")
         )
-        if changed.domain in {"select", "switch"} and override and state.state != "off":
+        if (
+            changed.domain in {"select", "switch"}
+            and override
+            and state.state != "off"
+            and not self._expected_busy_control(entity_id, state, "customized_cleaning")
+        ):
             self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
 
     async def state_event(self, event: Any) -> None:

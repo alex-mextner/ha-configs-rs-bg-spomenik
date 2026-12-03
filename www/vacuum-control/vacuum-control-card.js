@@ -75,6 +75,8 @@ export class VacuumControlCard extends HTMLElement {
     });
   }
 
+  disconnectedCallback() { this._resetMapBootstrap(); }
+
   getCardSize() { return 12; }
   getGridOptions() { return { columns: 12, rows: 12, min_columns: 6 }; }
 
@@ -533,28 +535,60 @@ export class VacuumControlCard extends HTMLElement {
     };
   }
 
+  _resetMapBootstrap() {
+    const attempt = this._mapBootstrap;
+    this._mapBootstrap = undefined;
+    clearTimeout(attempt?.retry);
+    clearTimeout(attempt?.timeout);
+    attempt?.controller?.abort();
+  }
+
   _bootstrapMap(robot, attributes) {
     const calibrated = attributes?.calibration_points?.length >= 3;
-    const key = JSON.stringify([robot?.map_entity_id, mapIdentity(robot)]);
-    if (calibrated || this._mapBootstrap?.key !== key) {
+    const identity = mapIdentity(robot);
+    if (!this.isConnected || !identity || !attributes?.entity_picture || calibrated) {
+      this._resetMapBootstrap();
+      return;
+    }
+    const key = JSON.stringify([robot.map_entity_id, identity]);
+    if (this._mapBootstrap?.key !== key) {
+      this._resetMapBootstrap();
       this._mapBootstrap = { key, attempts: 0, pending: false, next: 0 };
     }
-    if (!this.isConnected || !robot?.ready || !mapIdentity(robot) ||
-        !attributes?.entity_picture || calibrated) return;
     this._fetchMapImage(attributes.entity_picture, this._mapBootstrap);
   }
 
-  _fetchMapImage(path, attempt) {
-    if (attempt.pending || attempt.attempts >= 2 || Date.now() < attempt.next) return;
+  async _fetchMapImage(path, attempt) {
+    if (attempt.pending || Date.now() < attempt.next) return;
+    clearTimeout(attempt.retry);
     attempt.pending = true;
-    attempt.attempts += 1;
-    attempt.next = Date.now() + 5000;
-    // Dreame publishes calibration only after its first real image render.
-    fetch(this._hass.hassUrl(path), {
-      cache: "no-store", signal: AbortSignal.timeout(10000),
-    }).then((response) => response.blob()).catch(() => {
-      // A later HA update may retry, within this camera/map's fixed budget.
-    }).finally(() => { attempt.pending = false; });
+    attempt.attempts = attempt.attempts % 2 + 1;
+    // Two reads five seconds apart, then a cooldown before another pair.
+    attempt.next = Date.now() + (attempt.attempts === 1 ? 5000 : 60000);
+    const controller = new AbortController();
+    attempt.controller = controller;
+    attempt.timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      // Dreame publishes calibration only after its first real image render.
+      const response = await fetch(this._hass.hassUrl(path), {
+        cache: "no-store", signal: controller.signal,
+      });
+      await response.blob();
+    } catch {
+      // Temporary camera failures recover on our timer, without another HA event.
+    } finally {
+      clearTimeout(attempt.timeout);
+      attempt.pending = false;
+      attempt.controller = undefined;
+      this._scheduleMapBootstrap(attempt);
+    }
+  }
+
+  _scheduleMapBootstrap(attempt) {
+    if (this._mapBootstrap !== attempt || !this.isConnected) return;
+    attempt.retry = setTimeout(() => {
+      if (this._mapBootstrap === attempt) this._updateMap();
+    }, Math.max(0, attempt.next - Date.now()));
   }
 
   _updateMap() {
