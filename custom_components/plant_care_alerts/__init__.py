@@ -42,6 +42,9 @@ CONFIG_SCHEMA = vol.Schema(
                 vol.Optional("stale_minutes", default=20): vol.All(
                     vol.Coerce(float), vol.Range(min=5, max=1440)
                 ),
+                vol.Optional("unchanged_hours", default=12): vol.All(
+                    vol.Coerce(float), vol.Range(min=1, max=168)
+                ),
                 vol.Optional("freshness_sources", default={}): {
                     cv.entity_id: cv.entity_id
                 },
@@ -255,12 +258,14 @@ class CareManager:
         self.active_plants = set()
         self.history_loaded = set()
         self.history_attempts = {}
+        self.history_failures = {}
         self.busy = False
         self.voice_entry = None
         self.settings = {
             "confirm_seconds": config["confirmation_hours"] * 3600,
             "overdue_seconds": config["overdue_hours"] * 3600,
             "stale_seconds": config["stale_minutes"] * 60,
+            "unchanged_seconds": config.get("unchanged_hours", 12) * 3600,
         }
 
     @property
@@ -293,9 +298,12 @@ class CareManager:
         fresh = self.hass.states.get(fresh_id) if fresh_id else None
         stamp = None
         if fresh is not None:
-            stamp = timestamp(fresh.attributes.get("sampled_at")) or timestamp(
-                fresh.last_reported
-            )
+            # An explicit physical freshness source must supply its sample time.
+            # A new HA report or restart cannot replace a missing/broken timestamp.
+            if source_id in self.config["freshness_sources"] or "sampled_at" in fresh.attributes:
+                stamp = timestamp(fresh.attributes.get("sampled_at"))
+            else:
+                stamp = timestamp(fresh.last_reported)
         valid = (
             source is not None and fresh is not None and finite(fresh.state) is not None
         )
@@ -322,6 +330,9 @@ class CareManager:
             "source_identity": source_id,
             "moisture": moisture,
             "sample_at": stamp,
+            "raw_source_value": (self.hass.states.get(fresh_id).state
+                                 if fresh_id and fresh_id != source_id
+                                 and self.hass.states.get(fresh_id) else None),
             "dry_threshold": plant.dry_threshold,
             "next_watering_at": self._scheduled_time(plant.next_watering),
         }
@@ -333,6 +344,10 @@ class CareManager:
             state = self.hass.states.get(entity_id) if entity_id else None
             reading[field] = timestamp(state.state) if state else None
         old = self.records.get(plant.entry_id, {})
+        reading["history_ready"] = (
+            old.get("reliability_history_ready", False)
+            or old.get("last_value_change_at") is not None
+        )
         if (
             not source_id
             and "watered_date" in old
@@ -347,6 +362,7 @@ class CareManager:
             "source_entity": source_id,
             "freshness_entity": fresh_id,
             "stale_seconds": self.settings["stale_seconds"],
+            "unchanged_seconds": self.settings["unchanged_seconds"],
             "picture": plant.image_path if plant.enable_image else None,
             "last_watered": plant.last_watered,
             "next_watering": plant.next_watering,
@@ -385,25 +401,27 @@ class CareManager:
         source = plant.moisture_sensor
         raw_id = self.config.get("freshness_sources", {}).get(source, source)
         record = self.records.setdefault(entry_id, {})
-        identity = (entry_id, raw_id)
+        identity = (entry_id, raw_id, source)
         if "adc_identity" in record and record["adc_identity"] != raw_id:
             record["adc_samples"] = []
             record.pop("adc_calibration", None)
             self.history_loaded.discard(identity)
             self.history_attempts.pop(identity, None)
         record["adc_identity"] = raw_id
-        if not raw_id or source not in self.config.get("calibration_sources", {}):
+        if not raw_id:
             return
-        if identity in self.history_loaded or now - self.history_attempts.get(identity, 0) < 900:
+        retry_delay = min(900, 60 * 2 ** min(self.history_failures.get(identity, 0), 4))
+        if identity in self.history_loaded or now - self.history_attempts.get(identity, 0) < retry_delay:
             return
         self.history_attempts[identity] = now
+        self.history_failures[identity] = self.history_failures.get(identity, 0) + 1
         try:
             from homeassistant.components.recorder import get_instance, history
 
             end = dt_util.utcnow()
             states = await get_instance(self.hass).async_add_executor_job(
                 history.get_significant_states, self.hass, end - timedelta(days=14),
-                end, [raw_id], None, False, False, False, False
+                end, list(dict.fromkeys([raw_id, source])), None, True, False, False, False
             )
             points = []
             for state in states.get(raw_id, []):
@@ -413,7 +431,20 @@ class CareManager:
                     points.append([stamp, value])
             record = self.records.setdefault(entry_id, {})
             record["adc_samples"] = record.get("adc_samples", []) + points
-            self.history_loaded.add(identity)
+            # Restarts and unavailable->same-value states are not numeric changes.
+            # Recorder's bounded initial state supplies a conservative lower bound.
+            record["value_history_source"] = source
+            record["value_history"] = [
+                [timestamp(state.last_updated), finite(state.state)]
+                for state in states.get(source, [])
+            ]
+            record["reliability_history_ready"] = any(
+                stamp is not None and value is not None and 0 <= value <= 100
+                for stamp, value in record["value_history"]
+            )
+            if record["reliability_history_ready"]:
+                self.history_loaded.add(identity)
+                self.history_failures.pop(identity, None)
         except Exception:
             _LOGGER.exception("Unable to load plant ADC recorder history for %s", raw_id)
 
@@ -474,7 +505,11 @@ class CareManager:
                            calibration=calibration, dry_threshold=plant.dry_threshold,
                            stale_seconds=self.settings["stale_seconds"],
                            wet_hours=self.config.get("wet_hours", 72),
-                           wet_percent=self.config.get("wet_percent", 90))
+                           wet_percent=self.config.get("wet_percent", 90),
+                           reliable=current.get("reliability_valid", True),
+                           unreliable_since=(current.get("reliability_incident_value_changed_at")
+                                             if current.get("reliability_incident_reason")
+                                             in ("saturated", "lower_saturation", "unchanged", "raw_unchanged") else None))
         if raw is None or finite(raw.state) is None or finite(reading.get("moisture")) is None:
             analysis.update(wet_risk="unknown", wet_since=None, forecast_status="stale",
                             forecast_due_at=None, forecast_voice_at=None)
@@ -493,7 +528,8 @@ class CareManager:
         )):
             analysis["last_watering_at"] = report_day.isoformat()
             analysis["last_watering_source"] = "user_report"
-        elif detected is None and prior_at:
+        elif (detected is None and prior_at
+              and analysis.get("untrusted_last_watering_at") != prior_at):
             analysis["last_watering_at"], analysis["last_watering_source"] = prior_at, prior_source
         if getattr(plant, "last_watered", None):
             try:
@@ -520,7 +556,7 @@ class CareManager:
         elif not target_available(speaker):
             reason = "Колонка недоступна"
         elif current.get("status") == "sensor_error":
-            reason = "Нет свежих показаний датчика"
+            reason = "Показания датчика недостоверны"
         elif not due:
             reason = "Нет достоверной оценки времени полива"
         current["voice_unavailable_reason"] = reason
@@ -543,8 +579,8 @@ class CareManager:
         self._analytics(current, plant, reading, now)
         current["watered_date"] = plant.last_watered
         self.records[entry_id] = current
-        meaningful = {k: v for k, v in old.items() if k != "updated_at"} != {
-            k: v for k, v in current.items() if k != "updated_at"
+        meaningful = {k: v for k, v in old.items() if k not in ("updated_at", "stagnant_seconds")} != {
+            k: v for k, v in current.items() if k not in ("updated_at", "stagnant_seconds")
         } or old_details != self.details[entry_id]
         if entry_id not in self.entities:
             entity = PlantCareSensor(self, entry_id)

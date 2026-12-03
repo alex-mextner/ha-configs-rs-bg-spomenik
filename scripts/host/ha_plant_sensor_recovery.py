@@ -259,7 +259,6 @@ class Controller:
         return self._launch_result(incident)
 
     def _refresh(self, state: dict, incident: dict, now: float) -> dict:
-        incident["refresh_attempts"] += 1
         incident["next_action_at"] = now + 300
         action = {"at": now, "kind": "physical_refresh", "result": "pending"}
         incident["actions"].append(action)
@@ -267,12 +266,15 @@ class Controller:
         try:
             refreshed = self.backend.refresh()
             incident["evidence"] = refreshed
-            action["result"] = "completed"
+            confirmed = isinstance(refreshed.get("bridge_measurement_ok"), bool)
+            action["result"] = "completed" if confirmed else "unconfirmed_measurement"
+            if confirmed:
+                incident["refresh_attempts"] += 1
             if refreshed.get("bridge_measurement_ok") is False:
                 incident["measurement_failures"] += 1
             elif refreshed.get("bridge_measurement_ok") is True:
                 incident["measurement_failures"] = 0
-            if incident.get("restart_attempted_at") is not None:
+            if confirmed and incident.get("restart_attempted_at") is not None:
                 incident["restart_verified"] = True
             if trusted_health(refreshed, now):
                 incident["closed_at"] = now
@@ -491,7 +493,11 @@ class SystemBackend:
         matching = [entry for entry in sessions if entry.get("name") == host_id]
         if matching and not matching[0].get("terminated"):
             return {**receipt, "status": "started"}
-        if completed.exists() and session_files:
+        if (
+            completed.exists()
+            and len(session_files) == 1
+            and session_completed(session_files[0])
+        ):
             return {**receipt, "status": "completed", "result_path": str(completed)}
         if matching:
             return {**receipt, "status": "stopped"}
@@ -514,16 +520,23 @@ class SystemBackend:
             "runtime_limit",
         }
         cancelled = (directory / "cancelled").exists()
-        resumed = (directory / "resume_requested.json").exists()
-        if rebooted and not (stopped or cancelled or resumed) and len(sessions) == 1:
-            unit = self._unit_receipt(incident, receipt)
-            if session_unfinished(sessions[0]) and unit.get("status") == "not_started":
-                return {
-                    **receipt,
-                    "status": "resume_available",
-                    "resume_session": str(sessions[0]),
-                }
-        return {**receipt, "status": "interrupted"}
+        claim_path = directory / "resume_requested.json"
+        claim = json.loads(claim_path.read_text()) if claim_path.exists() else {}
+        pending = claim.get("status") == "pending"
+        resumed = bool(claim) and not pending
+        eligible = (rebooted or pending) and not (stopped or cancelled or resumed)
+        if not eligible or len(sessions) != 1 or not session_unfinished(sessions[0]):
+            return {**receipt, "status": "interrupted"}
+        if pending and claim.get("session") != str(sessions[0]):
+            return {**receipt, "status": "interrupted"}
+        unit = self._unit_receipt(incident, receipt)
+        if unit.get("status") == "not_started":
+            return {
+                **unit,
+                "status": "resume_available",
+                "resume_session": str(sessions[0]),
+            }
+        return unit
 
     def _unit_receipt(self, incident: dict, receipt: dict) -> dict:
         unit = "ha-plant-omp-" + incident["id"] + ".service"
@@ -626,6 +639,7 @@ unrelated work.
                 directory / "resume_requested.json",
                 {
                     "session": existing["resume_session"],
+                    "status": "pending",
                     "at": time.time(),
                     "boot_id": boot_id(),
                 },
@@ -665,26 +679,46 @@ unrelated work.
         }
 
 
-def session_unfinished(path: Path) -> bool:
-    """Resume only an intact root conversation with an unfinished, uncancelled turn."""
+def session_tail(path: Path) -> tuple[dict, dict | None] | None:
+    """Read a bounded, intact root transcript and its latest turn/exit metadata."""
     if path.stat().st_size > 8 * 1024 * 1024:
-        return False
+        return None
     message = {}
-    ended = False
+    exit_data = None
     try:
         with path.open() as stream:
             if json.loads(stream.readline(4096)).get("type") != "session":
-                return False
+                return None
             for line in stream:
                 entry = json.loads(line)
                 if entry.get("type") == "message":
                     message = entry.get("message", {})
-                    ended = False
+                    exit_data = None
                 elif entry.get("customType") == "session_exit":
-                    ended = True
+                    exit_data = entry.get("data", {})
     except (OSError, ValueError, TypeError):
+        return None
+    return message, exit_data
+
+
+def session_unfinished(path: Path) -> bool:
+    """Resume only an intact root conversation with an unfinished, uncancelled turn."""
+    tail = session_tail(path)
+    return tail is not None and tail[1] is None and unfinished_message(tail[0])
+
+
+def session_completed(path: Path) -> bool:
+    """A report is final only with a successful terminal assistant response."""
+    tail = session_tail(path)
+    if tail is None:
         return False
-    return not ended and unfinished_message(message)
+    message, exit_data = tail
+    return (
+        message.get("role") == "assistant"
+        and message.get("stopReason") == "stop"
+        and not unfinished_message(message)
+        and (exit_data is None or exit_data.get("kind") == "normal")
+    )
 
 
 def unfinished_message(message: dict) -> bool:
@@ -736,9 +770,20 @@ def host_incident(root: Path, identity: str) -> dict:
     resume_path = directory / "resume_requested.json"
     resume = json.loads(resume_path.read_text()) if resume_path.exists() else {}
     resume_here = (
-        resume.get("boot_id") == current_boot and receipt["status"] == "interrupted"
+        resume.get("status") == "pending"
+        and resume.get("boot_id") == current_boot
+        and receipt["status"] in {"pending", "interrupted"}
+        and session_unfinished(Path(resume["session"]))
+        and not (directory / "cancelled").exists()
     )
+    if receipt["status"] in {"completed", "stopped", "interrupted"} and not resume_here:
+        return receipt
     if receipt["status"] == "pending" or resume_here:
+        if resume_here:
+            atomic_json(
+                resume_path,
+                {**resume, "status": "attempted", "attempted_at": time.time()},
+            )
         atomic_json(
             receipt_path,
             {"status": "launching", "at": time.time(), "boot_id": current_boot},
@@ -801,17 +846,16 @@ def watch_host(
 ) -> dict:
     """Observe process exit; a draft report cannot end a still-running session."""
     deadline = time.monotonic() + 1440
-    seen = False
     while time.monotonic() < deadline:
-        receipt = backend.reconcile(incident)
+        try:
+            receipt = backend.reconcile(incident)
+        except OPERATION_ERRORS as error:
+            LOG.warning("Session inspection deferred: %s", type(error).__name__)
+            receipt = {"status": "unknown", "error": type(error).__name__}
         receipt["boot_id"] = current_boot
         atomic_json(receipt_path, receipt)
-        if receipt["status"] == "started":
-            seen = True
-        elif receipt["status"] in {"completed", "stopped"}:
+        if receipt["status"] in {"completed", "stopped"}:
             return receipt
-        elif seen:
-            return {**receipt, "status": "stopped"}
         time.sleep(5)
     receipt = {
         "status": "runtime_limit",

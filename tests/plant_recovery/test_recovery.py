@@ -146,6 +146,39 @@ class RecoveryTests(unittest.TestCase):
         assert result["launch"]["last_known_status"] == "started"
         assert self.backend.actions.count("launch") == 1
 
+    def test_transport_failure_does_not_consume_confirmed_first_aid_budget(
+        self,
+    ) -> None:
+        with patch.object(self.backend, "refresh", side_effect=TimeoutError):
+            for now in (2000, 2300, 2600):
+                self.controller.tick(snapshot(), now)
+        state = json.loads(self.path.read_text())
+        incident = state["incidents"][state["active"]]
+        assert incident["refresh_attempts"] == 0
+        assert "launch" not in self.backend.actions
+        self.controller.tick(snapshot(), 2900)
+        assert self.backend.actions == ["refresh"]
+
+    def test_watcher_keeps_running_across_temporary_inspection_failure(self) -> None:
+        receipts = [
+            {"status": "started"},
+            TimeoutError(),
+            {"status": "started"},
+            {"status": "completed"},
+        ]
+        with (
+            patch.object(self.backend, "reconcile", side_effect=receipts) as reconcile,
+            patch.object(module.time, "sleep"),
+        ):
+            result = module.watch_host(
+                self.backend,
+                {"id": "1" * 20},
+                Path(self.tmp.name) / "host.json",
+                "boot",
+            )
+        assert result["status"] == "completed"
+        assert reconcile.call_count == 4
+
     def test_reason_change_does_not_create_new_incident(self) -> None:
         self.controller.tick(snapshot(), 2000)
         self.controller.tick(snapshot(reason="unchanged"), 2300)
@@ -267,6 +300,7 @@ class RecoveryTests(unittest.TestCase):
             )
             + "\n"
         )
+        (directory / "result.md").write_text("Draft report before final validation")
         (directory / "host_receipt.json").write_text(
             json.dumps({"status": "started", "boot_id": "old-boot"})
         )
@@ -328,6 +362,84 @@ class RecoveryTests(unittest.TestCase):
                 "\n".join(json.dumps(entry) for entry in [*initial, ending]) + "\n"
             )
             assert not module.session_unfinished(session)
+
+    def test_failed_resume_dispatch_can_retry_the_same_pending_claim(self) -> None:
+        identity = "5" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        (directory / "sessions").mkdir(parents=True)
+        session = directory / "sessions/main.jsonl"
+        entries = [
+            {"type": "session", "id": "saved"},
+            {
+                "type": "message",
+                "message": {"role": "user", "content": "Repair sensor"},
+            },
+        ]
+        session.write_text("\n".join(json.dumps(entry) for entry in entries) + "\n")
+        (directory / "host_receipt.json").write_text(
+            json.dumps({"status": "started", "boot_id": "old-boot"})
+        )
+        backend = module.SystemBackend(Path(self.tmp.name))
+        receipt = {"status": "resume_available", "resume_session": str(session)}
+        failed = None
+        with (
+            patch.object(backend, "reconcile", return_value=receipt),
+            patch.object(
+                module.subprocess,
+                "run",
+                side_effect=subprocess.CalledProcessError(1, "systemd-run"),
+            ),
+            patch.object(module, "boot_id", return_value="new-boot"),
+        ):
+            try:
+                backend.launch({"id": identity, "actions": []}, snapshot())
+            except subprocess.CalledProcessError as error:
+                failed = error
+        assert failed is not None
+        responses = [
+            subprocess.CompletedProcess([], 0, "[]"),
+            subprocess.CompletedProcess(
+                [], 0, "LoadState=not-found\nActiveState=inactive\n"
+            ),
+        ]
+        with (
+            patch.object(module.subprocess, "run", side_effect=responses),
+            patch.object(module, "boot_id", return_value="new-boot"),
+        ):
+            result = backend.reconcile({"id": identity})
+        assert result["status"] == "resume_available"
+        assert result["resume_session"] == str(session)
+
+    def test_finished_transcript_and_report_can_complete_without_live_host(
+        self,
+    ) -> None:
+        identity = "6" * 20
+        directory = Path(self.tmp.name) / "incidents" / identity
+        (directory / "sessions").mkdir(parents=True)
+        entries = [
+            {"type": "session", "id": "saved"},
+            {
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Recorded diagnosis"}],
+                    "stopReason": "stop",
+                },
+            },
+        ]
+        (directory / "sessions/main.jsonl").write_text(
+            "\n".join(json.dumps(entry) for entry in entries) + "\n"
+        )
+        (directory / "result.md").write_text("Final measured diagnosis")
+        with patch.object(
+            module.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, "[]"),
+        ):
+            result = module.SystemBackend(Path(self.tmp.name)).reconcile(
+                {"id": identity}
+            )
+        assert result["status"] == "completed"
 
     def test_same_boot_missing_process_does_not_override_user_stop(self) -> None:
         identity = "4" * 20

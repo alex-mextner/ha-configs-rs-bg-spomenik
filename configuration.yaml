@@ -187,7 +187,7 @@ lovelace:
       type: module
     - url: /local/living-room-controls/living-room-controls-card.js?v=82d52df4a10e
       type: module
-    - url: /local/plant-care/plant-care-card.js?v=20261111-speaker
+    - url: /local/plant-care/plant-care-card.js?v=20261118-ea5873f291
       type: module
     - url: /local/u1-share/u1-inspector-card.js?v=20260919b
       type: module
