@@ -147,7 +147,6 @@ class Router:
         self.event_lock = asyncio.Lock()
         self._control_check_handle: asyncio.Handle | None = None
         self._control_check_key: tuple[int, int] | None = None
-        self._pending_unavailable: set[str] = set()
         self.watched: set[str] = set()
         self.registry_event()
         settings = config.get("dialogs", {})
@@ -340,6 +339,12 @@ class Router:
             ):
                 return
             await self.engine.task_event(entity_id, job)
+            if (
+                self.engine.started
+                and owner == (self.engine.generation, self.engine.index)
+                and current is self.engine.current
+            ):
+                self._schedule_control_check()
 
     @callback
     def _owned_control(self, entity_id: str) -> Any:
@@ -411,18 +416,13 @@ class Router:
         )
 
     @callback
-    def _schedule_control_check(self, unavailable_entity: str | None = None) -> None:
+    def _schedule_control_check(self) -> None:
         key = (self.engine.generation, self.engine.index)
         if self._control_check_handle and self._control_check_key == key:
-            if unavailable_entity:
-                self._pending_unavailable.add(unavailable_entity)
             return
         if self._control_check_handle:
             self._control_check_handle.cancel()
         self._control_check_key = key
-        self._pending_unavailable = (
-            {unavailable_entity} if unavailable_entity else set()
-        )
         # HA eagerly runs state listeners inside each coordinator entity write.
         self._control_check_handle = self.hass.loop.call_soon(
             self._settled_control_check, key
@@ -433,17 +433,11 @@ class Router:
         if key != self._control_check_key:
             return
         self._control_check_handle = None
-        unavailable = self._pending_unavailable
-        self._pending_unavailable = set()
         if key != (self.engine.generation, self.engine.index):
             return
         if not self.engine.started:
-            # Own mode setup is not an intervention; an unconfirmed busy phase is.
-            if any(
-                self.hass.states.is_state(entity_id, "unavailable")
-                for entity_id in unavailable
-            ):
-                self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+            # Own start waits for its matching packet under the existing timeout.
+            # A processed acknowledgement schedules this raw-state proof again.
             return
         self._raw_control_intervention()
         if self.engine.status == "awaiting_ready":
@@ -510,7 +504,7 @@ class Router:
             and key != "cleangenius"
             and self._is_current_control(entity_id, key)
         ):
-            self._schedule_control_check(entity_id)
+            self._schedule_control_check()
             return
         expected = (
             self._expected_mode(entity_id, state)
@@ -528,6 +522,13 @@ class Router:
         self.engine.halt(message)
 
     @callback
+    def _mode_options_changed(self, entity_id: str, state: Any, old_state: Any) -> None:
+        if self._is_current_control(
+            entity_id, "cleaning_mode"
+        ) and old_state.attributes.get("options") != state.attributes.get("options"):
+            self._schedule_control_check()
+
+    @callback
     def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
         """Preserve explicit changes; settle only native availability transitions."""
         current = self.engine.current
@@ -537,6 +538,7 @@ class Router:
             self._schedule_control_check()
             return
         if old_state and old_state.state == state.state:
+            self._mode_options_changed(entity_id, state, old_state)
             return
         changed = self._owned_control(entity_id)
         if not changed:

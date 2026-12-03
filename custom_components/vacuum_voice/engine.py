@@ -48,7 +48,7 @@ class Backend(Protocol):
         """Read cached job evidence."""
         ...
 
-    def is_idle(self, entity_id: str) -> bool:
+    def is_idle(self, entity_id: str, *, require_controls: bool = True) -> bool:
         """Read readiness separately from success."""
         ...
 
@@ -449,9 +449,16 @@ class Engine:
         if state in {"error", "unavailable", "unknown", "paused"}:
             self.halt("Пылесос остановлен или недоступен. Очередь остановлена.")
             return
-        if self.status != "awaiting_ready" or not self.backend.is_idle(entity_id):
+        if self.status != "awaiting_ready":
             return
-        self.index += 1
+        next_index = self.index + 1
+        same_robot = (
+            next_index < len(self.tasks)
+            and self.tasks[next_index].robot_entity_id == entity_id
+        )
+        if not self.backend.is_idle(entity_id, require_controls=same_robot):
+            return
+        self.index = next_index
         if self.index == len(self.tasks):
             self.tasks, self.index, self.context = [], 0, None
             self._set_status("completed", "Все шаги уборки успешно завершены.")

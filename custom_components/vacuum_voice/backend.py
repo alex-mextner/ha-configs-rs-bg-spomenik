@@ -202,11 +202,13 @@ class HABackend:
         return dict(state.attributes) if state else {}
 
     @callback
-    def is_idle(self, entity_id: str) -> bool:
+    def is_idle(self, entity_id: str, *, require_controls: bool = True) -> bool:
         """Check readiness separately from proof of successful completion."""
         state = self.hass.states.get(entity_id)
         if not state or state.state not in {"idle", "docked"}:
             return False
+        if not require_controls:
+            return True
         registry = er.async_get(self.hass)
         entry = registry.async_get(entity_id)
         return bool(
