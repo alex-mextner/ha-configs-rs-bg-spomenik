@@ -357,7 +357,7 @@ ACTIONS = (
     | DRY_ACTIONS
     | WET_ACTIONS
 )
-FILLER = {
+REQUEST_FILLER = {
     "алиса",
     "пожалуйста",
     "попроси",
@@ -372,8 +372,8 @@ FILLER = {
     "мне",
     "мой",
     "моего",
-    "там",
-} | ACTIONS
+}
+FILLER = REQUEST_FILLER | {"там"} | ACTIONS
 for _word in ("уборка", "режим", "пылесос", "робот", "пол", "комната"):
     FILLER |= _forms(_word)
 

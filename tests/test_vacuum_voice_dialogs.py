@@ -273,18 +273,54 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_empty_first_sequence_step_never_reaches_executor(self) -> None:
-        for index, command in enumerate(
-            ("сначала", "затем помой кухню", "сначала затем помой кухню", "после этого")
+        for index, (activation, command) in enumerate(
+            product(
+                (
+                    "Скажи навыку Запусти пылесос",
+                    "Попроси Бориса убраться",
+                    "Попроси Бориса пропылесосить",
+                ),
+                (
+                    "сначала",
+                    "затем помой кухню",
+                    "сначала затем помой кухню",
+                    "после этого",
+                    "и затем помой кухню",
+                    "пожалуйста затем помой кухню",
+                    "и потом помой гостиную",
+                    "пожалуйста",
+                    "мне пожалуйста",
+                    "и плюс пожалуйста мне",
+                    "алиса",
+                ),
+            )
         ):
             self.payload["session"].update(new=True, message_id=index)
             self.payload["request"].update(
                 command=command,
-                original_utterance=f"Скажи навыку Запусти пылесос {command}",
+                original_utterance=f"{activation} {command}",
             )
-            with self.subTest(command=command):
+            with self.subTest(activation=activation, command=command):
+                self.calls.clear()
                 response = await self.dialogs.handle(self.payload)
                 self.assertTrue(response["response"]["text"])
                 self.assertEqual(self.calls, [])
+
+    async def test_explicit_cleaning_content_can_still_select_whole_home(self) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        for index, (activation, command) in enumerate(
+            (("Бориса сделать", "уборку"), ("Бориса убраться", "начни"))
+        ):
+            self.payload["session"].update(new=True, message_id=index)
+            self.payload["request"].update(
+                command=command,
+                original_utterance=f"Попроси {activation} {command}",
+            )
+            await self.dialogs.handle(self.payload)
+            task = core.plan_text(self.calls[-1], self.robots)[0]
+            self.assertEqual(task.robot_entity_id, "vacuum.first")
+            self.assertEqual(task.target_type, "all")
+            self.assertEqual(task.cleaning_mode, "vacuum_only")
 
     async def test_later_actions_do_not_suppress_first_step_action(self) -> None:
         core = importlib.import_module("vacuum_voice_engine_tests.core")

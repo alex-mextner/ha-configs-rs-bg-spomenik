@@ -13,6 +13,7 @@ from .core import (
     CANCEL_COMMANDS,
     DRY_ACTIONS,
     MAX_TEXT,
+    REQUEST_FILLER,
     SEQUENCE_RE,
     STATUS_COMMANDS,
     PlanError,
@@ -29,6 +30,8 @@ MAX_REQUESTS = 512
 REPLAY_TTL = 24 * 60 * 60
 IDENTITY_LIMIT = 256
 RESPONSE_TIMEOUT = 3.5
+# Cleaning nouns, actions and targets remain meaningful beyond grammatical fillers.
+ACTIVATION_FILLER = REQUEST_FILLER | {"а"}  # noqa: RUF001 - Russian.
 
 
 class DialogsDeniedError(ValueError):
@@ -84,9 +87,10 @@ def _activation_command(
     if command[:1] == ["сначала"]:
         command = command[1:]
     first = SEQUENCE_RE.split(" ".join(command), maxsplit=1)[0]
-    if not first.strip():
+    content = set(tokens(first)) - ACTIVATION_FILLER
+    if not content:
         fail("invalid_sequence", "Уточните первый шаг уборки.")
-    if action and (action in DRY_ACTIONS or not set(tokens(first)) & ACTIONS):
+    if action and (action in DRY_ACTIONS or not content & ACTIONS):
         selector.append(action)
     return " ".join((*selector, *command))
 
