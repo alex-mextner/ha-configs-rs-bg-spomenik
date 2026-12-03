@@ -7,6 +7,7 @@ import asyncio
 import json
 import secrets
 from dataclasses import asdict
+from functools import partial
 from typing import Any
 
 import voluptuous as vol
@@ -20,6 +21,7 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import (
     config_validation as cv,
 )
@@ -32,6 +34,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers.service import async_register_admin_service
 
 from .backend import MODE_OPTIONS, HABackend
+from .catalog import busy_control_is_expected, related
 from .core import (
     CANCEL_COMMANDS,
     MAX_STEPS,
@@ -46,7 +49,7 @@ from .core import (
 )
 from .dialogs import Dialogs, DialogsDeniedError
 from .engine import Engine, rejected
-from .enrollment import ENROLLMENT_TTL, Enrollment
+from .enrollment import ENROLLMENT_TTL, Enrollment, validate_enrollment_webhook_id
 
 DOMAIN = "vacuum_voice"
 MAX_BODY = 16_384
@@ -142,6 +145,8 @@ class Router:
         self.enrollment_timer: asyncio.TimerHandle | None = None
         self.unsubscribers: list[Any] = []
         self.event_lock = asyncio.Lock()
+        self._control_check_handle: asyncio.Handle | None = None
+        self._control_check_key: tuple[int, int] | None = None
         self.watched: set[str] = set()
         self.registry_event()
         settings = config.get("dialogs", {})
@@ -293,6 +298,10 @@ class Router:
         if not robot or not robot.mode_entity_id:
             return None
         mode = self.hass.states.get(robot.mode_entity_id)
+        if mode and self._expected_busy_control(
+            robot.mode_entity_id, mode, "cleaning_mode"
+        ):
+            return MODE_OPTIONS[self.engine.current.cleaning_mode].upper()
         return mode.state.upper() if mode else None
 
     @staticmethod
@@ -311,15 +320,31 @@ class Router:
         entity_id = event.data.get("entity_id")
         if not isinstance(entity_id, str):
             return
+        owner = (self.engine.generation, self.engine.index)
+        current = self.engine.current
         job = dict(event.data)  # v2.0.3 merges status.job into event data.
         if "cleaning_mode" not in job:
+            if self.engine.started and job.get("completed") is not True:
+                # Read one settled entity batch for an already confirmed job.
+                await asyncio.sleep(0)
             job["cleaning_mode"] = self._effective_mode(entity_id)
         if isinstance(job.get("active_areas"), list):
             job["active_areas"] = [
                 self._area_rectangle(area) for area in job["active_areas"]
             ]
         async with self.event_lock:
+            if (
+                owner != (self.engine.generation, self.engine.index)
+                or current is not self.engine.current
+            ):
+                return
             await self.engine.task_event(entity_id, job)
+            if (
+                self.engine.started
+                and owner == (self.engine.generation, self.engine.index)
+                and current is self.engine.current
+            ):
+                self._schedule_control_check()
 
     @callback
     def _owned_control(self, entity_id: str) -> Any:
@@ -357,23 +382,180 @@ class Router:
         )
 
     @callback
+    def _is_current_control(self, entity_id: str, key: str) -> bool:
+        current = self.engine.current
+        if not current:
+            return False
+        registry = er.async_get(self.hass)
+        owner = registry.async_get(current.robot_entity_id)
+        domain = "switch" if key == "customized_cleaning" else "select"
+        return bool(
+            owner
+            and entity_id == related(registry.entities.values(), owner, domain, key)
+        )
+
+    @callback
+    def _expected_busy_control(self, entity_id: str, state: Any, key: str) -> bool:
+        if state.state != "unavailable" or not self._is_current_control(entity_id, key):
+            return False
+        current = self.engine.current
+        robot = next(
+            (
+                item
+                for item in self.backend.catalog()
+                if item.entity_id == current.robot_entity_id
+            ),
+            None,
+        )
+        return busy_control_is_expected(
+            key,
+            self.hass.states.get(current.robot_entity_id),
+            current,
+            robot,
+            confirmed=self.engine.started,
+        )
+
+    @callback
+    def _schedule_control_check(self) -> None:
+        key = (self.engine.generation, self.engine.index)
+        if self._control_check_handle and self._control_check_key == key:
+            return
+        if self._control_check_handle:
+            self._control_check_handle.cancel()
+        self._control_check_key = key
+        # HA eagerly runs state listeners inside each coordinator entity write.
+        self._control_check_handle = self.hass.loop.call_soon(
+            self._settled_control_check, key
+        )
+
+    @callback
+    def _settled_control_check(self, key: tuple[int, int]) -> None:
+        if key != self._control_check_key:
+            return
+        self._control_check_handle = None
+        if key != (self.engine.generation, self.engine.index):
+            return
+        if not self.engine.started:
+            # Own start waits for its matching packet under the existing timeout.
+            # A processed acknowledgement schedules this raw-state proof again.
+            return
+        self._raw_control_intervention()
+        if self.engine.status == "awaiting_ready":
+            self.hass.async_create_task(self._ready_after_controls(*key))
+
+    async def _ready_after_controls(self, generation: int, index: int) -> None:
+        async with self.event_lock:
+            if (
+                generation != self.engine.generation
+                or index != self.engine.index
+                or self.engine.status != "awaiting_ready"
+            ):
+                return
+            current = self.engine.current
+            vacuum = self.hass.states.get(current.robot_entity_id)
+            if vacuum:
+                await self.engine.robot_state(current.robot_entity_id, vacuum.state)
+
+    @callback
+    def _control_matches_expected(
+        self, entity_id: str | None, key: str, mode: str
+    ) -> bool:
+        state = self.hass.states.get(entity_id) if entity_id else None
+        expected = MODE_OPTIONS[mode] if key == "cleaning_mode" else "off"
+        return bool(
+            state
+            and (
+                state.state == expected
+                or self._expected_busy_control(entity_id, state, key)
+            )
+        )
+
+    @callback
+    def _raw_control_intervention(self) -> None:
+        """Recheck hidden controls even when the vacuum's state string is unchanged."""
+        current = self.engine.current
+        if not current or not self.engine.started or self.engine.finished:
+            return
+        vacuum = self.hass.states.get(current.robot_entity_id)
+        if vacuum and vacuum.state in {"paused", "error", "unavailable", "unknown"}:
+            return  # robot_state preserves the actual stop/error reason.
+        registry = er.async_get(self.hass)
+        owner = registry.async_get(current.robot_entity_id)
+        if not owner:
+            self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+            return
+        for domain, key in (
+            ("select", "cleaning_mode"),
+            ("switch", "customized_cleaning"),
+            ("select", "cleangenius"),
+        ):
+            entity_id = related(registry.entities.values(), owner, domain, key)
+            if not entity_id and key != "cleaning_mode":
+                continue
+            if self._control_matches_expected(entity_id, key, current.cleaning_mode):
+                continue
+            self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+            return
+
+    @callback
+    def _control_transition(self, entity_id: str, state: Any, key: str) -> None:
+        if (
+            state.state == "unavailable"
+            and key != "cleangenius"
+            and self._is_current_control(entity_id, key)
+        ):
+            self._schedule_control_check()
+            return
+        expected = (
+            self._expected_mode(entity_id, state)
+            if key == "cleaning_mode"
+            else state.state == "off"
+        )
+        if expected:
+            self._schedule_control_check()
+            return
+        message = (
+            "Режим изменен вручную. Очередь остановлена."
+            if key == "cleaning_mode"
+            else "Изменены настройки уборки. Очередь остановлена."
+        )
+        self.engine.halt(message)
+
+    @callback
+    def _mode_options_changed(self, entity_id: str, state: Any, old_state: Any) -> None:
+        if old_state.attributes.get("options") != state.attributes.get(
+            "options"
+        ) and self._is_current_control(entity_id, "cleaning_mode"):
+            self._schedule_control_check()
+
+    @callback
     def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
-        """Preserve manual changes to controls of owned robots."""
-        if not self.engine.current or (old_state and old_state.state == state.state):
+        """Preserve explicit changes; settle only native availability transitions."""
+        current = self.engine.current
+        if not current:
+            return
+        if entity_id == current.robot_entity_id:
+            self._schedule_control_check()
+            return
+        if old_state and old_state.state == state.state:
+            self._mode_options_changed(entity_id, state, old_state)
             return
         changed = self._owned_control(entity_id)
         if not changed:
             return
         if changed.domain == "select" and self._control_key(changed, "cleaning_mode"):
-            if not self._expected_mode(entity_id, state):
-                self.engine.halt("Режим изменен вручную. Очередь остановлена.")
+            self._control_transition(entity_id, state, "cleaning_mode")
             return
-        override = any(
-            self._control_key(changed, key)
-            for key in ("customized_cleaning", "cleangenius")
+        key = next(
+            (
+                key
+                for key in ("customized_cleaning", "cleangenius")
+                if self._control_key(changed, key)
+            ),
+            None,
         )
-        if changed.domain in {"select", "switch"} and override and state.state != "off":
-            self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+        if changed.domain in {"select", "switch"} and key:
+            self._control_transition(entity_id, state, key)
 
     async def state_event(self, event: Any) -> None:
         """Read already-pushed HA state; there is no polling or completion delay."""
@@ -400,8 +582,10 @@ class Router:
             self.engine.halt("Ошибка пылесоса. Очередь остановлена.")
 
     @callback
-    def stop_enrollment(self) -> None:
-        """Remove the observation route and erase its temporary identity list."""
+    def stop_enrollment(self, expected: Enrollment | None = None) -> None:
+        """Remove only the current window and erase its temporary identities."""
+        if expected is not None and self.enrollment is not expected:
+            return
         if self.enrollment_timer:
             self.enrollment_timer.cancel()
             self.enrollment_timer = None
@@ -417,20 +601,32 @@ class Router:
         if call.service == "enrollment_stop":
             self.stop_enrollment()
         if call.service == "enrollment_start":
-            self.stop_enrollment()
-            self.enrollment = Enrollment(call.data["skill_id"])
-            self.enrollment_webhook_id = secrets.token_urlsafe(32)
-            webhook.async_register(
-                self.hass,
-                DOMAIN,
-                "Vacuum owner enrollment",
-                self.enrollment_webhook_id,
-                self.enrollment_webhook,
-                local_only=False,
-                allowed_methods=("POST",),
+            collision_message = "Enrollment webhook ID is already in use"
+            webhook_id = (
+                validate_enrollment_webhook_id(call.data["webhook_id"])
+                if "webhook_id" in call.data
+                else secrets.token_urlsafe(32)
             )
+            if webhook_id == self.webhook_id:
+                raise ServiceValidationError(collision_message)
+            enrollment = Enrollment(call.data["skill_id"])
+            try:
+                webhook.async_register(
+                    self.hass,
+                    DOMAIN,
+                    "Vacuum owner enrollment",
+                    webhook_id,
+                    partial(self.enrollment_webhook, window=enrollment),
+                    local_only=False,
+                    allowed_methods=("POST",),
+                )
+            except ValueError:
+                raise ServiceValidationError(collision_message) from None
+            self.stop_enrollment()
+            self.enrollment = enrollment
+            self.enrollment_webhook_id = webhook_id
             self.enrollment_timer = self.hass.loop.call_later(
-                ENROLLMENT_TTL, self.stop_enrollment
+                ENROLLMENT_TTL, partial(self.stop_enrollment, expected=enrollment)
             )
             return {
                 "active": True,
@@ -454,11 +650,20 @@ class Router:
         return json.loads(await request.read())
 
     async def enrollment_webhook(
-        self, _hass: HomeAssistant, _webhook_id: str, request: web.Request
+        self,
+        _hass: HomeAssistant,
+        _webhook_id: str,
+        request: web.Request,
+        *,
+        window: Enrollment | None = None,
     ) -> web.Response:
-        """Observe one exact skill without consulting a parser, engine or catalog."""
-        enrollment = self.enrollment
-        if not enrollment or _webhook_id != self.enrollment_webhook_id:
+        """Observe only the registered window, even when its URL is later reused."""
+        enrollment = self.enrollment if window is None else window
+        if (
+            not enrollment
+            or enrollment is not self.enrollment
+            or _webhook_id != self.enrollment_webhook_id
+        ):
             return web.Response(status=403)
         try:
             response = enrollment.observe(await self._public_request(request))
@@ -485,6 +690,9 @@ class Router:
     @callback
     def close(self, _event: Any = None) -> None:
         """Unregister only our endpoint/listeners and discard the in-memory queue."""
+        if self._control_check_handle:
+            self._control_check_handle.cancel()
+            self._control_check_handle = None
         self.stop_enrollment()
         self.engine.close()
         if self.dialogs:
@@ -513,7 +721,8 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 {
                     vol.Required("skill_id"): vol.All(
                         cv.string, vol.Length(min=1, max=256)
-                    )
+                    ),
+                    vol.Optional("webhook_id"): validate_enrollment_webhook_id,
                 }
             )
             if name == "enrollment_start"

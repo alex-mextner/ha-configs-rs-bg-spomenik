@@ -94,6 +94,11 @@ enrollment_start:
       required: true
       selector:
         text:
+    webhook_id:
+      description: Необязательный секрет прежнего окна. Повторно открывает тот же адрес на десять минут с пустым списком пользователей.
+      selector:
+        text:
+          type: password
 enrollment_status:
   name: Посмотреть пользователей навыка
   description: Только администратор. Возвращает до пяти современных user_id из временного окна привязки.
