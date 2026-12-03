@@ -10,3 +10,7 @@ vacuum_voice:
         "2": [Туалет, Санузел]
         "3": [Коридор]
         "5": [Гостиная, Зал]
+  dialogs:
+    webhook_id: !secret vacuum_voice_dialogs_webhook_id
+    skill_id: !secret vacuum_voice_dialogs_skill_id
+    user_ids: !secret vacuum_voice_dialogs_user_ids
