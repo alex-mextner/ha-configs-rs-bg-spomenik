@@ -1,32 +1,13 @@
 """Bounded regression tests for real timestamps, frozen values and saturation."""
 
-import importlib.util
 import json
-import sys
-import types
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "_plant_reliability_test"
-package = types.ModuleType(PACKAGE)
-package.__path__ = [str(ROOT / "custom_components/plant_care_alerts")]
-sys.modules[PACKAGE] = package
+from calibration_fixtures import load_component_module
 
-
-def load(name) -> types.ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        PACKAGE + "." + name,
-        ROOT / "custom_components/plant_care_alerts" / (name + ".py"),
-    )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-state_machine = load("state_machine")
-analytics = load("analytics")
+state_machine = load_component_module("state_machine")
+analytics = load_component_module("analytics")
+reliability = load_component_module("reliability")
 START = 1794538800.0
 
 
@@ -51,6 +32,119 @@ def plateau() -> dict:
 
 class ReliabilityTests(unittest.TestCase):
     """Exercise persistent numeric clocks and valid-evidence recovery."""
+
+    def test_first_post_barrier_event_distinguishes_raw_change_from_rescaling(
+        self,
+    ) -> None:
+        now = START + 12 * 3600 + 60
+        before = now - 300
+        previous = {
+            "source_identity": "sensor.soil",
+            "raw_source_identity": "sensor.raw",
+            "adc_identity": "sensor.raw",
+            "last_value_change_at": START,
+            "last_observed_value": 50,
+            "last_source_change_at": before - 600,
+            "last_source_value": 150,
+            "reliability_last_sample_at": before - 300,
+            "reliability_calibration_basis": [67, 221],
+            "calibration_seen_revision": 0,
+        }
+        calibration = {
+            "calibration_current": [67, 222],
+            "calibration_previous": [67, 221],
+            "calibration_revision": 1,
+            "calibration_verified_revision": 1,
+            "calibration_effective_at": now - 1800,
+            "calibration_barrier_until": now,
+        }
+        cases = [
+            {
+                "name": "same physical value",
+                "raw": 150,
+                "last_value_change_at": START,
+                "last_source_change_at": before - 600,
+                "reliability_valid": False,
+                "reliability_incident_reason": "unchanged",
+                "reliability_incident_started_at": now,
+            },
+            {
+                "name": "changed physical value",
+                "raw": 151,
+                "last_value_change_at": now,
+                "last_source_change_at": now,
+                "reliability_valid": True,
+                "reliability_incident_reason": None,
+                "reliability_incident_started_at": None,
+            },
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                raw = case["raw"]
+                paused = state_machine.evaluate(
+                    previous, dict(sample(before, 50, 150), **calibration), before
+                )
+                self.assertTrue(paused["calibration_rebase_pending"])
+                self.assertEqual(paused["last_value_change_at"], START)
+                paused["raw_value_history"] = [[before, 150], [now, raw]]
+                current = state_machine.evaluate(
+                    paused, dict(sample(now, 49, raw), **calibration), now
+                )
+                self.assertEqual(
+                    current["last_value_change_at"], case["last_value_change_at"]
+                )
+                self.assertEqual(
+                    current["last_source_change_at"], case["last_source_change_at"]
+                )
+                self.assertEqual(
+                    current["reliability_valid"], case["reliability_valid"]
+                )
+                self.assertFalse(current["calibration_rebase_pending"])
+                self.assertEqual(
+                    current["reliability_incident_reason"],
+                    case["reliability_incident_reason"],
+                )
+                self.assertEqual(
+                    current["reliability_incident_started_at"],
+                    case["reliability_incident_started_at"],
+                )
+
+    def test_known_raw_clock_replays_changes_without_renewing_plateau(self) -> None:
+        cases = [
+            ("coalesced", [300, 340, 340], START, (340, START + 300)),
+            ("return", [300, 340, 300], START, (300, START + 600)),
+            ("plateau", [300, 300, 300], START - 13 * 3600, (300, START - 13 * 3600)),
+        ]
+        for label, values, changed_at, expected in cases:
+            with self.subTest(history=label):
+                points = [
+                    [START + index * 300, value] for index, value in enumerate(values)
+                ]
+                self.assertEqual(
+                    reliability.history_clock(
+                        points,
+                        START + 600,
+                        initial_value=300,
+                        initial_changed_at=changed_at,
+                    ),
+                    expected,
+                )
+
+    def test_factual_history_fallback_respects_an_explicit_empty_buffer(self) -> None:
+        legacy = [[START, 150]]
+        for record, expected, source_field in [
+            ({"adc_samples": legacy}, legacy, "adc_samples"),
+            ({"adc_samples": legacy, "raw_value_history": []}, [], "raw_value_history"),
+            (
+                {"adc_samples": [], "raw_value_history": legacy},
+                legacy,
+                "raw_value_history",
+            ),
+        ]:
+            with self.subTest(record=record):
+                result = reliability.raw_value_history(record)
+                self.assertEqual(result, expected)
+                self.assertIsNot(result, record[source_field])
 
     def test_twelve_hours_is_boundary_and_fresh_repeats_do_not_reset(self) -> None:
         record = plateau()
@@ -125,11 +219,10 @@ class ReliabilityTests(unittest.TestCase):
         self.assertIsNone(result.get("last_watering_at"))
 
     def test_real_dry_to_wet_rise_can_infer_watering(self) -> None:
-        points = [
-            [START + i * 300, v] for i, v in enumerate([70, 72, 71, 160, 165, 170])
-        ]
+        points = [[START + i * 300, 71 + i % 3] for i in range(12)]
+        points.extend([[START + i * 300, 160 + i % 3] for i in range(12, 19)])
         result = analytics.analyze({}, points, points[-1][0], calibration=[67, 221])
-        self.assertEqual(result.get("last_watering_at"), points[3][0])
+        self.assertEqual(result.get("last_watering_at"), points[12][0])
 
     def test_recorder_bootstrap_ignores_outages_and_restored_equal_values(self) -> None:
         now = START + 5 * 86400
@@ -218,11 +311,10 @@ class ReliabilityTests(unittest.TestCase):
         self.assertIsNone(record.get("reliability_incident_started_at"))
 
     def test_watering_from_below_dry_calibration_is_not_rejected(self) -> None:
-        points = [
-            [START + i * 300, v] for i, v in enumerate([67, 66, 65, 160, 165, 170])
-        ]
+        points = [[START + i * 300, 65 + i % 3] for i in range(12)]
+        points.extend([[START + i * 300, 160 + i % 3] for i in range(12, 19)])
         result = analytics.analyze({}, points, points[-1][0], calibration=[67, 221])
-        self.assertEqual(result.get("last_watering_at"), points[3][0])
+        self.assertEqual(result.get("last_watering_at"), points[12][0])
 
     def test_owner_twelve_hour_rule_also_flags_lower_clipping(self) -> None:
         record = {}
@@ -261,23 +353,24 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(record["last_value_change_at"], START)
 
     def test_rejected_auto_evidence_does_not_revive_after_recovery(self) -> None:
-        points = [
-            [START + i * 300, v] for i, v in enumerate([70, 72, 71, 160, 160, 160])
-        ]
+        points = [[START + i * 300, 70 + i % 3] for i in range(12)]
+        points.extend([[START + i * 300, 160 + i % 3] for i in range(12, 19)])
         previous = analytics.analyze({}, points, points[-1][0], calibration=[67, 221])
+        self.assertEqual(previous["last_watering_at"], points[12][0])
         previous = analytics.analyze(
             previous,
             points,
             points[-1][0],
             calibration=[67, 221],
             reliable=False,
-            unreliable_since=points[3][0],
+            unreliable_since=points[12][0],
         )
         recovered = analytics.analyze(
             previous, points, points[-1][0], calibration=[67, 221]
         )
         self.assertIsNone(recovered.get("last_watering_at"))
-        self.assertIn(points[3][0], recovered.get("rejected_watering_events", []))
+        self.assertIn(points[12][0], recovered.get("rejected_watering_events", []))
+        self.assertFalse(recovered["watering_history"][0]["valid"])
 
     def test_legacy_short_samples_cannot_bootstrap_unknown_history(self) -> None:
         previous = {
