@@ -12,6 +12,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -142,6 +143,80 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(len(self.backend.calls), 1)
         self.assertEqual(self.engine.status, "starting")
+
+    async def test_dispatch_deadline_survives_ack_and_preserves_unsettled_ownership(
+        self,
+    ) -> None:
+        for acknowledged in (False, True):
+            with self.subTest(acknowledged=acknowledged):
+                self.engine.close()
+                self.backend = FakeBackend(self.core)
+                self.engine = self.module.Engine(self.backend)
+                entered, release, settled = (
+                    asyncio.Event(),
+                    asyncio.Event(),
+                    asyncio.Event(),
+                )
+
+                async def held_dispatch(
+                    task: Any,
+                    valid: Any,
+                    *,
+                    context: Any = None,
+                    signals: tuple[asyncio.Event, ...] = (entered, release, settled),
+                ) -> None:
+                    entered, release, settled = signals
+                    self.assertTrue(valid())
+                    self.backend.calls.append(task)
+                    self.backend.contexts.append(context)
+                    entered.set()
+                    try:
+                        await release.wait()
+                    finally:
+                        settled.set()
+
+                self.backend.dispatch = held_dispatch
+                packet = {
+                    "completed": False,
+                    "status": "SEGMENT_CLEANING",
+                    "cleaning_mode": "SWEEPING",
+                    "active_segments": [1],
+                }
+                with patch.object(self.module, "START_TIMEOUT", 0.03):
+                    request = asyncio.create_task(
+                        self.engine.submit(self.tasks, dry_run=False)
+                    )
+                    try:
+                        await asyncio.wait_for(entered.wait(), 1)
+                        if acknowledged:
+                            await self.engine.task_event("vacuum.test", packet)
+                            self.assertTrue(self.engine.started)
+                            self.assertEqual(self.engine.status, "running")
+                        done, _ = await asyncio.wait({request}, timeout=0.5)
+                        self.assertIn(
+                            request,
+                            done,
+                            "A pending service outlived its dispatch deadline",
+                        )
+                        response = await request
+                        self.assertFalse(response["ok"], response)
+                        self.assertEqual(self.engine.status, "halted")
+                        self.assertFalse(self.engine._command_lock.locked())
+                        self.assertFalse(
+                            settled.is_set(), "Timeout cancelled the physical service"
+                        )
+                        busy = await self.engine.submit(self.tasks, dry_run=False)
+                        self.assertEqual(busy["code"], "busy")
+                        await self.engine.task_event("vacuum.test", packet)
+                        self.assertEqual(self.engine.status, "halted")
+                        self.assertEqual(len(self.backend.calls), 1)
+                    finally:
+                        release.set()
+                        await request
+                        await asyncio.wait_for(settled.wait(), 1)
+                self.assertEqual(self.engine.status, "halted")
+                self.assertEqual(len(self.backend.calls), 1)
+                self.assertFalse(self.engine._robot_locks["vacuum.test"].locked())
 
     async def test_unexpected_dispatch_failure_halts_without_false_success(
         self,
@@ -537,11 +612,16 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
                 self.backend.controls_ready = False
+                self.backend.idle = False
                 await self.engine.task_event("vacuum.test", {"completed": True})
                 await self.engine.history_event(
                     "vacuum.test",
                     {"new": {"timestamp": self.engine.started_at, "completed": True}},
                 )
+                self.assertEqual(self.engine.status, "awaiting_ready")
+                self.assertEqual(len(self.backend.calls), 1)
+                self.backend.idle = True
+                await self.engine.robot_state("vacuum.test", "docked")
                 if next_robot is None:
                     self.assertEqual(self.engine.status, "completed")
                     self.assertEqual(len(self.backend.calls), 1)
