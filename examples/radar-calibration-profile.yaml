@@ -1,0 +1,10 @@
+# Format example only; this file is not loaded or selected by the dashboard.
+# Five seconds is an illustrative hardware hold, not a measured calibration.
+# The toilet controller planned in #92 uses a separate vacancy_seconds: 60
+# AFTER the radar reports absence; this profile does not activate that controller.
+# Copy a deliberate profile into the radar-tuning-card YAML, then press Apply.
+# Export current native values in the card to include the real nine thresholds.
+profile:
+  name: "Пример формата — аппаратное удержание 5 с"
+  values:
+    timeout: 5

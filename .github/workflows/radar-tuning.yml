@@ -1,0 +1,106 @@
+name: Radar tuning
+
+on:
+  push:
+    branches: [main, feat/radar-tuning]
+    paths:
+      - '.github/workflows/radar-tuning.yml'
+      - '.gitmodules'
+      - 'submodules/apollo-mmwave'
+      - 'www/radar-tuning/**'
+      - 'tests/radar_tuning/**'
+      - 'examples/radar-*.yaml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/radar-tuning.yml'
+      - '.gitmodules'
+      - 'submodules/apollo-mmwave'
+      - 'www/radar-tuning/**'
+      - 'tests/radar_tuning/**'
+      - 'examples/radar-*.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  profile-contract:
+    name: Radar profile contracts and upstream resource integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Check pinned resources and calibration behavior
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="/tmp/ha-radar-tuning-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          trap 'rc=$?; printf "%s finished rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          printf '%s starting commit=%s log=%s\n' "$(date -Is)" "$(git rev-parse HEAD)" "$task_log"
+          git submodule update --init --depth 1 submodules/apollo-mmwave
+          test "$(git -C submodules/apollo-mmwave rev-parse HEAD)" = "c5ea185d1473b2127bb3ed20dd71d0799ed8302c"
+          cmp -- submodules/apollo-mmwave/custom_components/apollo_mmwave/www/apollo-radar-tuning.js www/radar-tuning/vendor/apollo-radar-tuning-2.4.2.js
+          cmp -- submodules/apollo-mmwave/LICENSE www/radar-tuning/vendor/LICENSE.apollo
+          node --check www/radar-tuning/profile.mjs
+          node --check www/radar-tuning/radar-tuning-card.js
+          node --check tests/radar_tuning/fixtures.mjs
+          node --check tests/radar_tuning/profile.test.mjs
+          node --check tests/radar_tuning/browser_component.cjs
+          node --test --test-timeout=5000 tests/radar_tuning/*.test.mjs
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: radar-tuning-contracts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/ha-radar-tuning-*.log
+          if-no-files-found: error
+          retention-days: 14
+
+  browser-component:
+    name: Radar card in Chromium with explicit CI fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Exercise the real card and capture its unavailable state
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="/tmp/ha-radar-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.log"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          trap 'rc=$?; printf "%s finished rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          printf '%s starting commit=%s log=%s\n' "$(date -Is)" "$(git rev-parse HEAD)" "$task_log"
+          npm install --prefix "$RUNNER_TEMP/radar-card-browser" --no-save --package-lock=false --ignore-scripts playwright@1.65.1
+          "$RUNNER_TEMP/radar-card-browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/radar-card-browser/node_modules" node tests/radar_tuning/browser_component.cjs --output "$RUNNER_TEMP/radar-card-component"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: radar-card-component-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/radar-card-component/
+            /tmp/ha-radar-browser-*.log
+          if-no-files-found: error
+          retention-days: 14
