@@ -43,6 +43,16 @@ www/network-devices/*
 !www/ma-sidebar-sync/
 www/ma-sidebar-sync/*
 !www/ma-sidebar-sync/ma-sidebar-sync.js
+!www/radar-tuning/
+www/radar-tuning/*
+!www/radar-tuning/profile.mjs
+!www/radar-tuning/radar-tuning-card.js
+!www/radar-tuning/radar-tuning-card.css
+!www/radar-tuning/vendor/
+www/radar-tuning/vendor/*
+!www/radar-tuning/vendor/apollo-radar-tuning-2.4.2.js
+!www/radar-tuning/vendor/LICENSE.apollo
+!www/radar-tuning/vendor/README.md
 backups/
 *.log
 *.log.*

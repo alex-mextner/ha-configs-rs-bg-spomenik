@@ -1,0 +1,81 @@
+# Expected entity IDs: verify every binding after ESPHome adoption.
+# No profile is selected and no radar setting is written on load.
+title: Радар туалета
+views:
+  - title: Радар туалета
+    path: radar
+    icon: mdi:radar
+    type: panel
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: custom:radar-tuning-card
+            title: Туалет
+            bindings:
+              health: binary_sensor.toilet_presence_radar_reports_healthy
+              presence: binary_sensor.toilet_presence_occupancy
+              moving_target: binary_sensor.toilet_presence_moving_target
+              still_target: binary_sensor.toilet_presence_still_target
+              moving_distance: sensor.toilet_presence_moving_distance
+              still_distance: sensor.toilet_presence_still_distance
+              detection_distance: sensor.toilet_presence_detection_distance
+              moving_energy: sensor.toilet_presence_moving_energy
+              still_energy: sensor.toilet_presence_still_energy
+              timeout: number.toilet_presence_radar_vacancy_timeout
+              max_moving_gate: number.toilet_presence_maximum_moving_gate
+              max_still_gate: number.toilet_presence_maximum_still_gate
+              distance_resolution: select.toilet_presence_distance_resolution
+              engineering_mode: switch.toilet_presence_engineering_mode
+              query: button.toilet_presence_read_radar_parameters
+              moving_thresholds:
+                - number.toilet_presence_g0_moving_threshold
+                - number.toilet_presence_g1_moving_threshold
+                - number.toilet_presence_g2_moving_threshold
+                - number.toilet_presence_g3_moving_threshold
+                - number.toilet_presence_g4_moving_threshold
+                - number.toilet_presence_g5_moving_threshold
+                - number.toilet_presence_g6_moving_threshold
+                - number.toilet_presence_g7_moving_threshold
+                - number.toilet_presence_g8_moving_threshold
+              still_thresholds:
+                - number.toilet_presence_g0_still_threshold
+                - number.toilet_presence_g1_still_threshold
+                - number.toilet_presence_g2_still_threshold
+                - number.toilet_presence_g3_still_threshold
+                - number.toilet_presence_g4_still_threshold
+                - number.toilet_presence_g5_still_threshold
+                - number.toilet_presence_g6_still_threshold
+                - number.toilet_presence_g7_still_threshold
+                - number.toilet_presence_g8_still_threshold
+              moving_energies:
+                - sensor.toilet_presence_g0_moving_energy
+                - sensor.toilet_presence_g1_moving_energy
+                - sensor.toilet_presence_g2_moving_energy
+                - sensor.toilet_presence_g3_moving_energy
+                - sensor.toilet_presence_g4_moving_energy
+                - sensor.toilet_presence_g5_moving_energy
+                - sensor.toilet_presence_g6_moving_energy
+                - sensor.toilet_presence_g7_moving_energy
+                - sensor.toilet_presence_g8_moving_energy
+              still_energies:
+                - sensor.toilet_presence_g0_still_energy
+                - sensor.toilet_presence_g1_still_energy
+                - sensor.toilet_presence_g2_still_energy
+                - sensor.toilet_presence_g3_still_energy
+                - sensor.toilet_presence_g4_still_energy
+                - sensor.toilet_presence_g5_still_energy
+                - sensor.toilet_presence_g6_still_energy
+                - sensor.toilet_presence_g7_still_energy
+                - sensor.toilet_presence_g8_still_energy
+          - type: history-graph
+            title: Присутствие и связь · 12 часов
+            hours_to_show: 12
+            entities:
+              - entity: binary_sensor.toilet_presence_occupancy
+                name: Присутствие
+              - entity: binary_sensor.toilet_presence_radar_reports_healthy
+                name: Свежие отчёты
+              - entity: binary_sensor.toilet_presence_moving_target
+                name: Движение
+              - entity: binary_sensor.toilet_presence_still_target
+                name: Покой

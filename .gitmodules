@@ -68,3 +68,6 @@
 [submodule "submodules/adaptive-plant"]
 	path = submodules/adaptive-plant
 	url = https://github.com/Big-Xan/adaptive_plant.git
+[submodule "submodules/apollo-mmwave"]
+	path = submodules/apollo-mmwave
+	url = https://github.com/ApolloAutomation/apollo-mmwave-main.git
