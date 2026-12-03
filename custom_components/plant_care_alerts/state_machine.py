@@ -8,6 +8,8 @@ import math
 import statistics
 from typing import Any
 
+from .reliability import assess
+
 MIN_TRIM_SAMPLES = 5
 MAX_MOISTURE = 100
 
@@ -16,6 +18,7 @@ DEFAULTS = {
     "overdue_seconds": 86400,
     "window_seconds": 1800,
     "stale_seconds": 1200,
+    "unchanged_seconds": 43200,
     "min_samples": 4,
     "recovery_margin": 10,
     "snooze_seconds": 86400,
@@ -99,14 +102,12 @@ def evaluate(  # noqa: C901, PLR0912, PLR0915 - explicit tested state transition
 
     if reading.get("has_sensor", True):
         value, stamp = finite(reading.get("moisture")), finite(reading.get("sample_at"))
-        invalid = (
-            value is None
-            or not 0 <= value <= MAX_MOISTURE
-            or stamp is None
-            or stamp > now + 60
-            or now - stamp > cfg["stale_seconds"]
-        )
-        if invalid:
+        quality = assess(previous, reading, now, cfg)
+        s.update(quality)
+        s["untrusted_moisture"] = value
+        if not quality["reliability_valid"]:
+            if stamp is not None and stamp <= now + 60 and value is not None:
+                s["last_sample_at"] = stamp
             if s.get("invalid_since") is None:
                 s["invalid_since"] = now
             if s["due_since"] is None and (
@@ -116,6 +117,10 @@ def evaluate(  # noqa: C901, PLR0912, PLR0915 - explicit tested state transition
                 s["dry_since"] = None
             s["status"] = "sensor_error"
             return s
+        if quality.get("reliability_recovered_at") == now:
+            # Keep a previously confirmed warning; a transport outage cannot
+            # erase it. Fresh wet samples still clear it through hysteresis.
+            s["samples"] = []
         if s.get("invalid_since") is not None:
             if s["dry_since"] is not None and s["due_since"] is None:
                 s["dry_since"] += max(0, now - s["invalid_since"])

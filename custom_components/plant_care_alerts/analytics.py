@@ -11,7 +11,8 @@ import statistics
 
 
 def analyze(previous, samples, now, *, calibration=None, dry_threshold=25,
-            stale_seconds=1200, wet_hours=72, wet_percent=90):
+            stale_seconds=1200, wet_hours=72, wet_percent=90, reliable=True,
+            unreliable_since=None):
     """Return estimates from timestamped independent measurements only."""
     result = dict(previous)
     valid = {}
@@ -32,6 +33,24 @@ def analyze(previous, samples, now, *, calibration=None, dry_threshold=25,
         return result
     dry, wet = calibration
     span = wet - dry
+    # Recheck old inferred events against their actual samples. Never revoke a
+    # user report, or a historical event whose evidence has aged out of retention.
+    old_event = result.get("last_watering_at")
+    if result.get("last_watering_source") == "auto" and isinstance(old_event, (int, float)):
+        event_index = next((i for i, point in enumerate(points) if point[0] == old_event), None)
+        unsupported = unreliable_since is not None and old_event >= unreliable_since
+        if event_index is not None and event_index >= 3 and event_index + 2 < len(points):
+            before = points[event_index - 3:event_index]
+            unsupported = unsupported or any(point[1] >= wet for point in before)
+        if unsupported:
+            result.update(untrusted_last_watering_at=old_event,
+                          last_watering_at=None, last_watering_source="unknown")
+    if not reliable:
+        result["forecast_status"] = "invalid_readings"
+        return result
+    if now - points[-1][0] > stale_seconds:
+        result["forecast_status"] = "stale"
+        return result
     # Median baseline rejects a single low outlier; three elevated reports
     # reject an isolated spike. No segment may bridge a measurement outage.
     existing = result.get("last_watering_at")
@@ -43,7 +62,8 @@ def analyze(previous, samples, now, *, calibration=None, dry_threshold=25,
             continue
         baseline = statistics.median(point[1] for point in segment[:3])
         first = segment[3]
-        if (segment[2][1] - baseline < span * 0.4
+        if (all(point[1] < wet for point in segment[:3])
+                and segment[2][1] - baseline < span * 0.4
                 and first[1] - baseline >= span * 0.5
                 and all(point[1] - baseline >= span * 0.4 for point in segment[4:])
                 and (existing is None or first[0] > existing)):
