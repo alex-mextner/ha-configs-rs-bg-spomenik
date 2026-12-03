@@ -1,0 +1,140 @@
+name: Toilet presence validation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toilet-presence-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-and-fade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v6.2.0
+        with:
+          python-version: "3.14"
+      - name: Check private preparation, staged policy and native fade
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="$(mktemp /tmp/toilet-security.XXXXXX.log)"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          trap 'rc=$?; printf "%s finished rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          printf '%s start public fixtures only log=%s\n' "$(date -Is)" "$task_log"
+          python -m pip install PyYAML==6.0.3
+          python scripts/check_esphome_secrets.py --tracked
+          python -m unittest discover -s tests -p test_esphome_security.py -v
+          g++ -std=c++17 -Wall -Wextra -Werror \
+            esphome/tests/test_fade_profile.cpp -o "$RUNNER_TEMP/test_fade_profile"
+          "$RUNNER_TEMP/test_fade_profile"
+
+  home-assistant:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v6.2.0
+        with:
+          python-version: "3.14"
+      - name: Test controller with the maintained Home Assistant runtime
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="$(mktemp /tmp/toilet-ha.XXXXXX.log)"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          trap 'rc=$?; printf "%s finished rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          printf '%s start Home Assistant 2026.9.3 log=%s\n' "$(date -Is)" "$task_log"
+          python -m pip install -r requirements/test-entity-note.txt
+          python -m pytest -q tests/presence_light/
+
+  esphome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: [toilet-presence.yaml, tests/corridor-fade.yaml]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v6.2.0
+        with:
+          python-version: "3.13"
+      - name: Validate and compile ESPHome using dummy credentials
+        shell: bash
+        env:
+          ESPHOME_ENTRY: ${{ matrix.entry }}
+          ESPHOME_IDF_DEFAULT_TARGETS: esp32c3
+          ESPHOME_DEFAULT_COMPILE_PROCESS_LIMIT: "2"
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="$(mktemp /tmp/toilet-esphome.XXXXXX.log)"
+          task_bundle="$(mktemp -d "$RUNNER_TEMP/toilet-esphome.XXXXXX")"
+          export ESPHOME_FIXTURE_ROOT="$task_bundle"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          task_finished() {
+            local rc=$?
+            rm -rf -- "$task_bundle"
+            printf '%s finished rc=%s elapsed=%ss log=%s\n' \
+              "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"
+            exit "$rc"
+          }
+          trap task_finished EXIT
+          printf '%s start ESPHome 2026.9.1 public fixtures only log=%s\n' "$(date -Is)" "$task_log"
+          python -m pip install esphome==2026.9.1
+          python - <<'PY'
+          import base64
+          import os
+          import shutil
+          import sys
+          from pathlib import Path
+          import yaml
+
+          sys.path.insert(0, "scripts")
+          from esphome_security import inspect_yaml
+
+          source = Path("esphome")
+          destination = Path(os.environ["ESPHOME_FIXTURE_ROOT"])
+          shutil.copytree(source, destination, dirs_exist_ok=True)
+          required = set()
+          api_keys = set()
+          for path in source.rglob("*.yaml"):
+              names, keys, _, _ = inspect_yaml(path.read_bytes())
+              required.update(names)
+              api_keys.update(keys)
+          values = {name: "fixture-only-" + name.replace("_", "-") for name in required}
+          for name in api_keys:
+              values[name] = base64.b64encode(bytes(range(32))).decode("ascii")
+          private = destination / "secrets.yaml"
+          private.write_text(yaml.safe_dump(values), encoding="utf-8")
+          private.chmod(0o600)
+          print("Created a temporary fixture bundle; all values are synthetic.")
+          PY
+          esphome config "$task_bundle/$ESPHOME_ENTRY"
+          esphome compile "$task_bundle/$ESPHOME_ENTRY"
+          # Build products stay on the ephemeral runner and are deleted by the trap.
+          # Never upload firmware, generated C++, build caches, or private bundles.

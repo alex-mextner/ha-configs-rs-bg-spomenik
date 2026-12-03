@@ -1,70 +1,56 @@
-# Toilet Presence Implementation Plan
+# Toilet presence implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+Refs [#92](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/92).
 
-**Goal:** Prepare an inactive, reusable presence-controlled light and matching ESPHome local fade module.
-**Architecture:** ESPHome publishes validated presence and owns only local outputs. A first-party HA light platform combines pure policy, serialized/coalesced remote writes and an explicit manual facade.
-**Tech Stack:** Python/Home Assistant, pytest/asyncio, ESPHome2026.9.1 YAML/C++, GitHub Actions.
-**Spec:** docs/superpowers/specs/2026-11-19-toilet-presence-design.md
+**Goal:** Prepare an inactive presence-controlled toilet light and reusable ESPHome local fade module.
 
-## Global Constraints
+**Architecture:** ESPHome publishes valid presence and owns local outputs. A first-party HA light platform combines a deterministic policy, one serialized remote writer, supported persistence, and a manual light facade.
 
-No live deployment, restart, flash, light commands, .storage edits, secret commits or unrelated light enrollment. Fade1800s, steps10s, floor min(start,10%), final native off1s when supported. Manual off>=300s AND original visit finished. Unknown never proves vacancy. Full/adversarial tests only actual CI/RunPod. Workers own disjoint paths; parent reviews; normal gates remain. Refs#92.
+**Specification:** [Toilet presence and reusable light control](../specs/2026-11-19-toilet-presence-design.md).
 
-## Review Focus
+## Constraints
 
-- Repeated/already-off requests still create a fresh lock through facade and raw HA service routes.
-- In-flight auto-on may complete, but newest off follows and no obsolete queued on survives.
-- Unknown between absence samples resets continuous vacancy evidence.
-- Restart does not complete a visit; expired deadlines release only completed original visits.
-- Approach0/3/10/35% never turns off lamps on, lowers bright lamps or overrides manual suppression.
+Keep the configuration disabled and unbound until the toilet sensor and bulb are identified and calibrated. Preserve the existing corridor's 1800-second duration, 10-second steps, and 10% floor; use a configurable 1/255 floor for the toilet. The toilet example uses 60 seconds of continuous healthy absence to confirm visit end, using its existing radar alone. Unknown cancels absence confirmation, and fresh presence cancels vacancy fading. Manual off still requires at least 300 seconds and completion of the original visit. Do not add an indefinite latch awaiting door-crossing evidence that this scalar radar cannot provide.
 
-## Task1: Sensor and local fade (sensor worker)
+Full, adversarial, and integration tests run only in actual CI or RunPod. Local checks are limited to bounded ordinary cases and syntax. Review and genuine CI results are required before integration. Live deployment, flashing, physical acceptance, and unrelated light enrollment are separate activation work.
 
-Files: esphome/toilet-presence.yaml, esphome/libs/*, owned docs/tests.
-Produces: binary_sensor.toilet_presence_occupancy; binary_sensor.toilet_presence_radar_reports_healthy; reusable local fade from current output.
+## 1. Sensor and reusable local fade
 
-- [ ] Record corridor baseline and correct LD2410 hardware.
-- [ ] Add report timeout5s; no invented zones.
-- [ ] Extract1800s/10s local fade; floor=min(start,10%).
-- [ ] CI validate/compile with fake secrets and boundary tests.
-- [ ] Commit only owned paths.
+Files: `esphome/toilet-presence.yaml`, `esphome/libs/`, sensor documentation and tests.
 
-## Task2: Pure policy and writer (lighting worker)
+- Identify the correct LD2410-compatible hardware and preserve the existing corridor behavior.
+- Publish occupancy and radar health with a five-second valid-report timeout.
+- Extract the local 1800-second fade, sampled every 10 seconds, from the current physical output. Clamp the floor to the starting level.
+- Validate and compile with fake secrets in CI. Cover minimum brightness, interrupted fades, and approach boundaries.
 
-Files: custom_components/presence_light/{__init__,policy,controller}.py; tests/presence_light/{test_policy,test_controller}.py.
-Interfaces: Policy.observe_presence(occupied,now); observe_light(on,brightness); manual_off(now,wall); manual_on(now,brightness,kelvin); observe_approach(active,now); tick(now,wall,minute)->Command|None; snapshot(now,wall)->dict; restore(data,now,wall). Controller injects clock, persistence and async sender.
+## 2. Policy and serialized writer
 
-- [ ] Write behavioral tests before code for deadline AND visit completion, manual hold, fade and approach; run one ordinary bounded case to observe missing implementation.
-- [ ] Implement deterministic reducer, generation invalidation, profiles, outages and restoration.
-- [ ] Write writer cases for coalescing, in-flight off, stale final-off, storage failure and instance isolation.
-- [ ] Implement one serialized writer, persisted policy changes, current-generation guard, no growing queue.
-- [ ] Run bounded ordinary development case; full race/adversarial suite only CI. Commit accurate evidence.
+Files: `custom_components/presence_light/{__init__,policy,controller}.py`; `tests/presence_light/{test_policy,test_controller}.py`.
 
-## Task3: HA facade and inactive example (lighting worker)
+- Define regression cases for independent deadline and visit completion, repeated off, restart, manual hold, profiles, fade, and approach.
+- Implement a deterministic policy with explicit unknown states, monotonic timing, generation invalidation, and UTC restoration.
+- Retain unconfirmed entry intent across outages; reconcile recognized stale reports against the latest accepted target.
+- Serialize and coalesce transport writes. Confirm actual feedback, including effective color temperature, and retry unconfirmed commands at a bounded cadence.
+- Persist manual changes before later automatic writes and make a bounded final save on shutdown. Keep storage failure visible and automatic actions paused.
+- Verify ordering, coalescing, unavailable actuator behavior, storage failure, stale final-off, and instance isolation in CI.
 
-Files: custom_components/presence_light/{light.py,manifest.json}; examples/toilet_presence_light.yaml; tests/presence_light/test_ha_adapter.py.
-Consumes: Policy and Controller. Produces: disabled-by-default YAML light platform, explicit actuator/sensor binding, facade manual commands and raw service/state adapters.
+## 3. Home Assistant facade and inactive example
 
-- [ ] Write adapter cases before implementation: disabled config, facade repeated/already-off, raw HA off/toggle without user_id, own-context exclusion, unavailable light and lifecycle.
-- [ ] Implement schema, unique actuator ownership, facade, Store persistence and callback cleanup. No config flow.
-- [ ] Write disabled example outside loaded packages, deliberate unbound actuator placeholder, sensor IDs and activation evidence.
-- [ ] Run syntax/lint checks locally; real-HA adapter and full pure suites in CI.
-- [ ] Commit only lighting-owned code, tests, example and docs.
+Files: `custom_components/presence_light/{light.py,manifest.json}`; `examples/toilet_presence_light.yaml`; `tests/presence_light/test_ha_adapter.py`.
 
-## Task4: Secrets and CI (security/provisioning worker)
+- Validate explicit actuator/sensor bindings and distinct ownership; reject recursive or on/off-only targets.
+- Implement the facade's synchronous manual intent, raw HA service observation, permission checks, context attribution, and specific expected-report matching.
+- Clamp bulb capabilities and expose unsupported temperature control. Keep the facade callable for manual off when the actuator is unavailable.
+- Use HA Store and lifecycle callbacks; remove callbacks and cancel obsolete writes on shutdown/removal.
+- Exercise the actual HA 2026.9.3 entity/service runtime in CI, including already-off, raw toggle, in-flight off, delayed own reports, temperature confirmation, and removal persistence.
+- Keep the example disabled, outside loaded packages, with an unbound bulb placeholder and the expected radar entities.
 
-Files: scripts/prepare_esphome_secrets.py, worker-owned guard/tests/CI/.gitignore.
-Interfaces: local secret input -> key-name inventory OR explicit new private0700 directory with0600 prepared secrets/config. Source values remain local.
+## 4. Private provisioning and CI
 
-- [ ] Test inventory/no overwrite/include restrictions/redaction/permissions and guard before code.
-- [ ] Implement dry-run default, explicit prepare, optional harden-source and automatic redacted/tmp logs.
-- [ ] CI runs focused security/controller tests and ESPHome2026.9.1 validation/compile with fake secrets; no firmware artifact uploads.
-- [ ] Commit only owned paths; provide genuine CI receipts.
+Files: `scripts/prepare_esphome_secrets.py`, repository guard, focused tests, workflow, and ignore rules.
 
-## Execution record
-
-- 2026-11-19: Read global/repository AGENTS fully. Verified RDC ubuntu-pc and owned write/read/delete. Worktree feat/toilet-presence. No live change.
-- Ruling: shared behavior/parity tests instead of generated cross-runtime parameters; independently configurable instances stay simple.
-- Ruling: no optional approval round under explicit autonomous instruction; independent review/CI remain.
-- Ruling: user CI-only adversarial/heavy testing overrides generic skill full-suite commands. Local proof limited to ordinary one-case red/green plus syntax.
+- Test key-only inventory, no overwrite, include restrictions, redaction, and permissions before implementing the helper.
+- Default to inventory; require explicit preparation of a new private 0700 directory with minimal 0600 secrets and copied configuration.
+- Support optional source permission hardening without rewriting values. Keep secrets local and automatic logs redacted.
+- Run security, controller, real-HA adapter, C++ fade, and ESPHome 2026.9.1 validation/compile checks in CI using fake credentials.
+- Review the complete change and record CI evidence. Activate only after the hardware-dependent acceptance checks in the specification.

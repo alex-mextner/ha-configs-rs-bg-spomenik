@@ -78,3 +78,14 @@ ssl/*.pem
 
 # Written by `3d ha deploy` (3d-cli SHA + time of the last deploy).
 .3d-cli-deployed
+
+# Private ESPHome credentials and generated firmware/build state
+secrets.yml
+.esphome/
+.pio/
+.pioenvs/
+.piolibdeps/
+*.bin
+*.elf
+*.map
+*.esphomebundle.tar.gz
