@@ -145,6 +145,9 @@ class Router:
         self.enrollment_timer: asyncio.TimerHandle | None = None
         self.unsubscribers: list[Any] = []
         self.event_lock = asyncio.Lock()
+        self._control_check_handle: asyncio.Handle | None = None
+        self._control_check_key: tuple[int, int] | None = None
+        self._pending_unavailable: set[str] = set()
         self.watched: set[str] = set()
         self.registry_event()
         settings = config.get("dialogs", {})
@@ -296,6 +299,10 @@ class Router:
         if not robot or not robot.mode_entity_id:
             return None
         mode = self.hass.states.get(robot.mode_entity_id)
+        if mode and self._expected_busy_control(
+            robot.mode_entity_id, mode, "cleaning_mode"
+        ):
+            return MODE_OPTIONS[self.engine.current.cleaning_mode].upper()
         return mode.state.upper() if mode else None
 
     @staticmethod
@@ -314,14 +321,24 @@ class Router:
         entity_id = event.data.get("entity_id")
         if not isinstance(entity_id, str):
             return
+        owner = (self.engine.generation, self.engine.index)
+        current = self.engine.current
         job = dict(event.data)  # v2.0.3 merges status.job into event data.
         if "cleaning_mode" not in job:
+            if self.engine.started and job.get("completed") is not True:
+                # Read one settled entity batch for an already confirmed job.
+                await asyncio.sleep(0)
             job["cleaning_mode"] = self._effective_mode(entity_id)
         if isinstance(job.get("active_areas"), list):
             job["active_areas"] = [
                 self._area_rectangle(area) for area in job["active_areas"]
             ]
         async with self.event_lock:
+            if (
+                owner != (self.engine.generation, self.engine.index)
+                or current is not self.engine.current
+            ):
+                return
             await self.engine.task_event(entity_id, job)
 
     @callback
@@ -360,17 +377,23 @@ class Router:
         )
 
     @callback
-    def _expected_busy_control(self, entity_id: str, state: Any, key: str) -> bool:
+    def _is_current_control(self, entity_id: str, key: str) -> bool:
         current = self.engine.current
-        if not current or state.state != "unavailable":
+        if not current:
             return False
         registry = er.async_get(self.hass)
         owner = registry.async_get(current.robot_entity_id)
         domain = "switch" if key == "customized_cleaning" else "select"
-        if not owner or entity_id != related(
-            registry.entities.values(), owner, domain, key
-        ):
+        return bool(
+            owner
+            and entity_id == related(registry.entities.values(), owner, domain, key)
+        )
+
+    @callback
+    def _expected_busy_control(self, entity_id: str, state: Any, key: str) -> bool:
+        if state.state != "unavailable" or not self._is_current_control(entity_id, key):
             return False
+        current = self.engine.current
         robot = next(
             (
                 item
@@ -388,11 +411,80 @@ class Router:
         )
 
     @callback
+    def _schedule_control_check(self, unavailable_entity: str | None = None) -> None:
+        key = (self.engine.generation, self.engine.index)
+        if self._control_check_handle and self._control_check_key == key:
+            if unavailable_entity:
+                self._pending_unavailable.add(unavailable_entity)
+            return
+        if self._control_check_handle:
+            self._control_check_handle.cancel()
+        self._control_check_key = key
+        self._pending_unavailable = (
+            {unavailable_entity} if unavailable_entity else set()
+        )
+        # HA eagerly runs state listeners inside each coordinator entity write.
+        self._control_check_handle = self.hass.loop.call_soon(
+            self._settled_control_check, key
+        )
+
+    @callback
+    def _settled_control_check(self, key: tuple[int, int]) -> None:
+        if key != self._control_check_key:
+            return
+        self._control_check_handle = None
+        unavailable = self._pending_unavailable
+        self._pending_unavailable = set()
+        if key != (self.engine.generation, self.engine.index):
+            return
+        if not self.engine.started:
+            # Own mode setup is not an intervention; an unconfirmed busy phase is.
+            if any(
+                self.hass.states.is_state(entity_id, "unavailable")
+                for entity_id in unavailable
+            ):
+                self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+            return
+        self._raw_control_intervention()
+        if self.engine.status == "awaiting_ready":
+            self.hass.async_create_task(self._ready_after_controls(*key))
+
+    async def _ready_after_controls(self, generation: int, index: int) -> None:
+        async with self.event_lock:
+            if (
+                generation != self.engine.generation
+                or index != self.engine.index
+                or self.engine.status != "awaiting_ready"
+            ):
+                return
+            current = self.engine.current
+            vacuum = self.hass.states.get(current.robot_entity_id)
+            if vacuum:
+                await self.engine.robot_state(current.robot_entity_id, vacuum.state)
+
+    @callback
+    def _control_matches_expected(
+        self, entity_id: str | None, key: str, mode: str
+    ) -> bool:
+        state = self.hass.states.get(entity_id) if entity_id else None
+        expected = MODE_OPTIONS[mode] if key == "cleaning_mode" else "off"
+        return bool(
+            state
+            and (
+                state.state == expected
+                or self._expected_busy_control(entity_id, state, key)
+            )
+        )
+
+    @callback
     def _raw_control_intervention(self) -> None:
         """Recheck hidden controls even when the vacuum's state string is unchanged."""
         current = self.engine.current
-        if not current or not self.engine.started:
+        if not current or not self.engine.started or self.engine.finished:
             return
+        vacuum = self.hass.states.get(current.robot_entity_id)
+        if vacuum and vacuum.state in {"paused", "error", "unavailable", "unknown"}:
+            return  # robot_state preserves the actual stop/error reason.
         registry = er.async_get(self.hass)
         owner = registry.async_get(current.robot_entity_id)
         if not owner:
@@ -406,26 +498,43 @@ class Router:
             entity_id = related(registry.entities.values(), owner, domain, key)
             if not entity_id and key != "cleaning_mode":
                 continue
-            state = self.hass.states.get(entity_id) if entity_id else None
-            expected = (
-                MODE_OPTIONS[current.cleaning_mode] if key == "cleaning_mode" else "off"
-            )
-            if state and (
-                state.state == expected
-                or self._expected_busy_control(entity_id, state, key)
-            ):
+            if self._control_matches_expected(entity_id, key, current.cleaning_mode):
                 continue
             self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
             return
 
     @callback
+    def _control_transition(self, entity_id: str, state: Any, key: str) -> None:
+        if (
+            state.state == "unavailable"
+            and key != "cleangenius"
+            and self._is_current_control(entity_id, key)
+        ):
+            self._schedule_control_check(entity_id)
+            return
+        expected = (
+            self._expected_mode(entity_id, state)
+            if key == "cleaning_mode"
+            else state.state == "off"
+        )
+        if expected:
+            self._schedule_control_check()
+            return
+        message = (
+            "Режим изменен вручную. Очередь остановлена."
+            if key == "cleaning_mode"
+            else "Изменены настройки уборки. Очередь остановлена."
+        )
+        self.engine.halt(message)
+
+    @callback
     def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
-        """Preserve manual changes to controls of owned robots."""
+        """Preserve explicit changes; settle only native availability transitions."""
         current = self.engine.current
         if not current:
             return
         if entity_id == current.robot_entity_id:
-            self._raw_control_intervention()
+            self._schedule_control_check()
             return
         if old_state and old_state.state == state.state:
             return
@@ -433,22 +542,18 @@ class Router:
         if not changed:
             return
         if changed.domain == "select" and self._control_key(changed, "cleaning_mode"):
-            if not self._expected_mode(
-                entity_id, state
-            ) and not self._expected_busy_control(entity_id, state, "cleaning_mode"):
-                self.engine.halt("Режим изменен вручную. Очередь остановлена.")
+            self._control_transition(entity_id, state, "cleaning_mode")
             return
-        override = any(
-            self._control_key(changed, key)
-            for key in ("customized_cleaning", "cleangenius")
+        key = next(
+            (
+                key
+                for key in ("customized_cleaning", "cleangenius")
+                if self._control_key(changed, key)
+            ),
+            None,
         )
-        if (
-            changed.domain in {"select", "switch"}
-            and override
-            and state.state != "off"
-            and not self._expected_busy_control(entity_id, state, "customized_cleaning")
-        ):
-            self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+        if changed.domain in {"select", "switch"} and key:
+            self._control_transition(entity_id, state, key)
 
     async def state_event(self, event: Any) -> None:
         """Read already-pushed HA state; there is no polling or completion delay."""
@@ -583,6 +688,9 @@ class Router:
     @callback
     def close(self, _event: Any = None) -> None:
         """Unregister only our endpoint/listeners and discard the in-memory queue."""
+        if self._control_check_handle:
+            self._control_check_handle.cancel()
+            self._control_check_handle = None
         self.stop_enrollment()
         self.engine.close()
         if self.dialogs:
