@@ -1,0 +1,10 @@
+{
+  "domain": "presence_light",
+  "name": "Presence Light",
+  "codeowners": ["@alex-mextner"],
+  "documentation": "https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/blob/main/docs/superpowers/specs/2026-11-19-toilet-presence-design.md",
+  "integration_type": "helper",
+  "iot_class": "calculated",
+  "requirements": [],
+  "version": "0.1.0"
+}

@@ -1,0 +1,41 @@
+# Inactive example: this directory is not included by configuration.yaml.
+# After pairing/calibration, replace the actuator with the actual TOILET bulb,
+# verify entity IDs, remove other automatic writers for that bulb, and use
+# the facade for dashboard/manual control. Do not bind an existing room's lamp.
+#
+# Copy the reviewed light section into an HA package only after prerequisites
+# are met; enabled: true activates it. Validate configuration before reload.
+# Raw HA on/off/toggle calls are observed too, including calls from other
+# automations or scenes; these establish manual intent. External cloud ordering
+# is best effort: an already-sent Tuya command cannot be recalled.
+#
+# Physical acceptance: seated stillness, no detections from outside the room,
+# continuous empty-room clearing, profiles, fade, and manual off during a fade.
+light:
+  - platform: presence_light
+    name: Toilet Controlled
+    unique_id: toilet_presence_light
+    enabled: false
+    actuator: light.todo_toilet_bulb
+    occupancy: binary_sensor.toilet_presence_occupancy
+    health: binary_sensor.toilet_presence_radar_reports_healthy
+    # End the visit only after 60 seconds of continuous healthy absence.
+    # Unknown resets confirmation; fresh presence cancels the vacancy fade.
+    vacancy_seconds: 60
+    minimum_off_seconds: 300
+    fade_seconds: 1800
+    step_seconds: 10
+    # HA brightness units, not percent. Night 5% can dim progressively to 1.
+    # Raise only to the physical bulb's measured useful minimum if needed.
+    fade_floor: 1
+    approach_floor: 26
+    day_start: "06:00"
+    day_brightness_pct: 70
+    day_kelvin: 4000
+    evening_start: "20:00"
+    evening_brightness_pct: 20
+    evening_kelvin: 2700
+    night_start: "23:00"
+    night_brightness_pct: 5
+    # 0 means the actuator's advertised minimum warm temperature.
+    night_kelvin: 0
