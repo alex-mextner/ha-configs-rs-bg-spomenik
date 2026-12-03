@@ -197,7 +197,7 @@ Dispatch has a separate **30-second queue deadline** covering mode selection and
 the cleaning service. It remains active if the calling script or request is
 cancelled, or if a native event has already confirmed that cleaning started. If
 the service has not settled by the deadline, the queue halts and a waiting caller
-receives `dispatch_timeout`. This is a deliberate queue limit, not an upper bound
+receives a refusal. This is a deliberate queue limit, not an upper bound
 on every Dreame or cloud network retry.
 
 The physical service is not forcibly cancelled. If the cleaning command was
