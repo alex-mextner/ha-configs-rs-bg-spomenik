@@ -76,6 +76,45 @@ jobs:
             libdbus-1-dev binutils util-linux dbus avahi-daemon patch ffmpeg \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-tools
+          python3 - <<'PY_AVAHI'
+          import configparser
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          original = Path("/etc/avahi/avahi-daemon.conf")
+          patch = Path("scripts/host/airplay/avahi-end0.conf.patch")
+          output = Path(os.environ["UXPLAY_OUTPUT"])
+          prepared = output / "avahi-prepared.conf"
+          before_bytes = original.read_bytes()
+          prepared.write_bytes(before_bytes)
+          command = ["patch", "--batch", "--fuzz=0", "--forward"]
+          subprocess.run([*command, "--dry-run", str(prepared), str(patch)], check=True)
+          subprocess.run([*command, str(prepared), str(patch)], check=True)
+          before = configparser.ConfigParser(interpolation=None)
+          after = configparser.ConfigParser(interpolation=None)
+          before.read_string(before_bytes.decode())
+          after.read_string(prepared.read_text())
+          if any(before.has_option("server", key) for key in ("allow-interfaces", "deny-interfaces")):
+              raise ValueError("Unexpected packaged interface restriction")
+          before.set("server", "allow-interfaces", "end0")
+          if {section: dict(before[section]) for section in before} != {section: dict(after[section]) for section in after}:
+              raise ValueError("Patch changed another active Avahi setting")
+          if original.read_bytes() != before_bytes:
+              raise ValueError("Packaged conffile was modified")
+          receipt = {
+              "status": "packaged-config-patch-compatible",
+              "stock_config_sha256": hashlib.sha256(before_bytes).hexdigest(),
+              "prepared_config_sha256": hashlib.sha256(prepared.read_bytes()).hexdigest(),
+              "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
+              "sole_active_setting": "server.allow-interfaces=end0",
+              "stock_config_modified": False,
+          }
+          (output / "avahi-config-check.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          print(json.dumps(receipt), flush=True)
+          PY_AVAHI
           install -d -m 755 /run/dbus
           dbus-daemon --system --fork
           avahi-daemon --daemonize --no-drop-root

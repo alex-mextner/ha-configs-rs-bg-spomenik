@@ -1,0 +1,10 @@
+--- a/avahi-daemon.conf
++++ b/avahi-daemon.conf
+@@ -25,6 +25,7 @@
+ use-ipv4=yes
+ use-ipv6=yes
+ #allow-interfaces=eth0
++allow-interfaces=end0
+ #deny-interfaces=eth1
+ #check-response-ttl=no
+ #use-iff-running=no
