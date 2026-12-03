@@ -4,8 +4,8 @@
 	branch = prod
 [submodule "submodules/home-generative-agent"]
 	path = submodules/home-generative-agent
-	url = https://github.com/goruck/home-generative-agent.git
-	branch = main
+	url = https://github.com/alex-mextner/home-generative-agent.git
+	branch = compat/ha-memory-id-fixtures-239
 [submodule "submodules/hacs"]
 	path = submodules/hacs
 	url = https://github.com/alex-mextner/hacs-integration.git
