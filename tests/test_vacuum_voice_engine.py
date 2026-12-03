@@ -60,6 +60,7 @@ class FakeBackend:
         self.calls = []
         self.fail = False
         self.idle = True
+        self.controls_ready = True
         self.records = {}
         self.pause = None
         self.unexpected_error = None
@@ -90,8 +91,8 @@ class FakeBackend:
         self.calls.append(task)
         self.contexts.append(context)
 
-    def is_idle(self, _entity_id: str) -> bool:
-        return self.idle
+    def is_idle(self, _entity_id: str, *, require_controls: bool = True) -> bool:
+        return self.idle and (self.controls_ready or not require_controls)
 
     def history(self, _entity_id: str) -> dict[str, Any]:
         return self.records
@@ -511,6 +512,46 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(self.backend.calls), 2)
         self.assertEqual(self.backend.calls[-1].cleaning_mode, "vacuum_and_mop")
+
+    async def test_completed_robot_controls_only_gate_reuse_of_that_robot(self) -> None:
+        for next_robot in (None, "vacuum.other", "vacuum.test"):
+            with self.subTest(next_robot=next_robot):
+                self.engine.close()
+                self.backend = FakeBackend(self.core)
+                self.backend.robots += (
+                    replace(self.backend.robots[0], entity_id="vacuum.other"),
+                )
+                self.engine = self.module.Engine(self.backend)
+                tasks = [self.tasks[0]]
+                if next_robot:
+                    tasks.append(replace(self.tasks[1], robot_entity_id=next_robot))
+                response = await self.engine.submit(tasks, dry_run=False)
+                self.assertTrue(response["ok"], response)
+                await self.engine.task_event(
+                    "vacuum.test",
+                    {
+                        "completed": False,
+                        "status": "SEGMENT_CLEANING",
+                        "cleaning_mode": "SWEEPING",
+                        "active_segments": [1],
+                    },
+                )
+                self.backend.controls_ready = False
+                await self.engine.task_event("vacuum.test", {"completed": True})
+                await self.engine.history_event(
+                    "vacuum.test",
+                    {"new": {"timestamp": self.engine.started_at, "completed": True}},
+                )
+                if next_robot is None:
+                    self.assertEqual(self.engine.status, "completed")
+                    self.assertEqual(len(self.backend.calls), 1)
+                elif next_robot == "vacuum.other":
+                    self.assertEqual(self.engine.status, "starting")
+                    self.assertEqual(len(self.backend.calls), 2)
+                    self.assertEqual(self.backend.calls[-1].robot_entity_id, next_robot)
+                else:
+                    self.assertEqual(self.engine.status, "awaiting_ready")
+                    self.assertEqual(len(self.backend.calls), 1)
 
     async def test_cancelled_history_halts_queue(self) -> None:
         await self.engine.submit(self.tasks, dry_run=False)

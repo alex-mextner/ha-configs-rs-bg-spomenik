@@ -537,6 +537,146 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         await self.hass.async_block_till_done()
         self.assertEqual(len(self.calls), 4)
 
+    async def _hold_second_clean_after_native_start(
+        self, override_state: str, *, raw_customized: bool | None, delay_ack: bool
+    ) -> tuple:
+        async def record_clean(call) -> None:
+            self.calls.append((call.domain, call.service, dict(call.data)))
+            self.contexts.append(call.context)
+
+        self.hass.services.async_register(
+            "dreame_vacuum", "vacuum_clean_segment", record_clean
+        )
+        router, attrs = await self._start_busy_queue()
+        self.hass.states.async_set(self.ids["customized_cleaning"], "unavailable")
+        await self.hass.async_block_till_done()
+        await self._finish_busy_job_with_history(router)
+        entered, allow_ack, ack_sent, release = (asyncio.Event() for _ in range(4))
+        if not delay_ack:
+            allow_ack.set()
+        started_attrs = dict(attrs)
+        if raw_customized is None:
+            started_attrs.pop("customized_cleaning")
+        else:
+            started_attrs["customized_cleaning"] = raw_customized
+
+        async def clean_and_publish(call) -> None:
+            self.calls.append((call.domain, call.service, dict(call.data)))
+            self.contexts.append(call.context)
+            # The native state batch can precede acknowledgement by a loop turn.
+            self.hass.states.async_set(self.ids["customized_cleaning"], override_state)
+            self.hass.states.async_set(self.ids["vacuum"], "cleaning", started_attrs)
+            entered.set()
+            await allow_ack.wait()
+            self.hass.bus.async_fire(
+                "dreame_vacuum_task_status",
+                {
+                    "entity_id": self.ids["vacuum"],
+                    "completed": False,
+                    "status": "SEGMENT_CLEANING",
+                    "active_segments": [1],
+                    "cleaning_mode": "SWEEPING",
+                },
+            )
+            ack_sent.set()
+            await release.wait()
+
+        self.hass.services.async_register(
+            "dreame_vacuum", "vacuum_clean_segment", clean_and_publish
+        )
+        self.hass.states.async_set(self.ids["customized_cleaning"], "off")
+        self.hass.states.async_set(
+            self.ids["vacuum"], "docked", {**attrs, "started": False}
+        )
+        return router, entered, allow_ack, ack_sent, release
+
+    async def test_second_native_start_survives_deferred_availability_but_not_explicit_override(
+        self,
+    ) -> None:
+        for override_state, raw_customized, delay_ack in (
+            ("unavailable", False, False),
+            ("unavailable", False, True),
+            ("unavailable", True, True),
+            ("unavailable", None, True),
+            ("on", False, True),
+            ("unknown", False, True),
+        ):
+            with self.subTest(
+                override=override_state, raw=raw_customized, delayed=delay_ack
+            ):
+                (
+                    router,
+                    entered,
+                    allow_ack,
+                    ack_sent,
+                    release,
+                ) = await self._hold_second_clean_after_native_start(
+                    override_state,
+                    raw_customized=raw_customized,
+                    delay_ack=delay_ack,
+                )
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=1)
+                    await asyncio.sleep(0)
+                    if override_state == "unavailable":
+                        self.assertIn(
+                            router.engine.status, ("dispatching", "starting", "running")
+                        )
+                        self.assertEqual(router.engine.index, 1)
+                        self.assertEqual(len(router.engine.tasks), 2)
+                    else:
+                        self.assertEqual(router.engine.status, "halted")
+                    allow_ack.set()
+                    await asyncio.wait_for(ack_sent.wait(), timeout=1)
+                    await asyncio.sleep(0)
+                finally:
+                    allow_ack.set()
+                    release.set()
+                    await self.hass.async_block_till_done()
+                safe = override_state == "unavailable" and raw_customized is False
+                self.assertEqual(router.engine.status, "running" if safe else "halted")
+                self.assertEqual(
+                    sum(call[1] == "vacuum_clean_segment" for call in self.calls), 2
+                )
+                if safe:
+                    self.assertTrue(router.engine.started)
+                    self.assertEqual(router.engine.index, 1)
+                    self.assertEqual(len(router.engine.tasks), 2)
+
+    async def test_mode_options_only_recovery_advances_ready_queue_exactly_once(
+        self,
+    ) -> None:
+        router, attrs = await self._start_busy_queue()
+        self.hass.states.async_set(self.ids["customized_cleaning"], "unavailable")
+        await self.hass.async_block_till_done()
+        await self._finish_busy_job_with_history(router)
+        self.hass.states.async_set(
+            self.ids["cleaning_mode"], "sweeping", {"options": []}
+        )
+        self.hass.states.async_set(self.ids["customized_cleaning"], "off")
+        self.hass.states.async_set(
+            self.ids["vacuum"], "docked", {**attrs, "started": False}
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual(router.engine.status, "awaiting_ready")
+        self.assertEqual(router.engine.index, 0)
+        self.assertEqual(len(self.calls), 2)
+        vacuum_before = self.hass.states.get(self.ids["vacuum"])
+        self.hass.states.async_set(
+            self.ids["cleaning_mode"], "sweeping", {"options": ["sweeping"]}
+        )
+        await self.hass.async_block_till_done()
+        self.assertIs(self.hass.states.get(self.ids["vacuum"]), vacuum_before)
+        self.assertEqual(router.engine.index, 1)
+        self.assertEqual(router.engine.status, "starting")
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(
+            sum(call[1] == "vacuum_clean_segment" for call in self.calls), 2
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual(router.engine.status, "starting")
+        self.assertEqual(len(self.calls), 4)
+
     async def test_old_control_check_does_not_interrupt_the_next_mode_setup(
         self,
     ) -> None:
@@ -709,15 +849,34 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
     async def test_busy_override_requires_confirmation_and_rejects_on_or_unknown(
         self,
     ) -> None:
+        from custom_components.vacuum_voice.engine import START_TIMEOUT
+
         for confirmed, state in (
             (False, "unavailable"),
             (True, "on"),
             (True, "unknown"),
         ):
             with self.subTest(confirmed=confirmed, state=state):
-                router, _attrs = await self._start_busy_queue(confirmed=confirmed)
+                with patch.object(
+                    self.hass.loop, "call_later", wraps=self.hass.loop.call_later
+                ) as timers:
+                    router, _attrs = await self._start_busy_queue(confirmed=confirmed)
                 self.hass.states.async_set(self.ids["customized_cleaning"], state)
                 await self.hass.async_block_till_done()
+                if not confirmed:
+                    self.assertEqual(router.engine.status, "starting")
+                    self.assertFalse(router.engine.started)
+                    self.assertEqual(len(self.calls), 2)
+                    deadlines = [
+                        call.args[1]
+                        for call in timers.call_args_list
+                        if call.args[0] == START_TIMEOUT
+                        and getattr(call.args[1], "__module__", "")
+                        == "custom_components.vacuum_voice.engine"
+                    ]
+                    self.assertEqual(len(deadlines), 1)
+                    deadlines[0]()
+                    self.assertIn("подтверждение", router.engine.message)
                 self.assertEqual(router.engine.status, "halted")
                 self.assertEqual(len(self.calls), 2)
 
