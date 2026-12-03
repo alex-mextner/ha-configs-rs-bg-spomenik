@@ -103,7 +103,7 @@ class Dialogs:
         self,
         skill_id: str,
         user_ids: set[str],
-        command: Callable[[str], Awaitable[dict[str, Any]]],
+        command: Callable[[str, tuple[Robot, ...]], Awaitable[dict[str, Any]]],
         *,
         timeout: float = RESPONSE_TIMEOUT,
         catalog: Callable[[], tuple[Robot, ...]] | None = None,
@@ -121,7 +121,9 @@ class Dialogs:
                 task.cancel()
         self.requests.clear()
 
-    def _request(self, data: Any) -> tuple[tuple[str, str, int], str]:
+    def _request(
+        self, data: Any
+    ) -> tuple[tuple[str, str, int], str, tuple[Robot, ...]]:
         if not isinstance(data, dict) or data.get("version") != "1.0":
             raise DialogsDeniedError
         session, request = data.get("session"), data.get("request")
@@ -149,13 +151,14 @@ class Dialogs:
         ):
             raise DialogsDeniedError
         original = _original_utterance(request)
+        robots = self.catalog() if self.catalog else ()
         text = _activation_command(
             text.strip(),
             original,
             session.get("new"),
-            self.catalog() if self.catalog else (),
+            robots,
         )
-        return (self.skill_id, session_id, message_id), text
+        return (self.skill_id, session_id, message_id), text, robots
 
     @staticmethod
     def response(text: str) -> dict[str, Any]:
@@ -168,7 +171,7 @@ class Dialogs:
     async def handle(self, data: Any) -> dict[str, Any]:
         """Authenticate, deduplicate, and answer within the Dialogs request budget."""
         try:
-            key, text = self._request(data)
+            key, text, robots = self._request(data)
         except PlanError as error:
             return self.response(error.message)
         if not text:
@@ -193,7 +196,7 @@ class Dialogs:
             command = data["request"]["command"].strip()
             if " ".join(tokens(command)) not in STATUS_COMMANDS | CANCEL_COMMANDS:
                 command = text
-            task = asyncio.create_task(self.command(command))
+            task = asyncio.create_task(self.command(command, robots))
             self.requests[key] = (fingerprint, now, task)
         try:
             result = await asyncio.wait_for(asyncio.shield(task), self.timeout)

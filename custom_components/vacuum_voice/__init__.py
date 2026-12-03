@@ -38,6 +38,7 @@ from .core import (
     MODES,
     STATUS_COMMANDS,
     PlanError,
+    Robot,
     fail,
     plan_text,
     structured_task,
@@ -207,21 +208,28 @@ class Router:
             **self.engine.snapshot(),
         }
 
-    async def voice(self, text: str) -> dict[str, Any]:
+    async def voice(self, text: str, robots: tuple[Robot, ...]) -> dict[str, Any]:
         """Only cleaning, queue status and queue cancellation are public commands."""
         normalized = " ".join(tokens(text))
         if normalized in STATUS_COMMANDS:
             return {"ok": True, "message": self.engine.message}
         if normalized in CANCEL_COMMANDS:
             return await self.engine.cancel_and_wait()
-        return await self.command(text, dry_run=False)
+        return await self.command(text, dry_run=False, robots=robots)
 
     async def command(
-        self, text: str, *, dry_run: bool, context: Context | None = None
+        self,
+        text: str,
+        *,
+        dry_run: bool,
+        context: Context | None = None,
+        robots: tuple[Robot, ...] | None = None,
     ) -> dict[str, Any]:
         """Return a complete validated plan or a precise refusal."""
         try:
-            tasks = plan_text(text, self.backend.catalog())
+            tasks = plan_text(
+                text, self.backend.catalog() if robots is None else robots
+            )
         except PlanError as error:
             return rejected(error)
         return await self.engine.submit(tasks, dry_run=dry_run, context=context)

@@ -580,9 +580,11 @@ def activation_target(
 
 def has_spatial_target(text: str, robots: tuple[Robot, ...]) -> bool:
     """Recognize catalog locations with the planner's exact label rules."""
+    mentions = _mentions(tokens(text), robots)
     return any(
-        kind in {"floor", "room", "zone"}
-        for kind, _start, _end in _mentions(tokens(text), robots)
+        kind in {"room", "zone"}
+        or (kind == "floor" and not _inside_robot(mentions, start, end))
+        for kind, start, end in mentions
     )
 
 

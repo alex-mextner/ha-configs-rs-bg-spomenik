@@ -26,7 +26,7 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.gate = None
 
-        async def command(text: str) -> dict:
+        async def command(text: str, _robots: tuple) -> dict:
             self.calls.append(text)
             if self.gate:
                 await self.gate.wait()
@@ -100,8 +100,8 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         )
         plans = []
 
-        async def plan(text: str) -> dict:
-            tasks = core.plan_text(text, robots)
+        async def plan(text: str, snapshot: tuple) -> dict:
+            tasks = core.plan_text(text, snapshot)
             plans.extend(tasks)
             return {"ok": True, "message": tasks[0].robot_entity_id}
 
@@ -361,13 +361,57 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(task.cleaning_mode, "vacuum_only")
 
     async def test_robot_alias_cannot_revive_filler_only_clause(self) -> None:
-        self.robots = (replace(self.robots[0], aliases=("Алиса",)), *self.robots[1:])
+        original = self.robots[0]
+        for index, (alias, floors) in enumerate(
+            (("Алиса", ()), ("Алиса Плюс", ("Алиса",)))
+        ):
+            self.robots = (
+                replace(original, aliases=(alias,), floor_aliases=floors),
+                *self.robots[1:],
+            )
+            self.payload["session"].update(new=True, message_id=index)
+            self.payload["request"].update(
+                command=alias, original_utterance=f"Попроси Бориса убраться {alias}"
+            )
+            with self.subTest(alias=alias):
+                self.calls.clear()
+                await self.dialogs.handle(self.payload)
+                self.assertEqual(self.calls, [])
+
+    async def test_catalog_change_cannot_expand_a_filler_named_room_to_whole_home(
+        self,
+    ) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        captured = (
+            replace(self.robots[0], rooms=(core.Room(1, "Алиса"),)),
+            self.robots[1],
+        )
+        current = [captured]
+        plans, snapshots = [], []
+
+        async def plan(text: str, snapshot=None) -> dict:
+            # The fallback reproduces the pre-fix callback's fresh catalog read.
+            snapshots.append(snapshot)
+            tasks = core.plan_text(text, current[0] if snapshot is None else snapshot)
+            plans.extend(tasks)
+            return {"ok": True, "message": tasks[0].target_type}
+
+        dialogs = self.module.Dialogs(
+            "private-skill", {"owner"}, plan, catalog=lambda: current[0]
+        )
         self.payload["session"]["new"] = True
         self.payload["request"].update(
             command="алиса", original_utterance="Попроси Бориса убраться Алиса"
         )
-        await self.dialogs.handle(self.payload)
-        self.assertEqual(self.calls, [])
+        try:
+            asyncio.get_running_loop().call_soon(current.__setitem__, 0, self.robots)
+            await dialogs.handle(self.payload)
+            self.assertEqual(len(plans), 1)
+            self.assertEqual(plans[0].target_type, "segments")
+            self.assertEqual(plans[0].segments, (1,))
+            self.assertIs(snapshots[0], captured)
+        finally:
+            dialogs.close()
 
     async def test_later_actions_do_not_suppress_first_step_action(self) -> None:
         core = importlib.import_module("vacuum_voice_engine_tests.core")

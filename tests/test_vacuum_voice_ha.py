@@ -208,6 +208,47 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         finally:
             dialogs.close()
 
+    async def test_activation_snapshot_keeps_live_map_preflight(self) -> None:
+        from custom_components.vacuum_voice.dialogs import Dialogs
+
+        router = self.hass.data["vacuum_voice"]
+        self.hass.states.async_set(
+            self.ids["map"],
+            "idle",
+            {"saved_map_id": 7, "rooms": {1: {"name": "Алиса"}}},
+        )
+        await self.hass.async_block_till_done()
+        dialogs = Dialogs(
+            "test-skill", {"owner"}, router.voice, catalog=router.backend.catalog
+        )
+        payload = {
+            "version": "1.0",
+            "session": {
+                "skill_id": "test-skill",
+                "session_id": "map-change",
+                "message_id": 1,
+                "new": True,
+                "user": {"user_id": "owner"},
+            },
+            "request": {
+                "type": "SimpleUtterance",
+                "command": "алиса",
+                "original_utterance": "Попроси Бориса убраться Алиса",
+            },
+        }
+        try:
+            asyncio.get_running_loop().call_soon(
+                self.hass.states.async_set,
+                self.ids["map"],
+                "idle",
+                {"saved_map_id": 7, "rooms": {1: {"name": "Кухня"}}},
+            )
+            response = await dialogs.handle(payload)
+            self.assertIn("Карта изменилась", response["response"]["text"])
+            self.assertEqual(self.calls, [])
+        finally:
+            dialogs.close()
+
     async def test_flat_native_event_confirms_owned_start(self) -> None:
         result = await self.call("execute", {"text": "Борис убери кухню"})
         self.assertTrue(result["ok"])
