@@ -1,13 +1,9 @@
-# Managed by debian-tweaks (systemd-units): edit units/system/esb-log-retention.service, not this file.
-# ExpenseSyncBot's log retention sweep (the only thing that deletes its logs; it alerts the admin chat itself; was
-# www-data's crontab on the odroid). Its output goes to the journal: journalctl -u esb-log-retention.
+# Managed by debian-tweaks (bot-logging).
 [Unit]
-Description=ExpenseSyncBot log retention
-ConditionPathExists=/var/www/ExpenseSyncBot/.env
+Description=Compatibility trigger for shared bot retention
+Requires=bot-log-retention.service
+After=bot-log-retention.service
 
 [Service]
 Type=oneshot
-User=www-data
-ExecStart=/var/www/ExpenseSyncBot/scripts/run-log-retention.sh
-Nice=10
-IOSchedulingClass=idle
+ExecStart=/usr/bin/true

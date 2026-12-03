@@ -67,7 +67,7 @@ install = [
   "tailscale",
   # the bots: ExpenseSyncBot's origin web server; python3 runs the bots' deploy and retention scripts; sqlite3 for
   # consistent copies; unzip for the Bun release zips
-  "caddy", "python3", "sqlite3", "unzip",
+  "caddy", "python3", "sqlite3", "unzip", "logrotate",
   # ExpenseSyncBot renders tables with Playwright's headless Chromium (browser downloaded by the bot's own Playwright
   # into /var/www/.cache): the libraries and fonts `playwright install-deps --dry-run chromium` lists for trixie,
   # without xvfb (headless only)
@@ -197,6 +197,9 @@ odroid-deploy-lock = [
   "f /run/lock/odroid-deploy.lock.owner 0660 root www-data -",
 ]
 
+[modules.bot-logging]
+profile = "bananapi-m4"
+
 [modules.systemd-units]
 system = [
   "compose@.service",
@@ -222,8 +225,8 @@ enable = [
   "hyper-summary-bot.service",
   "pm2-www-data.service",
   "caddy.service",
-  "esb-backup-db.timer", "esb-healthcheck.timer", "esb-log-retention.timer",
-  "hcb-backup-db.timer", "hcb-log-retention.timer", "hcb-stage-log-retention.timer",
+  "esb-backup-db.timer", "esb-healthcheck.timer",
+  "hcb-backup-db.timer",
 ]
 
 # Registration (token from GitHub) is one-time and by hand: README.md, "Bots".

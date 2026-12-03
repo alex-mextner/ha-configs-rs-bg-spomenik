@@ -1,0 +1,11 @@
+# Managed by debian-tweaks (bot-logging).
+[Unit]
+Description=Hourly shared bot log rotation and archive retention
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=2min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
