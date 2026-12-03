@@ -92,7 +92,8 @@ test-entity-note: test-entity-note-deps
 
 test-home-generative-agent-deps: venv
 	test -f $(HGA_ROOT)/requirements/test.txt
-	$(UV) pip install --python $(PY) -r $(HGA_ROOT)/requirements/test.txt -r $(HGA_ROOT)/requirements_runtime_manifest.txt
+	$(UV) pip install --python $(PY) -c requirements/hga-ci-constraints.txt \
+		-r $(HGA_ROOT)/requirements/test.txt -r $(HGA_ROOT)/requirements_runtime_manifest.txt
 
 test-home-generative-agent: test-home-generative-agent-deps
 	mkdir -p $(TEST_LOG_DIR)
