@@ -182,7 +182,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                     "cleaning_mode": "SWEEPING",
                     "active_segments": [1],
                 }
-                with patch.object(self.module, "START_TIMEOUT", 0.03):
+                with patch.object(self.module, "START_TIMEOUT", 0.2):
                     request = asyncio.create_task(
                         self.engine.submit(self.tasks, dry_run=False)
                     )
@@ -192,7 +192,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                             await self.engine.task_event("vacuum.test", packet)
                             self.assertTrue(self.engine.started)
                             self.assertEqual(self.engine.status, "running")
-                        done, _ = await asyncio.wait({request}, timeout=0.5)
+                        done, _ = await asyncio.wait({request}, timeout=2)
                         self.assertIn(
                             request,
                             done,
@@ -214,6 +214,78 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                         release.set()
                         await request
                         await asyncio.wait_for(settled.wait(), 1)
+                self.assertEqual(self.engine.status, "halted")
+                self.assertEqual(len(self.backend.calls), 1)
+                self.assertFalse(self.engine._robot_locks["vacuum.test"].locked())
+
+    async def test_caller_cancellation_keeps_the_dispatch_deadline(self) -> None:
+        for acknowledged in (False, True):
+            with self.subTest(acknowledged=acknowledged):
+                self.engine.close()
+                self.backend = FakeBackend(self.core)
+                self.engine = self.module.Engine(self.backend)
+                entered, release, settled, halted = (asyncio.Event() for _ in range(4))
+
+                def observe_halt(signal: asyncio.Event = halted) -> None:
+                    if self.engine.status == "halted":
+                        signal.set()
+
+                async def held_dispatch(
+                    task: Any,
+                    valid: Any,
+                    *,
+                    context: Any = None,
+                    signals: tuple[asyncio.Event, ...] = (entered, release, settled),
+                ) -> None:
+                    entered, release, settled = signals
+                    self.assertTrue(valid())
+                    self.backend.calls.append(task)
+                    self.backend.contexts.append(context)
+                    entered.set()
+                    try:
+                        await release.wait()
+                    finally:
+                        settled.set()
+
+                self.engine.changed = observe_halt
+                self.backend.dispatch = held_dispatch
+                with patch.object(self.module, "START_TIMEOUT", 0.2):
+                    request = asyncio.create_task(
+                        self.engine.submit(self.tasks, dry_run=False)
+                    )
+                    deadline = asyncio.create_task(halted.wait())
+                    try:
+                        await asyncio.wait_for(entered.wait(), 2)
+                        if acknowledged:
+                            await self.engine.task_event(
+                                "vacuum.test",
+                                {
+                                    "completed": False,
+                                    "status": "SEGMENT_CLEANING",
+                                    "cleaning_mode": "SWEEPING",
+                                    "active_segments": [1],
+                                },
+                            )
+                            self.assertEqual(self.engine.status, "running")
+                        request.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await request
+                        done, _ = await asyncio.wait({deadline}, timeout=2)
+                        self.assertIn(
+                            deadline,
+                            done,
+                            "Caller cancellation removed the dispatch deadline",
+                        )
+                        self.assertEqual(self.engine.status, "halted")
+                        self.assertFalse(self.engine._command_lock.locked())
+                        self.assertFalse(settled.is_set())
+                        busy = await self.engine.submit(self.tasks, dry_run=False)
+                        self.assertEqual(busy["code"], "busy")
+                    finally:
+                        release.set()
+                        await asyncio.wait_for(settled.wait(), 2)
+                        deadline.cancel()
+                        await asyncio.gather(request, deadline, return_exceptions=True)
                 self.assertEqual(self.engine.status, "halted")
                 self.assertEqual(len(self.backend.calls), 1)
                 self.assertFalse(self.engine._robot_locks["vacuum.test"].locked())

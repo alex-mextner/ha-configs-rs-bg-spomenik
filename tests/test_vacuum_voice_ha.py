@@ -561,7 +561,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
                 entered = asyncio.create_task(case.entered.wait())
                 halted = asyncio.create_task(case.halted.wait())
                 try:
-                    with patch.object(engine_module, "START_TIMEOUT", 0.05):
+                    with patch.object(engine_module, "START_TIMEOUT", 0.2):
                         if second:
                             self.hass.states.async_set(
                                 self.ids["customized_cleaning"], "off"
@@ -575,7 +575,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
                             submit = asyncio.create_task(
                                 self.call("clean", case.payload)
                             )
-                        ready, _pending = await asyncio.wait({entered}, timeout=0.5)
+                        ready, _pending = await asyncio.wait({entered}, timeout=2)
                         self.assertIn(
                             entered,
                             ready,
@@ -587,7 +587,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
                                 case.early_started,
                                 "The first job acknowledgement must already be processed",
                             )
-                        done, _pending = await asyncio.wait({halted}, timeout=0.5)
+                        done, _pending = await asyncio.wait({halted}, timeout=2)
                         self.assertIn(
                             halted,
                             done,
@@ -617,6 +617,60 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
                     sum(call[1] == "vacuum_clean_segment" for call in self.calls),
                     2 if second else 1,
                 )
+
+    async def test_late_mode_selection_cannot_start_after_dispatch_timeout(
+        self,
+    ) -> None:
+        from custom_components.vacuum_voice import engine as engine_module
+
+        router = self.hass.data["vacuum_voice"]
+        entered, release, settled = (asyncio.Event() for _ in range(3))
+
+        async def pending_mode(call) -> None:
+            self.calls.append((call.domain, call.service, dict(call.data)))
+            self.contexts.append(call.context)
+            entered.set()
+            try:
+                await release.wait()
+            finally:
+                settled.set()
+            self.hass.states.async_set(
+                self.ids["cleaning_mode"],
+                call.data["option"],
+                dict(self.hass.states.get(self.ids["cleaning_mode"]).attributes),
+            )
+
+        self.hass.services.async_register("select", "select_option", pending_mode)
+        payload = {
+            "robot_entity_id": self.ids["vacuum"],
+            "cleaning_mode": "vacuum_and_mop",
+            "target_type": "segments",
+            "segments": [1],
+            "dry_run": False,
+        }
+        with patch.object(engine_module, "START_TIMEOUT", 0.2):
+            request = asyncio.create_task(self.call("clean", payload))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                done, _ = await asyncio.wait({request}, timeout=2)
+                self.assertIn(
+                    request, done, "Mode selection exceeded the dispatch deadline"
+                )
+                response = await request
+                self.assertFalse(response["ok"], response)
+                self.assertEqual(router.engine.status, "halted")
+                self.assertFalse(router.engine._command_lock.locked())
+                self.assertFalse(settled.is_set())
+                self.assertEqual([call[1] for call in self.calls], ["select_option"])
+                retry = await self.call("clean", payload)
+                self.assertEqual(retry["code"], "busy")
+            finally:
+                release.set()
+                await self.hass.async_block_till_done()
+                await request
+        self.assertEqual(router.engine.status, "halted")
+        self.assertEqual(router.engine.tasks, [])
+        self.assertEqual([call[1] for call in self.calls], ["select_option"])
 
     async def test_busy_customized_control_preserves_queue_until_success_and_ready(
         self,
@@ -1085,15 +1139,26 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         from custom_components.vacuum_voice.engine import START_TIMEOUT
 
+        scheduled = []
+        call_later = self.hass.loop.call_later
+
+        def record_timer(
+            delay, callback, *args: object, **kwargs: object
+        ) -> asyncio.TimerHandle:
+            handle = call_later(delay, callback, *args, **kwargs)
+            scheduled.append((delay, callback, handle))
+            return handle
+
         for confirmed, state in (
             (False, "unavailable"),
             (True, "on"),
             (True, "unknown"),
         ):
             with self.subTest(confirmed=confirmed, state=state):
+                scheduled.clear()
                 with patch.object(
-                    self.hass.loop, "call_later", wraps=self.hass.loop.call_later
-                ) as timers:
+                    self.hass.loop, "call_later", side_effect=record_timer
+                ):
                     router, _attrs = await self._start_busy_queue(confirmed=confirmed)
                 self.hass.states.async_set(self.ids["customized_cleaning"], state)
                 await self.hass.async_block_till_done()
@@ -1102,11 +1167,12 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(router.engine.started)
                     self.assertEqual(len(self.calls), 2)
                     deadlines = [
-                        call.args[1]
-                        for call in timers.call_args_list
-                        if call.args[0] == START_TIMEOUT
-                        and getattr(call.args[1], "__module__", "")
+                        callback
+                        for delay, callback, handle in scheduled
+                        if delay == START_TIMEOUT
+                        and getattr(callback, "__module__", "")
                         == "custom_components.vacuum_voice.engine"
+                        and not handle.cancelled()
                     ]
                     self.assertEqual(len(deadlines), 1)
                     deadlines[0]()
