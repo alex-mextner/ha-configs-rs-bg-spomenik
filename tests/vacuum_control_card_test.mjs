@@ -1,0 +1,288 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const source = await readFile(
+  new URL("../www/vacuum-control/vacuum-control-model.js", import.meta.url), "utf8",
+);
+const model = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+const robot = {
+  entity_id: "vacuum.fixture", name: "Test fixture", map_id: "fixture:geometry_a",
+  rooms: [{ id: 1, name: "Кухня" }, { id: 2, name: "Коридор" }],
+  modes: ["vacuum_only", "vacuum_and_mop"],
+};
+
+test("room clicks become distinct jobs in selection order", () => {
+  const tasks = model.tasksFromSelection(robot, "vacuum_and_mop", "segments", [2, "1"]);
+  assert.deepEqual(tasks.map((task) => task.segments), [[2], [1]]);
+  assert.ok(tasks.every((task) => task.cleaning_mode === "vacuum_and_mop"));
+  assert.ok(tasks.every((task) => task.expected_map_id === robot.map_id));
+});
+
+test("each drawn rectangle gets its own schema-correct queued job", () => {
+  const tasks = model.tasksFromSelection(robot, "vacuum_only", "zone",
+    [[300, 400, 100, 200], [500, 600, 700, 800]]);
+  assert.deepEqual(tasks.map((task) => task.zone),
+    [[[100, 200, 300, 400]], [[500, 600, 700, 800]]]);
+});
+
+test("only the two requested cleaning modes are accepted", () => {
+  assert.deepEqual(Object.keys(model.MODES), ["vacuum_only", "vacuum_and_mop"]);
+  assert.throws(() => model.baseTask(robot, "mopping", "all"));
+  assert.throws(() => model.baseTask(robot, "mopping_after_sweeping", "all"));
+});
+
+test("a missing map and unknown room invalidate the complete selection", () => {
+  assert.throws(() => model.tasksFromSelection({ ...robot, map_id: null },
+    "vacuum_only", "zone", [[0, 0, 100, 100]]));
+  assert.throws(() => model.tasksFromSelection(robot, "vacuum_only", "segments", [1, 99]));
+});
+
+test("stale geometry and removed rooms prevent reuse of a draft", () => {
+  const [task] = model.tasksFromSelection(robot, "vacuum_only", "segments", [1]);
+  assert.equal(model.taskIsFresh(task, [robot]), true);
+  assert.equal(model.taskIsFresh(task, [{ ...robot, map_id: "fixture:geometry_b" }]), false);
+  assert.equal(model.taskIsFresh(task, [{ ...robot, rooms: [] }]), false);
+});
+
+test("map room labels require real matching geometry, including zero bounds", () => {
+  const selections = model.roomSelections(robot, {
+    rooms: {
+      1: { x0: 0, y0: 0, x1: 1000, y1: 2000 },
+      99: { x0: 0, y0: 0, x1: 10, y1: 10 },
+    },
+  });
+  assert.equal(selections.length, 1);
+  assert.equal(selections[0].id, 1);
+  assert.equal(selections[0].label.text, "Кухня");
+  assert.equal(model.roomSelections(robot, {}).length, 0);
+});
+
+test("map selections are collected without calling any HA service", async () => {
+  const received = [];
+  const adapter = model.selectionOnlyHass({
+    callService() { assert.fail("Physical service escaped the map adapter"); },
+  }, (data) => received.push(data));
+  const data = { dry_run: true, target_type: "segments", segments: [2, 1] };
+  await adapter.callService("vacuum_voice", "clean", data);
+  assert.deepEqual(received, [data]);
+  await assert.rejects(adapter.callService("dreame_vacuum", "vacuum_clean_segment", data));
+  await assert.rejects(adapter.callService("vacuum_voice", "clean", { ...data, dry_run: false }));
+  await assert.rejects(adapter.callService("vacuum", "start", {}));
+});
+
+test("direct websocket and REST mutations from the map are rejected", async () => {
+  const reads = [];
+  const adapter = model.selectionOnlyHass({
+    callWS(message) { reads.push(message); return Promise.resolve({}); },
+    callApi(method, path) { reads.push([method, path]); return Promise.resolve({}); },
+  }, () => {});
+  await assert.rejects(adapter.callWS({ type: "call_service", domain: "vacuum", service: "start" }));
+  await assert.rejects(adapter.callApi("POST", "services/vacuum/start"));
+  await adapter.callWS({ type: "camera/get_prefs", entity_id: "camera.fixture" });
+  await adapter.callApi("GET", "camera_proxy/camera.fixture");
+  assert.equal(reads.length, 2);
+});
+
+test("queue limits and invalid coordinates fail before adding any step", () => {
+  assert.equal(model.MAX_TASKS, 10);
+  assert.throws(() => model.tasksFromSelection(robot, "vacuum_only", "segments",
+    Array(11).fill(1)));
+  for (const zone of [[0, 0, 0, 1], [0, 0, Infinity, 1], ["0", 0, 10, 10]]) {
+    assert.throws(() => model.normalizeZone(zone));
+  }
+});
+
+async function loadCardClass() {
+  const modelUrl = "data:text/javascript;base64," + Buffer.from(source).toString("base64");
+  const cardSource = (await readFile(
+    new URL("../www/vacuum-control/vacuum-control-card.js", import.meta.url), "utf8",
+  )).replace(
+    /from "\.\/vacuum-control-model\.js(?:\?[^"]*)?"/,
+    "from " + JSON.stringify(modelUrl),
+  );
+  const globals = ["HTMLElement", "customElements", "window"];
+  const previous = globals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  Object.assign(globalThis, {
+    HTMLElement: class {},
+    customElements: { get() {}, define() {} },
+    window: { customCards: [] },
+  });
+  try {
+    const module = await import("data:text/javascript;base64," + Buffer.from(cardSource).toString("base64"));
+    return module.VacuumControlCard;
+  } finally {
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+}
+
+test("map selection failures are visible and leave the draft and backend untouched", async () => {
+  const Card = await loadCardClass();
+  for (const scenario of [
+    { expectedMap: robot.map_id, expectedMessage: /не больше 10 шагов/ },
+    { expectedMap: "fixture:old_map", expectedMessage: /Выбор устарел/ },
+  ]) {
+    let backendCalls = 0;
+    const card = Object.create(Card.prototype);
+    card._hass = { callService() { backendCalls += 1; } };
+    card._robots = [robot];
+    card._selected = robot.entity_id;
+    card._mode = "vacuum_only";
+    card._busy = false;
+    card._draft = Array.from({ length: 9 }, () => ({
+      task: model.baseTask(robot, "vacuum_only", "all"),
+    }));
+    const originalDraft = structuredClone(card._draft);
+    card._els = { message: { textContent: "", dataset: {}, hidden: true } };
+
+    await assert.rejects(card._mapHass().callService("vacuum_voice", "clean", {
+      dry_run: true, robot_entity_id: robot.entity_id,
+      expected_map_id: scenario.expectedMap, cleaning_mode: "vacuum_only",
+      target_type: "segments", segments: [2, 1],
+    }), scenario.expectedMessage);
+
+    assert.match(card._els.message.textContent, scenario.expectedMessage);
+    assert.equal(card._els.message.dataset.error, "true");
+    assert.equal(card._els.message.hidden, false);
+    assert.deepEqual(card._draft, originalDraft);
+    assert.equal(backendCalls, 0);
+  }
+});
+
+
+test("a robot without mop pads accepts dry plans and rejects wet plans", () => {
+  const dryOnly = { ...robot, modes: ["vacuum_only"] };
+  assert.equal(model.baseTask(dryOnly, "vacuum_only", "all").cleaning_mode, "vacuum_only");
+  assert.throws(() => model.baseTask(dryOnly, "vacuum_and_mop", "all"), /недоступен/);
+  assert.throws(() => model.baseTask({ ...robot, modes: [] }, "vacuum_only", "all"));
+  assert.throws(() => model.baseTask({ ...robot, modes: undefined }, "vacuum_only", "all"));
+});
+
+test("removing mop capability invalidates wet draft steps but preserves dry steps", () => {
+  const wet = model.baseTask(robot, "vacuum_and_mop", "all");
+  const dry = model.baseTask(robot, "vacuum_only", "all");
+  const available = [{ ...robot, modes: ["vacuum_only"] }];
+  assert.equal(model.taskIsFresh(wet, available), false);
+  assert.equal(model.taskIsFresh(dry, available), true);
+});
+
+test("unavailable wet mode stays visible and disabled while dry selection remains usable", async () => {
+  const Card = await loadCardClass();
+  const card = Object.create(Card.prototype);
+  const control = () => ({ disabled: false, hidden: false, attributes: {},
+    setAttribute(key, value) { this.attributes[key] = value; } });
+  card._els = Object.fromEntries([
+    "dry", "wet", "preview", "start", "clear", "cancel", "robot", "mode-note",
+  ].map((id) => [id, control()]));
+  const choice = control();
+  card.shadowRoot = { querySelectorAll(selector) {
+    return selector.includes(".choices") ? [choice] : [];
+  } };
+  card._hass = { services: { vacuum_voice: { start_queue: {} } } };
+  card._robots = [{ ...robot, modes: ["vacuum_only"] }];
+  card._selected = robot.entity_id;
+  card._mode = "vacuum_only";
+  card._draft = [];
+  card._busy = false;
+  card._updateButtons();
+  assert.equal(card._els.dry.disabled, false);
+  assert.equal(card._els.wet.disabled, true);
+  assert.equal(card._els.wet.hidden, false);
+  assert.equal(choice.disabled, false);
+  card._updateModes();
+  assert.match(card._els["mode-note"].textContent, /Влажная уборка/);
+  card._setMode("vacuum_and_mop");
+  assert.equal(card._mode, "vacuum_only");
+  card._mode = "vacuum_and_mop";
+  card._updateModes();
+  assert.equal(card._mode, "vacuum_only");
+  assert.equal(card._els.dry.attributes["aria-pressed"], "true");
+  card._robots = [robot];
+  card._updateModes();
+  card._updateButtons();
+  assert.equal(card._els.wet.disabled, false);
+  assert.equal(card._els["mode-note"].hidden, true);
+});
+
+
+test("an idle connected catalog shows an empty queue without a cancellation action", async () => {
+  const Card = await loadCardClass();
+  const card = Object.create(Card.prototype);
+  card._robots = [robot];
+  card._sensor = { attributes: { queue: [], queue_status: "idle", queue_message: "Очередь пуста." } };
+  card._els = {
+    "active-section": { hidden: true }, "queue-state": { textContent: "" },
+    active: { replaceChildren() {} }, cancel: { hidden: false }, "cancel-note": { hidden: false },
+  };
+  card._updateActiveQueue();
+  assert.equal(card._els["active-section"].hidden, false);
+  assert.equal(card._els["queue-state"].textContent, "Очередь пуста.");
+  assert.equal(card._els.cancel.hidden, true);
+  assert.equal(card._els["cancel-note"].hidden, true);
+});
+
+
+function previewCard(Card) {
+  const card = Object.create(Card.prototype);
+  const control = () => ({ disabled: false, hidden: false, attributes: {}, dataset: {},
+    setAttribute(key, value) { this.attributes[key] = value; } });
+  card._els = Object.fromEntries([
+    "dry", "wet", "preview", "start", "clear", "cancel", "robot", "mode-note", "draft-note", "message",
+  ].map((id) => [id, control()]));
+  card._els.draft = { replaceChildren() {} };
+  card._draftRow = () => ({}); // The DOM-only row renderer is outside this controller check.
+  card.shadowRoot = { querySelectorAll() { return []; } };
+  card._hass = { services: { vacuum_voice: { start_queue: {} } } };
+  card._robots = [robot];
+  card._selected = robot.entity_id;
+  card._mode = "vacuum_and_mop";
+  card._draft = [{ task: model.baseTask(robot, "vacuum_and_mop", "all") }];
+  card._busy = false;
+  return card;
+}
+
+test("restoring wet capability cannot revive an earlier preview approval", async () => {
+  const card = previewCard(await loadCardClass());
+  card._call = async () => ({ ok: true, message: "План проверен." });
+  await card._submit(true);
+  assert.equal(card._els.start.disabled, false);
+  card._robots = [{ ...robot, modes: ["vacuum_only"] }];
+  card._updateDraft(); card._updateButtons();
+  assert.equal(card._els.start.disabled, true);
+  card._robots = [robot];
+  card._updateDraft(); card._updateButtons();
+  assert.equal(card._els.start.disabled, true);
+  assert.equal(card._validated, undefined);
+});
+
+test("a preview response crossing capability removal and restoration cannot approve the draft", async () => {
+  const card = previewCard(await loadCardClass());
+  let finish;
+  card._call = () => new Promise((resolve) => { finish = resolve; });
+  const pending = card._submit(true);
+  card._robots = [{ ...robot, modes: ["vacuum_only"] }];
+  card._updateDraft(); card._updateButtons();
+  card._robots = [robot];
+  card._updateDraft(); card._updateButtons();
+  finish({ ok: true, message: "План проверен." });
+  await pending;
+  assert.equal(card._els.start.disabled, true);
+  assert.equal(card._validated, undefined);
+  assert.match(card._els.message.textContent, /заново/);
+});
+
+test("a brief empty capability update preserves the preferred mode through reconnect", async () => {
+  const card = previewCard(await loadCardClass());
+  card._robots = [{ ...robot, modes: [] }];
+  card._updateModes(); card._updateButtons();
+  assert.equal(card._mode, "vacuum_and_mop");
+  assert.equal(card._els.dry.disabled, true);
+  assert.equal(card._els.wet.disabled, true);
+  card._robots = [robot];
+  card._updateModes(); card._updateButtons();
+  assert.equal(card._mode, "vacuum_and_mop");
+  assert.equal(card._els.wet.disabled, false);
+});
