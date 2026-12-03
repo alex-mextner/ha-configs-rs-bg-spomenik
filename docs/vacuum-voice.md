@@ -193,10 +193,21 @@ and its cleaning-start timestamp (within two seconds before dispatch through the
 instead of guessing. Errors, pausing, unavailable state, external conflicting
 activity, changed map and unsuccessful history also halt it. A confirmation timer
 can halt missing evidence; no periodic polling or arbitrary cleaning delay is used.
-A cancelled caller does not abandon a command already being dispatched: that
-owned task continues independently and blocks duplicate starts until its result
-is known. Unexpected backend failures halt the pending plan and return a refusal.
-No queue is persisted or automatically resumed after a Home Assistant restart.
+Dispatch has a separate **30-second queue deadline** covering mode selection and
+the cleaning service. It remains active if the calling script or request is
+cancelled, or if a native event has already confirmed that cleaning started. If
+the service has not settled by the deadline, the queue halts and a waiting caller
+receives `dispatch_timeout`. This is a deliberate queue limit, not an upper bound
+on every Dreame or cloud network retry.
+
+The physical service is not forcibly cancelled. If the cleaning command was
+already sent, the robot may continue cleaning. Its dispatch lock keeps new
+physical submissions `busy` until that service settles, and a late result cannot
+resume the discarded queue. If only mode selection was pending, the ownership
+check after it returns prevents the subsequent cleaning command. A cancelled
+caller therefore cannot remove either the deadline or protection against duplicate
+starts. Unexpected backend failures also halt the plan and return a refusal. No
+queue is persisted or automatically resumed after a Home Assistant restart.
 
 ## Configuration
 

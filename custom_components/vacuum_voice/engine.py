@@ -278,6 +278,16 @@ class Engine:
         if not task.cancelled():
             task.exception()  # A disconnected caller may no longer await this result.
 
+    def _arm_dispatch_deadline(self, dispatch: asyncio.Task, generation: int) -> None:
+        def expired() -> None:
+            if generation == self.generation and not dispatch.done():
+                self.halt(
+                    "Отправка команды не завершилась вовремя. Очередь остановлена."
+                )
+
+        deadline = asyncio.get_running_loop().call_later(START_TIMEOUT, expired)
+        dispatch.add_done_callback(lambda _task: deadline.cancel())
+
     async def _dispatch_owned(self) -> None:
         task, generation, context = (
             self.tasks[self.index],
@@ -296,6 +306,7 @@ class Engine:
             self._set_status("dispatching", "Проверяю и отправляю команду.")
             dispatch = asyncio.create_task(self._dispatch(task, generation, context))
             dispatch.add_done_callback(self._dispatch_done)
+            self._arm_dispatch_deadline(dispatch, generation)
             # Bound the caller independently of acknowledgements and job timers.
             # The owned task keeps the robot lock until the physical call settles.
             done, _ = await asyncio.wait({dispatch}, timeout=START_TIMEOUT)
