@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# The Python installer initializes a private /tmp execution log before operational work.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+options=${DT_OPTIONS:-}
+[[ -n $options ]] || options='{}'
+profile=$(jq -er '.profile // "bananapi-m4"' <<<"$options")
+[[ $profile =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+exec python3 -B "$here/install.py" --profile "$here/profiles/$profile.json" --mode "${1:-plan}"

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "managed_by": "bot-log-retention",
+  "archive_dir": "/var/log/bot-archives",
+  "state_dir": "/var/lib/bot-log-retention",
+  "min_age_days": 180,
+  "compress_after_hours": 24,
+  "archive_budget_bytes": 2147483648,
+  "archive_target_bytes": 1610612736,
+  "flush_seconds": 30,
+  "hostname": "vmi3003758",
+  "roots": [],
+  "journal_units": [],
+  "docker_containers": [
+    "super-report-bot",
+    "super-report-bot-staging",
+    "super-report-bot-main",
+    "bge-server"
+  ],
+  "legacy_timers": [],
+  "legacy_services": []
+}

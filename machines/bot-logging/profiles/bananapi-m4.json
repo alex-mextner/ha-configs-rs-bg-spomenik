@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "managed_by": "bot-log-retention",
+  "archive_dir": "/var/log/bot-archives",
+  "state_dir": "/var/lib/bot-log-retention",
+  "min_age_days": 180,
+  "compress_after_hours": 24,
+  "archive_budget_bytes": 2147483648,
+  "archive_target_bytes": 1610612736,
+  "flush_seconds": 30,
+  "hostname": "bananapi-m4",
+  "roots": [
+    {
+      "id": "esb",
+      "path": "/var/www/ExpenseSyncBot/logs",
+      "owner": "www-data"
+    },
+    {
+      "id": "esb-stage",
+      "path": "/var/www/ExpenseSyncBot-stage/logs",
+      "owner": "www-data"
+    },
+    {
+      "id": "esb-pm2-stage",
+      "path": "/var/www/.pm2/logs",
+      "owner": "www-data"
+    },
+    {
+      "id": "hcb",
+      "path": "/opt/hypercal/logs",
+      "owner": "hypercal"
+    },
+    {
+      "id": "hcb-stage",
+      "path": "/opt/hypercal/stage/logs",
+      "owner": "hypercal"
+    },
+    {
+      "id": "hcb-stage-evidence",
+      "path": "/opt/hypercal/stage/evidence",
+      "owner": "root",
+      "protect_all": true,
+      "protect_newest_groups": 10
+    }
+  ],
+  "journal_units": [
+    "hyper-summary-bot.service"
+  ],
+  "docker_containers": [
+    "hypercal-bot",
+    "hypercal-redis"
+  ],
+  "logrotate_config": "/etc/bot-logrotate.conf",
+  "manage_pm2_logrotate": true,
+  "legacy_timers": [
+    "esb-log-retention.timer",
+    "hcb-log-retention.timer",
+    "hcb-stage-log-retention.timer"
+  ],
+  "legacy_services": [
+    "esb-log-retention.service",
+    "hcb-log-retention.service",
+    "hcb-stage-log-retention.service"
+  ]
+}

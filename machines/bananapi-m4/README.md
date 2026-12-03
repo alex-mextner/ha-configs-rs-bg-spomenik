@@ -49,6 +49,7 @@ independent modules still converge. Everything except `list` needs root (`sudo`)
 | 55 | `sysctl` | `/etc/sysctl.d/90-debian-tweaks.conf`; live values are checked and set too |
 | 60 | `docker` | the whole `/etc/docker/daemon.json` (validated by `dockerd --validate`), docker + containerd enabled and running |
 | 68 | `bots` | pinned Bun runtimes (zip checked against its sha256) and global packages (pm2), directories, symlinks, one-rule sudoers files, Compose stack files |
+| 69 | `bot-logging` | shared native-stream capture, logrotate, compression and age-and-volume archive retention; [policy](../bot-logging/README.md) |
 | 70 | `systemd-units` | system units from `units/system`, user units from `units/user` (per user), enabled and started |
 | 72 | `actions-runners` | the pinned runner release unpacked for each declared runner; once registered, its service enabled and running |
 | 90 | `dotfiles` | `~/.files` of ultra applied by its `install-ubuntu.sh`; a link to the shared [`../dotfiles/debian`](../dotfiles/debian) (manual steps: [`../dotfiles/README.md`](../dotfiles/README.md)) |
@@ -119,7 +120,7 @@ details and the move):
 | HyperCalendarBot | Compose project `hypercalinvntrmru` (bot + redis), `compose@hypercalinvntrmru.service` | `/opt/hypercal` (`/srv/compose/hypercalinvntrmru` links to it) | `hypercal.mextner.com` → `:3001` | `bananapi-hcb`, `bananapi-hcb-qa` |
 | ExpenseSyncBot | pm2 (`pm2-www-data.service`, Bun 1.2.17, user `www-data`), caddy | `/var/www/ExpenseSyncBot`, `/var/www/ExpenseSyncBot-stage` | `finbot*.mextner.com` → caddy `:80` | `bananapi-esb`, `bananapi-esb-qa` |
 
-Their former cron jobs are the `esb-*` and `hcb-*` timers. Every unit waits (a condition, not a failure) until its
+The shared [bot log policy](../bot-logging/README.md) owns logging: continuous native stream capture, logrotate for PM2, and one hourly retention timer. The former per-bot retention timers are disabled; their service names delegate to the common service. The other former cron jobs are the `esb-*` and `hcb-*` timers. Every unit waits (a condition, not a failure) until its
 bot's own files are on the board, so a fresh install converges before any bot is restored. Memory: the board has
 1.7 GB; the bot units and the Compose files cap their share, and every runner (with the jobs and deploys it runs, but
 not the containers a job starts) shares one `runners.slice` (`MemoryHigh=700M` for all of them together).
