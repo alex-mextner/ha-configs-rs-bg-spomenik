@@ -523,9 +523,9 @@ class Router:
 
     @callback
     def _mode_options_changed(self, entity_id: str, state: Any, old_state: Any) -> None:
-        if self._is_current_control(
-            entity_id, "cleaning_mode"
-        ) and old_state.attributes.get("options") != state.attributes.get("options"):
+        if old_state.attributes.get("options") != state.attributes.get(
+            "options"
+        ) and self._is_current_control(entity_id, "cleaning_mode"):
             self._schedule_control_check()
 
     @callback

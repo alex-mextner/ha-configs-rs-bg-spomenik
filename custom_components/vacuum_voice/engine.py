@@ -296,7 +296,15 @@ class Engine:
             self._set_status("dispatching", "Проверяю и отправляю команду.")
             dispatch = asyncio.create_task(self._dispatch(task, generation, context))
             dispatch.add_done_callback(self._dispatch_done)
-            await asyncio.shield(dispatch)
+            # Bound the caller independently of acknowledgements and job timers.
+            # The owned task keeps the robot lock until the physical call settles.
+            done, _ = await asyncio.wait({dispatch}, timeout=START_TIMEOUT)
+            if dispatch not in done:
+                fail(
+                    "dispatch_timeout",
+                    "Отправка команды не завершилась вовремя. Очередь остановлена.",
+                )
+            dispatch.result()
         except Exception as error:
             if generation == self.generation:
                 self.halt("Подготовка команды не завершена; очередь остановлена.")
