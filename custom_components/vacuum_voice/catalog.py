@@ -229,6 +229,16 @@ def _modes(get_state: Callable, mode_id: str | None) -> tuple[str, ...]:
     return tuple(key for key, option in MODE_OPTIONS.items() if option in options)
 
 
+def controls_ready(entries: list[Any], get_state: Callable, entry: Any) -> bool:
+    """Wait for usable global controls without swallowing map preflight failures."""
+    mode_id = related(entries, entry, "select", "cleaning_mode")
+    overrides = (("switch", "customized_cleaning"), ("select", "cleangenius"))
+    return bool(_modes(get_state, mode_id)) and all(
+        _override_off(entries, get_state, entry.device_id, domain, key)
+        for domain, key in overrides
+    )
+
+
 def _reason(  # noqa: PLR0913 - explicit registry/state boundary
     entries: list[Any],
     get_state: Callable,

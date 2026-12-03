@@ -24,7 +24,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .catalog import MODE_OPTIONS, build_catalog
+from .catalog import MODE_OPTIONS, build_catalog, controls_ready
 from .core import CleanTask, PlanError, Robot, fail, structured_task
 
 if TYPE_CHECKING:
@@ -205,4 +205,13 @@ class HABackend:
     def is_idle(self, entity_id: str) -> bool:
         """Check readiness separately from proof of successful completion."""
         state = self.hass.states.get(entity_id)
-        return bool(state and state.state in {"idle", "docked"})
+        if not state or state.state not in {"idle", "docked"}:
+            return False
+        registry = er.async_get(self.hass)
+        entry = registry.async_get(entity_id)
+        return bool(
+            entry
+            and controls_ready(
+                list(registry.entities.values()), self.hass.states.get, entry
+            )
+        )
