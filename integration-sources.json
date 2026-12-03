@@ -10,8 +10,12 @@
   },
   "home_generative_agent": {
     "submodule": "submodules/home-generative-agent",
-    "repository": "goruck/home-generative-agent",
-    "branch": "main"
+    "repository": "alex-mextner/home-generative-agent",
+    "branch": "compat/ha-memory-id-fixtures-239",
+    "protected_branch": "compat/ha-memory-id-fixtures-239",
+    "aliases": [
+      "goruck/home-generative-agent"
+    ]
   },
   "hacs": {
     "submodule": "submodules/hacs",

@@ -90,7 +90,7 @@ plain copies, and refuses to overwrite local patches.
 |---|---|---|---|
 | `submodules/dataplicity` | `custom_components/dataplicity` | `alex-mextner/Dataplicity` | protected branch `prod` |
 | `submodules/hacs` | `custom_components/hacs` | `alex-mextner/hacs-integration` | protected branch `local/hacs-frontend` |
-| `submodules/home-generative-agent` | `custom_components/home_generative_agent` | `goruck/home-generative-agent` | branch `main` |
+| `submodules/home-generative-agent` | `custom_components/home_generative_agent` | `alex-mextner/home-generative-agent` | protected branch `compat/ha-memory-id-fixtures-239` |
 | `submodules/hass-mcp-server` | `custom_components/mcp_server_http_transport` | `ganhammar/hass-mcp-server` | tag `v1.8.0` |
 | `submodules/HA-WiFi-Sensor-Tracker` | `custom_components/wifi_sensor_tracker` | `5a2v0/HA-WiFi-Sensor-Tracker` | tag `2.2.5` |
 | `submodules/xtend_tuya` | `custom_components/xtend_tuya` | `azerty9971/xtend_tuya` | tag `v4.4.7` |
@@ -103,7 +103,8 @@ plain copies, and refuses to overwrite local patches.
 - **Do not copy third-party code directly** into this repo. Always add it as a submodule.
 - `dataplicity` is a **patched fork** — maintained patches live in the protected `prod` branch.
   Never replace it with vanilla upstream without checking the patch delta.
-- `home_generative_agent` is tracked on upstream `goruck/home-generative-agent`.
+- `home_generative_agent` is tracked on `alex-mextner/home-generative-agent` at the
+  protected `compat/ha-memory-id-fixtures-239` branch.
   If local patches are needed, either fork upstream or patch here and push to the fork.
 - `ingress` (`hass-ingress-fork`) is a **local patched fork** of `lovelylain/hass_ingress`.
   Patches: removed donate button, removed header/title, added loading spinner CSS.
