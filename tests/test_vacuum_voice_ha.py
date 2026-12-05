@@ -79,7 +79,16 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             empty_map=False,
             temporary_map=False,
             pixel_type=FixtureMask(),
-            dimensions=SimpleNamespace(left=0, top=0, width=2, height=2, grid_size=50),
+            dimensions=SimpleNamespace(
+                left=0,
+                top=0,
+                original_left=0,
+                original_top=0,
+                offset=25,
+                width=2,
+                height=2,
+                grid_size=50,
+            ),
             segments={
                 1: SimpleNamespace(
                     unique_id="fixture-room", name="Кухня", visibility=True
@@ -87,10 +96,16 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             },
             rotation=0,
         )
+        self.native_status = SimpleNamespace(
+            selected_map=self.map_data, map_data_list={7: self.map_data}
+        )
         self.hass.data["dreame_vacuum"] = {
             entry.entry_id: SimpleNamespace(
                 device=SimpleNamespace(
-                    status=SimpleNamespace(map_data_list={7: self.map_data})
+                    status=self.native_status,
+                    capability=SimpleNamespace(
+                        lidar_navigation=True, object_shift=False
+                    ),
                 )
             )
         }
@@ -293,6 +308,35 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         response = await self.call("clean", data)
         self.assertFalse(response["ok"])
         self.assertEqual(response["code"], "stale_map")
+        self.assertTrue(all(call[0] == "select" for call in self.calls))
+
+    async def test_native_map_selection_change_rejects_a_stale_ha_entity(self) -> None:
+        async def changed_selection(call) -> None:
+            entity_id = call.data["entity_id"]
+            self.calls.append((call.domain, call.service, dict(call.data)))
+            self.hass.states.async_set(
+                entity_id,
+                call.data["option"],
+                dict(self.hass.states.get(entity_id).attributes),
+            )
+            self.native_status.selected_map = SimpleNamespace(map_id=8)
+
+        self.hass.services.async_register("select", "select_option", changed_selection)
+        response = await self.call(
+            "clean",
+            {
+                "robot_entity_id": self.ids["vacuum"],
+                "cleaning_mode": "vacuum_only",
+                "target_type": "all",
+                "dry_run": False,
+            },
+        )
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["code"], "not_ready")
+        self.assertEqual(
+            self.hass.states.get(self.ids["vacuum"]).attributes["selected_map_id"], 7
+        )
+        self.assertTrue(self.calls)
         self.assertTrue(all(call[0] == "select" for call in self.calls))
 
     async def test_power_permissions_cover_selector_and_preserve_original_context(
