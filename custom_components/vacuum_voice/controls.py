@@ -145,7 +145,8 @@ def _metadata(entry: Any, state: Any, spec: tuple[str, str, str]) -> dict[str, A
         "kind": kind,
         "key": key,
         "state": state.state,
-        "available": state.state not in {"unknown", "unavailable"},
+        "available": state.state != "unavailable"
+        and (state.state != "unknown" or kind == "button"),
     }
     if kind == "select":
         item["options"] = [

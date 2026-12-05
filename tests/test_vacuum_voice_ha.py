@@ -176,6 +176,62 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             "vacuum_voice", service, data, blocking=True, return_response=True
         )
 
+    async def test_voice_package_service_prepares_metadata_without_installing(
+        self,
+    ) -> None:
+        from homeassistant.core import Context
+
+        router = self.hass.data["vacuum_voice"]
+        self.assertFalse(router.snapshot()["robots"][0]["voice_pack"]["supported"])
+        install = AsyncMock()
+        self.hass.services.async_register(
+            "dreame_vacuum", "vacuum_install_voice_pack", install
+        )
+        self.hass.states.async_set(
+            self.ids["vacuum"],
+            "docked",
+            {"selected_map_id": 7, "voice_packet_id": "EN"},
+        )
+        user = SimpleNamespace(
+            is_active=True,
+            is_admin=True,
+            permissions=SimpleNamespace(check_entity=Mock(return_value=True)),
+        )
+        self.hass.auth = SimpleNamespace(async_get_user=AsyncMock(return_value=user))
+        capability = router.snapshot()["robots"][0]["voice_pack"]
+        self.assertTrue(capability["supported"])
+        self.assertEqual(capability["current_language"], "EN")
+        self.assertEqual(capability["compatibility"], "unverified")
+        package = {
+            "url": "https://example.org/voice.tar.gz",
+            "lang_id": "EN",
+            "filename": "voice.tar.gz",
+            "md5": "a" * 32,
+            "size": 123,
+            "compatibility": "unverified",
+        }
+        with patch(
+            "custom_components.vacuum_voice.voice_packs.fetch_package",
+            AsyncMock(return_value=package),
+        ) as fetch:
+            response = await self.hass.services.async_call(
+                "vacuum_voice",
+                "prepare_voice_pack",
+                {
+                    "robot_entity_id": self.ids["vacuum"],
+                    "url": package["url"],
+                    "lang_id": "EN",
+                },
+                blocking=True,
+                return_response=True,
+                context=Context(user_id="owner"),
+            )
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["package"], package)
+        fetch.assert_awaited_once_with(package["url"], "EN")
+        install.assert_not_awaited()
+        self.assertEqual(self.calls, [])
+
     async def test_suction_is_optional_and_confirmed_before_native_launch(self) -> None:
         data = {
             "robot_entity_id": self.ids["vacuum"],
@@ -322,6 +378,47 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(dry["ok"])
         self.assertEqual(self.calls[0][2]["option"], "sweeping")
         self.assertEqual(self.calls[1][1], "vacuum_clean_segment")
+
+    async def test_authenticated_voice_preview_preserves_room_without_dispatch(
+        self,
+    ) -> None:
+        from custom_components.vacuum_voice.dialogs import Dialogs
+
+        router = self.hass.data["vacuum_voice"]
+        published = Mock()
+        router.listeners.add(published)
+        router.dialogs = Dialogs(
+            "test-skill",
+            {"owner"},
+            router.voice,
+            catalog=router.backend.catalog,
+            on_update=router.publish,
+        )
+        payload = {
+            "version": "1.0",
+            "session": {
+                "skill_id": "test-skill",
+                "session_id": "preview",
+                "message_id": 1,
+                "new": True,
+                "user": {"user_id": "owner"},
+            },
+            "request": {
+                "type": "SimpleUtterance",
+                "command": "сухую уборку в кухне",
+                "original_utterance": "Попроси Бориса сделать проверку команды сухую уборку в кухне",
+            },
+        }
+        response = await router.dialogs.handle(payload)
+        self.assertIn("Уборка не запущена", response["response"]["text"])
+        self.assertEqual(self.calls, [])
+        observed = router.snapshot()["last_voice_request"]
+        self.assertTrue(observed["preview"])
+        self.assertEqual(list(observed["plan"][0]["segments"]), [1])
+        self.assertEqual(observed["status"], "complete")
+        self.assertNotIn("user_id", observed)
+        self.assertNotIn("session_id", observed)
+        self.assertTrue(published.called)
 
     async def test_named_activation_reaches_real_status_and_queue_cancel(self) -> None:
         from custom_components.vacuum_voice.dialogs import Dialogs
