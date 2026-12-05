@@ -1,0 +1,133 @@
+{
+  "at": "2026-12-05T02:46:31.591794+00:00",
+  "project": "ha-configs",
+  "batch": "ha-source-seven",
+  "source_archive_ref": "refs/heads/archive/odroid-worktrees-20261205",
+  "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+  "worktree_copies_removed": 7,
+  "copied_gitdirs_removed": 0,
+  "regular_files_verified": 11629,
+  "symlink_targets_verified": 101,
+  "verified_bytes": 270967068,
+  "source_ids": [
+    "4c23c7c72408",
+    "4c3c9c5e81db",
+    "894d128e34a5",
+    "b698ec3c8660",
+    "c82517c52377",
+    "deedcbf4ad9a",
+    "f0c1b3bed153"
+  ],
+  "removed": [
+    {
+      "path": "/mnt/wd500/home-offload/work/ha-physical-desktop",
+      "source_id": "4c3c9c5e81db",
+      "source_inode": 8922212,
+      "files": 375,
+      "directories": 74,
+      "completed_at": "2026-12-05T02:46:24.522804+00:00"
+    },
+    {
+      "path": "/mnt/wd500/home-offload/work/ha-desktop-integration-deploy",
+      "source_id": "f0c1b3bed153",
+      "source_inode": 8922211,
+      "files": 5567,
+      "directories": 337,
+      "completed_at": "2026-12-05T02:46:25.382518+00:00"
+    },
+    {
+      "path": "/mnt/wd500/home-offload/work/ha-verified-delivery",
+      "source_id": "deedcbf4ad9a",
+      "source_inode": 8922214,
+      "files": 671,
+      "directories": 95,
+      "completed_at": "2026-12-05T02:46:25.526469+00:00"
+    },
+    {
+      "path": "/mnt/wd500/home-offload/work/ha-sidebar-updates",
+      "source_id": "b698ec3c8660",
+      "source_inode": 8922213,
+      "files": 3275,
+      "directories": 311,
+      "completed_at": "2026-12-05T02:46:26.008071+00:00"
+    },
+    {
+      "path": "/mnt/wd500/home-offload/work/ha-desktop-clipboard-lock",
+      "source_id": "c82517c52377",
+      "source_inode": 8922210,
+      "files": 416,
+      "directories": 75,
+      "completed_at": "2026-12-05T02:46:26.076154+00:00"
+    },
+    {
+      "path": "/mnt/wd500/home-offload/xp/ha-tinyprint-config/.worktrees/ui-copy-cleanup",
+      "source_id": "894d128e34a5",
+      "source_inode": 9056951,
+      "files": 366,
+      "directories": 70,
+      "completed_at": "2026-12-05T02:46:26.186089+00:00"
+    },
+    {
+      "path": "/mnt/wd500/home-offload/xp/ha-tinyprint-config/.worktrees/ha-startup-finish",
+      "source_id": "4c23c7c72408",
+      "source_inode": 9056950,
+      "files": 1060,
+      "directories": 150,
+      "completed_at": "2026-12-05T02:46:26.322062+00:00"
+    }
+  ],
+  "filesystem_before": {
+    "at": "2026-12-05T02:45:37.043777+00:00",
+    "path": "/mnt/wd500",
+    "available_bytes": 68521844736,
+    "free_bytes": 93543960576
+  },
+  "filesystem_after": {
+    "at": "2026-12-05T02:46:31.456016+00:00",
+    "path": "/mnt/wd500",
+    "available_bytes": 68825120768,
+    "free_bytes": 93847236608
+  },
+  "observed_available_byte_change_including_concurrent_host_activity": 303276032,
+  "primary_checkout_and_common_objects_removed": false,
+  "retained_original_common_store_dependencies": [
+    {
+      "path": "/mnt/wd500/home-offload/xp/ha-tinyprint-config/.git",
+      "project": "ha-configs",
+      "source_ids": [
+        "894d128e34a5",
+        "4c23c7c72408"
+      ],
+      "reason": "Approved retained original full common-store dependency; exclude entire primary backup repository metadata from this source deletion pass.",
+      "signature": {
+        "device": 2081,
+        "inode": 9056393,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1792866105447980904,
+        "ctime_ns": 1793550711041430758,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 9,
+        "kind": "directory"
+      },
+      "observed_signature": {
+        "device": 2081,
+        "inode": 9056393,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1792866105447980904,
+        "ctime_ns": 1793550711041430758,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 9,
+        "kind": "directory"
+      },
+      "no_store_content_read": true,
+      "retained_outside_deletion_roots": true
+    }
+  ],
+  "history_upload_scope": "none",
+  "opaque_files_moved": 0,
+  "opaque_retention_dependencies": []
+}

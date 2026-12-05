@@ -1,0 +1,48 @@
+{
+  "source_id": "25a2ae8b7cfa",
+  "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+  "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/scripts/__pycache__",
+  "relative": "scripts/__pycache__",
+  "signature": {
+    "device": 2081,
+    "inode": 9055973,
+    "mode": 509,
+    "bytes": 4096,
+    "mtime_ns": 1793128458797765193,
+    "ctime_ns": 1793550709838443160,
+    "uid": 1000,
+    "gid": 1000,
+    "nlink": 2,
+    "kind": "directory"
+  },
+  "directories": [],
+  "files": [
+    {
+      "device": 2081,
+      "inode": 9057109,
+      "mode": 436,
+      "bytes": 34751,
+      "mtime_ns": 1793128458797765193,
+      "ctime_ns": 1793550709836928998,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "wakeword_noise_watchdog.cpython-314.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9057104,
+      "mode": 436,
+      "bytes": 51910,
+      "mtime_ns": 1793128458787552648,
+      "ctime_ns": 1793550709835832358,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "wakeword_channel0_tee.cpython-314.pyc"
+    }
+  ],
+  "errors": []
+}
