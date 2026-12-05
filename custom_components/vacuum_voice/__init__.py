@@ -35,6 +35,7 @@ from homeassistant.helpers.service import async_register_admin_service
 
 from .backend import MODE_OPTIONS, HABackend
 from .catalog import busy_control_is_expected, related
+from .controls import settings_entities
 from .core import (
     CANCEL_COMMANDS,
     MAX_STEPS,
@@ -62,6 +63,15 @@ ROBOT_SCHEMA = vol.Schema(
         vol.Optional("map_entity_id"): cv.entity_id,
         vol.Optional("saved_map_id"): vol.Coerce(str),
         vol.Optional("room_aliases", default=dict): {vol.Any(str, int): STRINGS},
+        vol.Optional("maps", default=dict): {
+            vol.Coerce(str): {
+                vol.Required("floor_id"): cv.string,
+                vol.Optional("room_areas", default=dict): {vol.Coerce(str): cv.string},
+                vol.Optional("room_aliases", default=dict): {
+                    vol.Any(str, int): STRINGS
+                },
+            }
+        },
         vol.Optional("zones", default=dict): {
             cv.string: {
                 vol.Required("name"): cv.string,
@@ -100,6 +110,7 @@ TASK_FIELDS = {
     vol.Optional("segments"): [int],
     vol.Optional("zone"): list,
     vol.Optional("expected_map_id"): cv.string,
+    vol.Optional("suction_level"): cv.string,
 }
 TASK_SCHEMA = vol.Schema(TASK_FIELDS)
 TEXT_FIELDS = {vol.Required("text"): cv.string}
@@ -170,6 +181,7 @@ class Router:
             "map",
             "map_0",
             "cleaning_mode",
+            "suction_level",
             "customized_cleaning",
             "cleangenius",
             "cleaning_history",
@@ -184,6 +196,9 @@ class Router:
                 or any(entry.unique_id.endswith(f"_{key}") for key in keys)
             )
         }
+        self.watched.update(
+            settings_entities(er.async_get(self.hass).entities.values())
+        )
         self.watched.update(
             value["map_entity_id"]
             for value in self.backend.robots.values()
@@ -271,6 +286,7 @@ class Router:
                     record["target_type"],
                     segments=record.get("segments"),
                     zone=record.get("zone"),
+                    suction_level=record.get("suction_level"),
                 )
                 expected = record.get("expected_map_id")
                 if (task.target_type == "zone" and not expected) or (
@@ -471,6 +487,22 @@ class Router:
         )
 
     @callback
+    def _suction_matches_expected(self, owner: Any) -> bool:
+        current = self.engine.current
+        if current.suction_level is None:
+            return True
+        registry = er.async_get(self.hass)
+        entity_id = related(
+            registry.entities.values(), owner, "select", "suction_level"
+        )
+        state = self.hass.states.get(entity_id) if entity_id else None
+        return bool(
+            state
+            and state.state == current.suction_level
+            and current.suction_level in state.attributes.get("options", ())
+        )
+
+    @callback
     def _raw_control_intervention(self) -> None:
         """Recheck hidden controls even when the vacuum's state string is unchanged."""
         current = self.engine.current
@@ -483,6 +515,9 @@ class Router:
         owner = registry.async_get(current.robot_entity_id)
         if not owner:
             self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+            return
+        if not self._suction_matches_expected(owner):
+            self.engine.halt("Мощность изменена вручную. Очередь остановлена.")
             return
         for domain, key in (
             ("select", "cleaning_mode"),
@@ -529,6 +564,19 @@ class Router:
             self._schedule_control_check()
 
     @callback
+    def _suction_transition(self, entity_id: str, state: Any) -> bool:
+        current = self.engine.current
+        if current.suction_level is None or not self._is_current_control(
+            entity_id, "suction_level"
+        ):
+            return False
+        if state.state != current.suction_level:
+            self.engine.halt("Мощность изменена вручную. Очередь остановлена.")
+        else:
+            self._schedule_control_check()
+        return True
+
+    @callback
     def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
         """Preserve explicit changes; settle only native availability transitions."""
         current = self.engine.current
@@ -536,6 +584,8 @@ class Router:
             return
         if entity_id == current.robot_entity_id:
             self._schedule_control_check()
+            return
+        if self._suction_transition(entity_id, state):
             return
         if old_state and old_state.state == state.state:
             self._mode_options_changed(entity_id, state, old_state)

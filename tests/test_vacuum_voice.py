@@ -602,6 +602,28 @@ class PlannerTests(unittest.TestCase):
                 zone=[[10, 0, 1, 1]],
             )
 
+    def test_optional_suction_is_validated_against_native_selector_options(
+        self,
+    ) -> None:
+        robot = replace(self.robots[0], suction_levels=("quiet", "standard", "turbo"))
+        task = self.core.structured_task(
+            (robot,), robot.entity_id, "vacuum_only", "all", suction_level="quiet"
+        )
+        self.assertEqual(task.suction_level, "quiet")
+        for value in ("silent", "max", "", 1):
+            with (
+                self.subTest(value=value),
+                self.assertRaises(self.core.PlanError) as error,
+            ):
+                self.core.structured_task(
+                    (robot,), robot.entity_id, "vacuum_only", "all", suction_level=value
+                )
+            self.assertEqual(error.exception.code, "suction_unavailable")
+        unchanged = self.core.structured_task(
+            (robot,), robot.entity_id, "vacuum_only", "all"
+        )
+        self.assertIsNone(unchanged.suction_level)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -123,7 +123,7 @@ visible in the queue state. Refusals contain `ok: false`, `code` and `message`.
 | `vacuum_voice.plan` | `text`; always a dry run. |
 | `vacuum_voice.execute` | `text`; checks the whole plan before dispatch. |
 | `vacuum_voice.catalog` | Current robots, room IDs, zones, map identity and readiness. |
-| `vacuum_voice.clean` | `robot_entity_id`, `cleaning_mode`, `target_type`; optional `segments` or `zone`, `expected_map_id`, `dry_run`. |
+| `vacuum_voice.clean` | `robot_entity_id`, `cleaning_mode`, `target_type`; optional `segments` or `zone`, `expected_map_id`, `suction_level`, `dry_run`. |
 | `vacuum_voice.start_queue` | `tasks`, each using the structured clean fields; `dry_run` defaults to `true`. All tasks are validated together. |
 | `vacuum_voice.cancel` | Optional `robot_entity_id`; cancels the owned queue and waits for already-issued service calls to settle. |
 
@@ -226,11 +226,70 @@ Per robot it accepts:
 - `saved_map_id`: optional stable saved-map identity; require this when aliases
   refer to IDs from one map, because camera slots can be reused.
 - `room_aliases`: a mapping from real current-map room IDs to lists of aliases.
+- `maps`: a mapping from native saved-map IDs to an existing HA `floor_id`,
+  `room_areas` (native segment ID to HA area ID), and optional map-specific
+  `room_aliases`. An area binding is used only on its exact configured floor.
 - `zones`: named entries with `name`, optional `aliases`, `zone` rectangles and
   mandatory `map_id` matching the catalog's underlying `source_map_id`.
 
 Names and aliases supplement current map data. They cannot introduce nonexistent
 rooms. Named rectangles for a different saved map are not exposed.
+
+### Exact map geometry and Home Assistant area bindings
+
+The dashboard reads the pinned Dreame camera's authenticated saved-map JSON
+endpoint. Its run-length layers contain the actual 50 mm cells for this robot;
+room bounding boxes are never used as selectable regions. The frontend traces
+cell boundaries, keeps holes and separate components, and removes only collinear
+vertices. Native wall layers are rendered separately from room segmentation.
+One label is placed inside each real segment and uses its bound HA area's current
+name. There is no baked camera label under an additional overlay.
+
+The catalog fingerprints the registry-bound Dreame coordinator's already-cached
+saved-map uint8 mask, dimensions, rotation and segment identities. The frontend
+checks the exact mask SHA-256 before exposing targets. The loader caches geometry
+by the catalog map identity and makes no polling request. Every launch still
+checks that identity after each awaited preparation step; a new cell layout,
+remap or selected map invalidates an existing plan even if bounding boxes stayed
+unchanged. Rendering the map does not select it or trigger a robot map update.
+
+Explicit area bindings are persistent configuration, for example:
+
+```yaml
+robots:
+  vacuum.example:
+    saved_map_id: "7"
+    maps:
+      "7":
+        floor_id: ground_floor
+        room_areas:
+          "1": living_room
+          "2": bathroom
+```
+
+Without an explicit binding, a native name or configured alias binds only when
+it matches exactly one HA area name/alias on the same known floor. Ambiguous,
+missing or cross-floor bindings remain visible as unbound metadata; they never
+invent a robot segment. HA registry updates refresh display names and aliases.
+A HA area without its own robot segment cannot be dispatched as a distinct room.
+
+### Native power and settings
+
+A structured task may include `suction_level`, chosen from that robot's current
+catalog `suction_levels`. These are exact options from its global Dreame selector.
+The vacuum `fan_speed_list` is exposed separately: `silent` and `quiet` are not
+assumed to be interchangeable. Omission preserves the existing power setting.
+Chosen power is permission-checked, applied after cleaning mode, acknowledged and
+rechecked with the current map before launch. A manual power change stops the
+remaining owned plan. Both selector waits remain inside the existing 30-second
+start deadline and retain the caller's HA context.
+
+The catalog also publishes metadata for registered global native settings,
+including their current availability, options and numeric ranges. Segment
+selectors cannot impersonate global controls. The dashboard uses ordinary HA
+services for explicit user edits; the integration does not provide an arbitrary
+service-dispatch endpoint. Missing mops are reported only from a known false
+`mop_pad` attribute, independently of other reasons for unavailable wet cleaning.
 
 Add a `dialogs` block only after the dedicated private skill is created:
 

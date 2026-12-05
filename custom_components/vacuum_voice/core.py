@@ -41,6 +41,10 @@ class Room:
     id: int
     name: str
     aliases: tuple[str, ...] = ()
+    source_name: str = ""
+    area_id: str | None = None
+    floor_id: str | None = None
+    binding_status: str = "unbound"
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,20 @@ class Robot:
     available: bool = True
     ready: bool = False
     reason: str = ""
+    floor_id: str | None = None
+    map_name: str = ""
+    maps: tuple[dict[str, Any], ...] = ()
+    map_data_url: str | None = None
+    map_mask: dict[str, Any] | None = None
+    suction_entity_id: str | None = None
+    suction_levels: tuple[str, ...] = ()
+    suction_level: str | None = None
+    fan_speeds: tuple[str, ...] = ()
+    controls: tuple[dict[str, Any], ...] = ()
+    model: str = ""
+    mop_pad_installed: bool | None = None
+    wet_unavailable_reason: str | None = None
+    voice_pack: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +104,7 @@ class CleanTask:
     zone: tuple[tuple[int, int, int, int], ...] = ()
     map_id: str | None = None
     label: str = ""
+    suction_level: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Return the service-response and dashboard representation."""
@@ -220,6 +239,13 @@ def _check_available_mode(robot: Robot, cleaning_mode: str) -> None:
         )
 
 
+def _check_suction(robot: Robot, suction_level: Any) -> None:
+    if suction_level is not None and (
+        not isinstance(suction_level, str) or suction_level not in robot.suction_levels
+    ):
+        fail("suction_unavailable", "Выбранная мощность сейчас недоступна.")
+
+
 def structured_task(  # noqa: PLR0913 - explicit service contract
     robots: tuple[Robot, ...],
     robot_entity_id: str,
@@ -228,12 +254,14 @@ def structured_task(  # noqa: PLR0913 - explicit service contract
     *,
     segments: Any = None,
     zone: Any = None,
+    suction_level: str | None = None,
 ) -> CleanTask:
     """Validate UI/service selections using exactly the voice planner's catalog."""
     robot = next((r for r in robots if r.entity_id == robot_entity_id), None)
     if robot is None:
         fail("unknown_robot", "Этот пылесос не найден.")
     _check_available_mode(robot, cleaning_mode)
+    _check_suction(robot, suction_level)
     if target_type not in ("all", "segments", "zone"):
         fail("invalid_target", "Неизвестный тип уборки.")
     if (target_type != "segments" and segments) or (target_type != "zone" and zone):
@@ -255,6 +283,7 @@ def structured_task(  # noqa: PLR0913 - explicit service contract
         area,
         robot.map_id,
         f"{robot.name}: {label}",
+        suction_level,
     )
 
 

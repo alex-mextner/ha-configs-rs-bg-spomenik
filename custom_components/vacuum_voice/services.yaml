@@ -56,6 +56,10 @@ clean:
     zone:
       selector:
         object:
+    suction_level:
+      description: Необязательная мощность из suction_levels текущего каталога.
+      selector:
+        text:
     expected_map_id:
       selector:
         text:

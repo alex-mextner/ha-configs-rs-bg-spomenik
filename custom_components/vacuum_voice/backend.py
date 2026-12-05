@@ -26,6 +26,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .catalog import MODE_OPTIONS, build_catalog, controls_ready
 from .core import CleanTask, PlanError, Robot, fail, structured_task
+from .map_identity import saved_map_identity
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -43,26 +44,54 @@ class HABackend:
     @callback
     def catalog(self) -> tuple[Robot, ...]:
         """Read current registries and state; never persist a stale room lookup."""
+        registry = er.async_get(self.hass)
+        coordinators = self.hass.data.get("dreame_vacuum", {})
+        identities = {}
+        for entry in registry.entities.values():
+            if entry.domain != "vacuum" or entry.platform != "dreame_vacuum":
+                continue
+            state = self.hass.states.get(entry.entity_id)
+            identity = saved_map_identity(
+                coordinators.get(entry.config_entry_id),
+                state.attributes.get("selected_map_id") if state else None,
+            )
+            if identity:
+                identities[entry.entity_id] = identity
         return build_catalog(
-            er.async_get(self.hass).entities.values(),
+            registry.entities.values(),
             self.hass.states.get,
             dr.async_get(self.hass).devices,
             ar.async_get(self.hass).areas,
             fr.async_get(self.hass).floors,
             config=self.robots,
+            map_identities=identities,
         )
 
-    async def authorize(self, tasks: list[CleanTask], context: Context | None) -> None:
-        """Apply HA entity permissions to the entire plan, including mode controls."""
-        if context is None or context.user_id is None:
-            return  # Trusted HA automations and our separately authenticated skill.
-        user = await self.hass.auth.async_get_user(context.user_id)
+    @callback
+    def _permission_targets(self, tasks: list[CleanTask]) -> set[str]:
+        """Include only registry-bound controls this plan will actually change."""
         targets = {task.robot_entity_id for task in tasks}
         targets.update(
             robot.mode_entity_id
             for robot in self.catalog()
             if robot.entity_id in targets and robot.mode_entity_id
         )
+        powered = {
+            task.robot_entity_id for task in tasks if task.suction_level is not None
+        }
+        targets.update(
+            robot.suction_entity_id
+            for robot in self.catalog()
+            if robot.entity_id in powered and robot.suction_entity_id
+        )
+        return targets
+
+    async def authorize(self, tasks: list[CleanTask], context: Context | None) -> None:
+        """Apply HA entity permissions to the entire plan, including mode controls."""
+        if context is None or context.user_id is None:
+            return  # Trusted HA automations and our separately authenticated skill.
+        user = await self.hass.auth.async_get_user(context.user_id)
+        targets = self._permission_targets(tasks)
         if (
             user is None
             or not user.is_active
@@ -93,6 +122,7 @@ class HABackend:
             task.target_type,
             segments=task.segments,
             zone=task.zone,
+            suction_level=task.suction_level,
         )
         domain, service, _ = self._service(task)
         if not self.hass.services.has_service(
@@ -117,6 +147,54 @@ class HABackend:
             )
         return "vacuum", "start", {}
 
+    async def _set_control(  # noqa: PLR0913 - control confirmation boundary
+        self,
+        entity_id: str,
+        target: str,
+        task: CleanTask,
+        valid: Callable[[], bool],
+        *,
+        context: Context | None,
+        control: str,
+    ) -> None:
+        """Confirm one native selector under the engine's existing start deadline."""
+        confirmed = asyncio.Event()
+
+        @callback
+        def changed(_event: Any) -> None:
+            state = self.hass.states.get(entity_id)
+            if state and state.state == target:
+                confirmed.set()
+
+        unsubscribe = async_track_state_change_event(self.hass, [entity_id], changed)
+        try:
+            if not valid():
+                fail("cancelled", "Очередь отменена до запуска.")
+            self.preflight(task)
+            await self.hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": entity_id, "option": target},
+                blocking=True,
+                context=context,
+            )
+            changed(None)
+            try:
+                await asyncio.wait_for(confirmed.wait(), MODE_CONFIRM_TIMEOUT)
+            except TimeoutError as error:
+                message = (
+                    "Режим уборки не подтвержден; запуск отменен."
+                    if control == "mode"
+                    else "Мощность не подтверждена; запуск отменен."
+                )
+                code = f"{control}_unconfirmed"
+                raise PlanError(code, message) from error
+            if not valid():
+                fail("cancelled", "Очередь отменена до запуска.")
+            self.preflight(task)
+        finally:
+            unsubscribe()
+
     async def dispatch(
         self,
         task: CleanTask,
@@ -124,46 +202,33 @@ class HABackend:
         *,
         context: Context | None = None,
     ) -> None:
-        """Confirm mode and revalidate after awaits before issuing a start."""
+        """Confirm chosen mode/power and revalidate after awaits before start."""
         await self.authorize([task], context)
         self.preflight(task)
         robot = next(
             robot for robot in self.catalog() if robot.entity_id == task.robot_entity_id
         )
         target = MODE_OPTIONS[task.cleaning_mode]
-        confirmed = asyncio.Event()
-
-        @callback
-        def mode_changed(_event: Any) -> None:
-            state = self.hass.states.get(robot.mode_entity_id)
-            if state and state.state == target:
-                confirmed.set()
-
-        unsubscribe = async_track_state_change_event(
-            self.hass, [robot.mode_entity_id], mode_changed
-        )
         try:
-            if not valid():
-                msg = "cancelled"
-                raise PlanError(msg, "Очередь отменена до запуска.")
-            await self.hass.services.async_call(
-                "select",
-                "select_option",
-                {"entity_id": robot.mode_entity_id, "option": target},
-                blocking=True,
+            await self._set_control(
+                robot.mode_entity_id,
+                target,
+                task,
+                valid,
                 context=context,
+                control="mode",
             )
-            mode_changed(None)
-            try:
-                await asyncio.wait_for(confirmed.wait(), MODE_CONFIRM_TIMEOUT)
-            except TimeoutError as error:
-                msg = "mode_unconfirmed"
-                raise PlanError(
-                    msg, "Режим уборки не подтвержден; запуск отменен."
-                ) from error
+            if task.suction_level is not None:
+                await self._set_control(
+                    robot.suction_entity_id,
+                    task.suction_level,
+                    task,
+                    valid,
+                    context=context,
+                    control="suction",
+                )
             if not valid():
-                msg = "cancelled"
-                raise PlanError(msg, "Очередь отменена до запуска.")
+                fail("cancelled", "Очередь отменена до запуска.")
             self.preflight(task)
             mode = self.hass.states.get(robot.mode_entity_id)
             if not mode or mode.state != target:
@@ -171,6 +236,13 @@ class HABackend:
                     "mode_changed",
                     "Режим изменился перед запуском. Уборка не запущена.",
                 )
+            if task.suction_level is not None:
+                suction = self.hass.states.get(robot.suction_entity_id)
+                if not suction or suction.state != task.suction_level:
+                    fail(
+                        "suction_changed",
+                        "Мощность изменилась перед запуском. Уборка не запущена.",
+                    )
             domain, service, data = self._service(task)
             await self.hass.services.async_call(
                 domain,
@@ -185,8 +257,6 @@ class HABackend:
                 msg,
                 "Пылесос отклонил команду. Проверьте его состояние в Home Assistant.",
             ) from error
-        finally:
-            unsubscribe()
 
     @callback
     def history(self, entity_id: str) -> dict[str, Any]:
