@@ -8,6 +8,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .controls import native_controls
 from .core import CleanTask, PlanError, Robot, Room, Zone, rectangles
 
 if TYPE_CHECKING:
@@ -105,7 +106,9 @@ def _floor_aliases(floor: Any) -> tuple[str, ...]:
     return _names(aliases)
 
 
-def _map(camera: Any, vacuum: Any) -> tuple[str | None, str | None, dict[Any, Any]]:
+def _map(
+    camera: Any, vacuum: Any, mask_revision: str | None = None
+) -> tuple[str | None, str | None, dict[Any, Any]]:
     if not camera or camera.state in BAD_STATES or not vacuum:
         return None, None, {}
     selected = vacuum.attributes.get("selected_map_id")
@@ -124,33 +127,66 @@ def _map(camera: Any, vacuum: Any) -> tuple[str | None, str | None, dict[Any, An
     geometry = {
         str(key): {
             field: value.get(field)
-            for field in ("name", "x0", "y0", "x1", "y1", "x", "y", "center")
+            for field in (
+                "name",
+                "unique_id",
+                "visibility",
+                "x0",
+                "y0",
+                "x1",
+                "y1",
+                "x",
+                "y",
+                "center",
+            )
             if field in value
         }
         for key, value in rooms.items()
         if isinstance(value, dict)
     }
     fingerprint = hashlib.sha256(
-        json.dumps([str(source), geometry], sort_keys=True, ensure_ascii=False).encode()
+        json.dumps(
+            [str(source), geometry, mask_revision], sort_keys=True, ensure_ascii=False
+        ).encode()
     ).hexdigest()[:16]
     return f"{source}:{fingerprint}", str(source), rooms
 
 
-def _area_aliases(
-    areas: Mapping[str, Any], floor_id: str | None, name: str
-) -> list[str]:
-    return [
-        alias
-        for area in areas.values()
-        if area.floor_id == floor_id and area.name.casefold() == name.casefold()
-        for alias in (area.aliases or ())
+def _bound_area(
+    areas: Mapping[str, Any],
+    floor_id: str | None,
+    names: tuple[str, ...],
+    explicit: str | None,
+) -> tuple[str | None, str]:
+    """Use an explicit saved-map binding, or one exact alias match on its floor."""
+    if explicit is not None:
+        area = areas.get(explicit)
+        return (
+            (explicit, "bound")
+            if area and floor_id and area.floor_id == floor_id
+            else (None, "invalid")
+        )
+    if not floor_id:
+        return None, "unbound"
+    wanted = {name.casefold() for name in names}
+    found = [
+        area_id
+        for area_id, area in areas.items()
+        if area.floor_id == floor_id
+        and wanted.intersection(
+            name.casefold() for name in _names([area.name, *(area.aliases or ())])
+        )
     ]
+    if len(found) == 1:
+        return found[0], "bound"
+    return None, "ambiguous" if found else "unbound"
 
 
-def _room(
+def _room(  # noqa: PLR0913, PLR0917 - explicit map/area binding boundary
     segment_id: Any,
     value: Any,
     aliases: dict,
+    bindings: dict,
     areas: Mapping[str, Any],
     floor_id: str | None,
 ) -> Room | None:
@@ -158,16 +194,32 @@ def _room(
         not str(segment_id).isdigit()
         or not isinstance(value, dict)
         or value.get("visibility") is False
+        or value.get("visibility") == "Hidden"
     ):
         return None
     name = value.get("name")
     if not isinstance(name, str) or not name.strip():
         return None
-    names = [
-        *aliases.get(str(segment_id), aliases.get(int(segment_id), [])),
-        *_area_aliases(areas, floor_id, name),
-    ]
-    return Room(int(segment_id), name, _names(names))
+    names = _names(
+        [name, *aliases.get(str(segment_id), aliases.get(int(segment_id), []))]
+    )
+    explicit = bindings.get(str(segment_id), bindings.get(int(segment_id)))
+    area_id, binding_status = _bound_area(areas, floor_id, names, explicit)
+    area = areas.get(area_id)
+    display_name = area.name if area else name
+    return Room(
+        int(segment_id),
+        display_name,
+        tuple(
+            alias
+            for alias in _names([*names, *(area.aliases or ())] if area else names)
+            if alias != display_name
+        ),
+        source_name=name,
+        area_id=area_id,
+        floor_id=floor_id,
+        binding_status=binding_status,
+    )
 
 
 def _rooms(
@@ -178,10 +230,58 @@ def _rooms(
 ) -> tuple[Room, ...]:
     result = []
     for segment_id, value in raw.items():
-        room = _room(segment_id, value, config.get("room_aliases", {}), areas, floor_id)
+        room = _room(
+            segment_id,
+            value,
+            config.get("room_aliases", {}),
+            config.get("room_areas", {}),
+            areas,
+            floor_id,
+        )
         if room:
             result.append(room)
     return tuple(result)
+
+
+def _map_choices(
+    vacuum: Any, override: dict[str, Any], floors: Mapping[str, Any], map_id: str | None
+) -> tuple[dict[str, Any], ...]:
+    """List real robot maps; viewing another floor never selects it on the robot."""
+    attrs = vacuum.attributes if vacuum else {}
+    selected = str(attrs.get("selected_map_id"))
+    result = []
+    for value in attrs.get("maps", []):
+        if not isinstance(value, dict) or value.get("id") is None:
+            continue
+        source = str(value["id"])
+        binding = override.get("maps", {}).get(source, {})
+        floor_id = binding.get("floor_id")
+        floor = floors.get(floor_id)
+        is_selected = source == selected
+        result.append(
+            {
+                "source_map_id": source,
+                "name": value.get("name") or source,
+                "floor_id": floor_id if floor else None,
+                "floor": floor.name if floor else "",
+                "selected": is_selected,
+                "available": is_selected and bool(map_id),
+                "reason": ""
+                if is_selected
+                else "Выберите карту в приложении пылесоса.",
+            }
+        )
+    return tuple(result)
+
+
+def _suction(
+    get_state: Callable, entity_id: str | None
+) -> tuple[tuple[str, ...], str | None]:
+    state = get_state(entity_id) if entity_id else None
+    if not state or state.state in BAD_STATES:
+        return (), None
+    options = _names(state.attributes.get("options", ()))
+    return options, state.state if state.state in options else None
 
 
 def _zones(config: dict[str, Any], source_map_id: str | None) -> tuple[Zone, ...]:
@@ -278,6 +378,7 @@ class CatalogSources:
     areas: Mapping[str, Any]
     floors: Mapping[str, Any]
     config: dict[str, Any]
+    map_identities: Mapping[str, dict[str, Any]] | None = None
 
 
 def _map_entity(
@@ -304,13 +405,98 @@ def _history_entity(sources: CatalogSources, entry: Any) -> str | None:
     return entity_id if history and history.state not in BAD_STATES else None
 
 
-def _robot(entry: Any, sources: CatalogSources) -> Robot | None:
-    device = sources.devices.get(entry.device_id)
-    vacuum = sources.get_state(entry.entity_id)
-    if not device:
+@dataclass
+class SelectedMap:
+    """One camera and cached native mask identity after selected-map validation."""
+
+    entity_id: str | None
+    camera: Any
+    identity: dict[str, Any] | None
+    map_id: str | None
+    source_map_id: str | None
+    rooms: dict[Any, Any]
+
+
+def _selected_map(
+    sources: CatalogSources, entry: Any, override: dict[str, Any], vacuum: Any
+) -> SelectedMap:
+    entity_id = _map_entity(sources, entry, override)
+    camera = sources.get_state(entity_id) if entity_id else None
+    identity = (sources.map_identities or {}).get(entry.entity_id)
+    map_id, source_map_id, rooms = _map(
+        camera, vacuum, identity["revision"] if identity else None
+    )
+    if sources.map_identities is not None and (
+        not identity or identity["source_map_id"] != source_map_id
+    ):
+        map_id, source_map_id, rooms = None, None, {}
+    expected_map = override.get("saved_map_id")
+    if expected_map is not None and str(expected_map) != source_map_id:
+        map_id, source_map_id, rooms = None, None, {}
+    return SelectedMap(entity_id, camera, identity, map_id, source_map_id, rooms)
+
+
+def _map_floor(
+    sources: CatalogSources, entry: Any, device: Any, map_config: dict[str, Any]
+) -> tuple[str | None, Any]:
+    area = sources.areas.get(entry.area_id or device.area_id)
+    floor_id = map_config.get("floor_id", area.floor_id if area else None)
+    return floor_id, sources.floors.get(floor_id)
+
+
+def _map_name(camera: Any) -> str:
+    if not camera:
+        return ""
+    return (
+        camera.attributes.get("map_name") or camera.attributes.get("custom_name") or ""
+    )
+
+
+def _map_data_url(selected: SelectedMap) -> str | None:
+    if not selected.map_id or not selected.identity or not selected.entity_id:
         return None
+    return (
+        f"/api/camera_map_data_proxy/{selected.entity_id}"
+        f"?saved=true&index={selected.identity['map_index']}"
+    )
+
+
+def _map_properties(
+    sources: CatalogSources, entry: Any, device: Any, vacuum: Any
+) -> dict[str, Any]:
     override = sources.config.get(entry.entity_id, {})
-    names = _names(
+    selected = _selected_map(sources, entry, override, vacuum)
+    map_config = override.get("maps", {}).get(selected.source_map_id, {})
+    floor_id, floor = _map_floor(sources, entry, device, map_config)
+    room_config = {
+        "room_aliases": {
+            **override.get("room_aliases", {}),
+            **map_config.get("room_aliases", {}),
+        },
+        "room_areas": map_config.get("room_areas", {}),
+    }
+    return {
+        "floor": floor.name if floor else override.get("floor", ""),
+        "floor_aliases": _names(
+            [*_floor_aliases(floor), *override.get("floor_aliases", [])]
+        ),
+        "rooms": _rooms(selected.rooms, room_config, sources.areas, floor_id),
+        "zones": _zones(override, selected.source_map_id),
+        "map_id": selected.map_id,
+        "source_map_id": selected.source_map_id,
+        "map_entity_id": selected.entity_id,
+        "floor_id": floor_id if floor else None,
+        "map_name": _map_name(selected.camera),
+        "maps": _map_choices(vacuum, override, sources.floors, selected.map_id),
+        "map_data_url": _map_data_url(selected),
+        "map_mask": selected.identity["mask"]
+        if selected.map_id and selected.identity
+        else None,
+    }
+
+
+def _robot_names(entry: Any, device: Any, vacuum: Any) -> tuple[str, ...]:
+    return _names(
         [
             device.name_by_user,
             entry.name,
@@ -319,41 +505,59 @@ def _robot(entry: Any, sources: CatalogSources) -> Robot | None:
             entry.original_name,
         ]
     )
-    name = names[0] if names else entry.entity_id
-    area = sources.areas.get(entry.area_id or device.area_id)
-    floor_id = area.floor_id if area else None
-    floor = sources.floors.get(floor_id)
-    map_entity = _map_entity(sources, entry, override)
-    camera = sources.get_state(map_entity) if map_entity else None
-    map_id, source_map_id, raw_rooms = _map(camera, vacuum)
-    expected_map = override.get("saved_map_id")
-    if expected_map is not None and str(expected_map) != source_map_id:
-        map_id, source_map_id, raw_rooms = None, None, {}
+
+
+def _mop_properties(vacuum: Any, modes: tuple[str, ...]) -> dict[str, Any]:
+    value = vacuum.attributes.get("mop_pad") if vacuum else None
+    installed = value if type(value) is bool else None
+    reason = None
+    if "vacuum_and_mop" not in modes:
+        reason = "mop_pads_missing" if installed is False else "mode_unavailable"
+    return {"mop_pad_installed": installed, "wet_unavailable_reason": reason}
+
+
+def _robot(entry: Any, sources: CatalogSources) -> Robot | None:
+    device = sources.devices.get(entry.device_id)
+    vacuum = sources.get_state(entry.entity_id)
+    if not device:
+        return None
+    override = sources.config.get(entry.entity_id, {})
+    names = _robot_names(entry, device, vacuum)
+    properties = _map_properties(sources, entry, device, vacuum)
     mode_id = related(sources.entries, entry, "select", "cleaning_mode")
+    suction_id = related(sources.entries, entry, "select", "suction_level")
+    suction_levels, suction_level = _suction(sources.get_state, suction_id)
     reason = _reason(
-        sources.entries, sources.get_state, entry, vacuum, map_id, mode_id=mode_id
+        sources.entries,
+        sources.get_state,
+        entry,
+        vacuum,
+        properties["map_id"],
+        mode_id=mode_id,
     )
+    modes = _modes(sources.get_state, mode_id)
     return Robot(
         entity_id=entry.entity_id,
-        name=name,
+        name=names[0] if names else entry.entity_id,
         aliases=_names(
             [*names[1:], *(entry.aliases or ()), *override.get("aliases", [])]
         ),
-        floor=override.get("floor", floor.name if floor else ""),
-        floor_aliases=_names(
-            [*_floor_aliases(floor), *override.get("floor_aliases", [])]
-        ),
-        rooms=_rooms(raw_rooms, override, sources.areas, floor_id),
-        zones=_zones(override, source_map_id),
-        map_id=map_id,
-        source_map_id=source_map_id,
-        map_entity_id=map_entity,
         mode_entity_id=mode_id,
-        modes=_modes(sources.get_state, mode_id),
+        modes=modes,
         history_entity_id=_history_entity(sources, entry),
         available=bool(vacuum and vacuum.state not in BAD_STATES),
         ready=not reason,
         reason=reason,
+        suction_entity_id=suction_id,
+        suction_levels=suction_levels,
+        suction_level=suction_level,
+        fan_speeds=_names(vacuum.attributes.get("fan_speed_list", ()))
+        if vacuum
+        else (),
+        controls=native_controls(sources.entries, sources.get_state, entry, related),
+        model=getattr(device, "model", None) or "",
+        **properties,
+        **_mop_properties(vacuum, modes),
     )
 
 
@@ -374,9 +578,12 @@ def build_catalog(  # noqa: PLR0913 - distinct read-only registries
     floors: Mapping[str, Any],
     *,
     config: dict[str, Any],
+    map_identities: Mapping[str, dict[str, Any]] | None = None,
 ) -> tuple[Robot, ...]:
     """Never invent a robot, room ID, selected map, or cleaning-mode capability."""
-    sources = CatalogSources(list(entries), get_state, devices, areas, floors, config)
+    sources = CatalogSources(
+        list(entries), get_state, devices, areas, floors, config, map_identities
+    )
     result = []
     for entry in sources.entries:
         if not _vacuum_entry(entry):

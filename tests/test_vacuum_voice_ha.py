@@ -14,6 +14,19 @@ from unittest.mock import AsyncMock, Mock, patch
 HA_AVAILABLE = __import__("importlib.util").util.find_spec("homeassistant") is not None
 
 
+class FixtureMask:
+    """Synthetic already-cached Dreame uint8 geometry; no device or NumPy needed."""
+
+    shape = (2, 2)
+    pixels = bytes([1, 1, 1, 1])
+
+    def tobytes(self, *, order: str) -> bytes:
+        """Supply the cached array protocol used by the production fingerprint."""
+        if order != "C":
+            raise AssertionError(order)
+        return self.pixels
+
+
 @unittest.skipUnless(
     HA_AVAILABLE, "Home Assistant boundary is exercised by the dedicated CI job"
 )
@@ -60,6 +73,27 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch.object(self.hass.config_entries, "async_setup", return_value=True):
             await self.hass.config_entries.async_add(entry)
+        self.map_data = SimpleNamespace(
+            map_id=7,
+            map_index=1,
+            empty_map=False,
+            temporary_map=False,
+            pixel_type=FixtureMask(),
+            dimensions=SimpleNamespace(left=0, top=0, width=2, height=2, grid_size=50),
+            segments={
+                1: SimpleNamespace(
+                    unique_id="fixture-room", name="Кухня", visibility=True
+                )
+            },
+            rotation=0,
+        )
+        self.hass.data["dreame_vacuum"] = {
+            entry.entry_id: SimpleNamespace(
+                device=SimpleNamespace(
+                    status=SimpleNamespace(map_data_list={7: self.map_data})
+                )
+            )
+        }
         device = dr.async_get(self.hass).async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={("dreame_vacuum", "fixture")},
@@ -71,6 +105,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
             ("vacuum", "vacuum"),
             ("camera", "map"),
             ("select", "cleaning_mode"),
+            ("select", "suction_level"),
             ("switch", "customized_cleaning"),
             ("sensor", "cleaning_history"),
         ):
@@ -84,29 +119,18 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
                 translation_key=key,
             )
             self.ids[key] = item.entity_id
-        self.hass.states.async_set(self.ids["vacuum"], "docked", {"selected_map_id": 7})
-        self.hass.states.async_set(
-            self.ids["map"],
-            "idle",
-            {"saved_map_id": 7, "rooms": {1: {"name": "Кухня"}}},
-        )
-        self.hass.states.async_set(
-            self.ids["cleaning_mode"],
-            "sweeping",
-            {"options": ["sweeping", "sweeping_and_mopping"]},
-        )
-        self.hass.states.async_set(self.ids["customized_cleaning"], "off")
-        self.hass.states.async_set(self.ids["cleaning_history"], "unknown")
+        self._initial_states()
         self.calls = []
         self.contexts = []
 
         async def mode(call) -> None:
             self.calls.append((call.domain, call.service, dict(call.data)))
             self.contexts.append(call.context)
+            entity_id = call.data["entity_id"]
             self.hass.states.async_set(
-                self.ids["cleaning_mode"],
+                entity_id,
                 call.data["option"],
-                dict(self.hass.states.get(self.ids["cleaning_mode"]).attributes),
+                dict(self.hass.states.get(entity_id).attributes),
             )
 
         async def clean(call) -> None:
@@ -121,6 +145,27 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.hass.services.async_register("vacuum", "start", clean)
         await self.hass.async_block_till_done()
 
+    def _initial_states(self) -> None:
+        """Publish the synthetic robot and global controls after registry setup."""
+        self.hass.states.async_set(self.ids["vacuum"], "docked", {"selected_map_id": 7})
+        self.hass.states.async_set(
+            self.ids["map"],
+            "idle",
+            {"saved_map_id": 7, "rooms": {1: {"name": "Кухня"}}},
+        )
+        self.hass.states.async_set(
+            self.ids["cleaning_mode"],
+            "sweeping",
+            {"options": ["sweeping", "sweeping_and_mopping"]},
+        )
+        self.hass.states.async_set(
+            self.ids["suction_level"],
+            "standard",
+            {"options": ["quiet", "standard", "strong", "turbo"]},
+        )
+        self.hass.states.async_set(self.ids["customized_cleaning"], "off")
+        self.hass.states.async_set(self.ids["cleaning_history"], "unknown")
+
     async def asyncTearDown(self) -> None:
         self.hass.data["vacuum_voice"].close()
         await self.hass.async_stop(force=True)
@@ -130,6 +175,114 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         return await self.hass.services.async_call(
             "vacuum_voice", service, data, blocking=True, return_response=True
         )
+
+    async def test_suction_is_optional_and_confirmed_before_native_launch(self) -> None:
+        data = {
+            "robot_entity_id": self.ids["vacuum"],
+            "cleaning_mode": "vacuum_only",
+            "target_type": "segments",
+            "segments": [1],
+            "suction_level": "quiet",
+        }
+        preview = await self.call("clean", {**data, "dry_run": True})
+        self.assertTrue(preview["ok"])
+        self.assertEqual(self.calls, [])
+        response = await self.call("clean", {**data, "dry_run": False})
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(
+            [call[2].get("option") for call in self.calls], ["sweeping", "quiet", None]
+        )
+        self.assertEqual(self.calls[1][2]["entity_id"], self.ids["suction_level"])
+        self.assertEqual(self.calls[2][1], "vacuum_clean_segment")
+
+    async def test_unconfirmed_suction_and_changed_mask_never_launch(self) -> None:
+        async def no_suction_ack(call) -> None:
+            self.calls.append((call.domain, call.service, dict(call.data)))
+            if call.data["entity_id"] == self.ids["cleaning_mode"]:
+                self.hass.states.async_set(
+                    self.ids["cleaning_mode"],
+                    call.data["option"],
+                    {"options": ["sweeping", "sweeping_and_mopping"]},
+                )
+
+        self.hass.services.async_register("select", "select_option", no_suction_ack)
+        data = {
+            "robot_entity_id": self.ids["vacuum"],
+            "cleaning_mode": "vacuum_only",
+            "target_type": "all",
+            "suction_level": "turbo",
+            "dry_run": False,
+        }
+        with patch("custom_components.vacuum_voice.backend.MODE_CONFIRM_TIMEOUT", 0.01):
+            response = await self.call("clean", data)
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["code"], "suction_unconfirmed")
+        self.assertTrue(all(call[0] == "select" for call in self.calls))
+        await self.call("cancel", {})
+        self.calls.clear()
+
+        async def changed_map(call) -> None:
+            entity_id = call.data["entity_id"]
+            self.calls.append((call.domain, call.service, dict(call.data)))
+            self.hass.states.async_set(
+                entity_id,
+                call.data["option"],
+                dict(self.hass.states.get(entity_id).attributes),
+            )
+            if entity_id == self.ids["suction_level"]:
+                self.map_data.pixel_type.pixels = bytes([1, 1, 1, 0])
+
+        self.hass.services.async_register("select", "select_option", changed_map)
+        response = await self.call("clean", data)
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["code"], "stale_map")
+        self.assertTrue(all(call[0] == "select" for call in self.calls))
+
+    async def test_power_permissions_cover_selector_and_preserve_original_context(
+        self,
+    ) -> None:
+        from homeassistant.core import Context
+
+        allowed = {self.ids["vacuum"], self.ids["cleaning_mode"]}
+        permission = Mock(side_effect=lambda entity, _policy: entity in allowed)
+        self.hass.auth = SimpleNamespace(
+            async_get_user=AsyncMock(
+                return_value=SimpleNamespace(
+                    is_active=True, permissions=SimpleNamespace(check_entity=permission)
+                )
+            )
+        )
+        context = Context(user_id="owner")
+        data = {
+            "robot_entity_id": self.ids["vacuum"],
+            "cleaning_mode": "vacuum_only",
+            "target_type": "all",
+            "suction_level": "strong",
+            "dry_run": False,
+        }
+        response = await self.hass.services.async_call(
+            "vacuum_voice",
+            "clean",
+            data,
+            blocking=True,
+            return_response=True,
+            context=context,
+        )
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["code"], "unauthorized")
+        self.assertEqual(self.calls, [])
+        allowed.add(self.ids["suction_level"])
+        response = await self.hass.services.async_call(
+            "vacuum_voice",
+            "clean",
+            data,
+            blocking=True,
+            return_response=True,
+            context=context,
+        )
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(len(self.contexts), 3)
+        self.assertTrue(all(item is context for item in self.contexts))
 
     async def test_dry_run_and_exact_wet_payload(self) -> None:
         plan = await self.call(
