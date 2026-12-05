@@ -607,6 +607,13 @@ def activation_target(
     return words, action
 
 
+def has_robot_target(text: str, robots: tuple[Robot, ...]) -> bool:
+    """Recognize an explicit catalog robot without inventing a session default."""
+    return any(
+        kind == "robot" for kind, _start, _end in _mentions(tokens(text), robots)
+    )
+
+
 def has_spatial_target(text: str, robots: tuple[Robot, ...]) -> bool:
     """Recognize catalog locations with the planner's exact label rules."""
     mentions = _mentions(tokens(text), robots)
