@@ -48,9 +48,11 @@ from .core import (
     structured_task,
     tokens,
 )
-from .dialogs import Dialogs, DialogsDeniedError
+from .dialogs import Dialogs, DialogsDeniedError, voice_preview
 from .engine import Engine, rejected
 from .enrollment import ENROLLMENT_TTL, Enrollment, validate_enrollment_webhook_id
+from .voice_packs import MAX_SIZE as MAX_VOICE_PACK_SIZE
+from .voice_packs import async_prepare_voice_pack
 
 DOMAIN = "vacuum_voice"
 MAX_BODY = 16_384
@@ -172,6 +174,7 @@ class Router:
                 set(settings["user_ids"]),
                 self.voice,
                 catalog=self.backend.catalog,
+                on_update=self.publish,
             )
 
     @callback
@@ -220,13 +223,37 @@ class Router:
             data = asdict(robot)
             data["named_zones"] = data.pop("zones")
             data["modes"] = list(robot.modes)
+            data["voice_pack"] = self._voice_pack_capability(robot)
             robots.append(data)
         return {
             "configured": bool(robots),
             "robots": robots,
             "dialogs_configured": self.dialogs is not None,
+            "last_voice_request": dict(self.dialogs.last_request)
+            if self.dialogs
+            else {},
             **self.engine.snapshot(),
         }
+
+    @callback
+    def _voice_pack_capability(self, robot: Robot) -> dict[str, Any]:
+        state = self.hass.states.get(robot.entity_id)
+        current = state.attributes.get("voice_packet_id") if state else None
+        supported = current is not None and self.hass.services.has_service(
+            "dreame_vacuum", "vacuum_install_voice_pack"
+        )
+        return {
+            "supported": supported,
+            "service": "dreame_vacuum.vacuum_install_voice_pack" if supported else None,
+            "prepare_service": "vacuum_voice.prepare_voice_pack" if supported else None,
+            "current_language": str(current) if current is not None else None,
+            "max_size": MAX_VOICE_PACK_SIZE,
+            "compatibility": "unverified",
+        }
+
+    async def prepare_voice_pack_service(self, call: ServiceCall) -> dict[str, Any]:
+        """Prepare metadata; installation remains an explicit HA action."""
+        return await async_prepare_voice_pack(self.hass, call, self.backend.catalog())
 
     async def voice(self, text: str, robots: tuple[Robot, ...]) -> dict[str, Any]:
         """Only cleaning, queue status and queue cancellation are public commands."""
@@ -235,7 +262,12 @@ class Router:
             return {"ok": True, "message": self.engine.message}
         if normalized in CANCEL_COMMANDS:
             return await self.engine.cancel_and_wait()
-        return await self.command(text, dry_run=False, robots=robots)
+        command, preview = voice_preview(text)
+        result = await self.command(command, dry_run=preview, robots=robots)
+        if preview and result.get("ok"):
+            labels = "; ".join(task["label"] for task in result["plan"])
+            result["message"] = f"Проверка: {labels}. Уборка не запущена."
+        return result
 
     async def command(
         self,
@@ -765,6 +797,20 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             schema=schema,
             supports_response=SupportsResponse.OPTIONAL,
         )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "prepare_voice_pack",
+        router.prepare_voice_pack_service,
+        vol.Schema(
+            {
+                vol.Required("robot_entity_id"): cv.entity_id,
+                vol.Required("url"): cv.string,
+                vol.Required("lang_id"): cv.string,
+            }
+        ),
+        SupportsResponse.ONLY,
+    )
     for name in ("enrollment_start", "enrollment_status", "enrollment_stop"):
         schema = (
             vol.Schema(
