@@ -44,7 +44,16 @@ class MapIdentityTests(unittest.TestCase):
             empty_map=False,
             temporary_map=False,
             pixel_type=Mask(bytes([1, 1, 1, 2, 2, 2])),
-            dimensions=Item(left=-100, top=200, width=3, height=2, grid_size=50),
+            dimensions=Item(
+                left=-100,
+                top=200,
+                original_left=-100,
+                original_top=200,
+                offset=25,
+                width=3,
+                height=2,
+                grid_size=50,
+            ),
             segments={
                 1: Item(unique_id="stable-one", name="One", visibility=True),
                 2: Item(unique_id="stable-two", name="Two", visibility=True),
@@ -52,7 +61,46 @@ class MapIdentityTests(unittest.TestCase):
             rotation=0,
             frame_id=1,
         )
-        self.coordinator = Item(device=Item(status=Item(map_data_list={7: self.data})))
+        self.status = Item(selected_map=self.data, map_data_list={7: self.data})
+        self.capability = Item(lidar_navigation=True, object_shift=False)
+        self.coordinator = Item(
+            device=Item(status=self.status, capability=self.capability)
+        )
+
+    def test_native_selection_precedes_stale_entity_identity(self) -> None:
+        for selected in (None, Item(map_id=8)):
+            with self.subTest(selected=selected):
+                self.status.selected_map = selected
+                self.assertIsNone(self.module.saved_map_identity(self.coordinator, 7))
+        self.status.selected_map = self.data
+        self.assertIsNotNone(self.module.saved_map_identity(self.coordinator, 7))
+
+    def test_render_frame_matches_native_offsets_and_changes_revision(self) -> None:
+        before = self.module.saved_map_identity(self.coordinator, 7)
+        self.assertEqual(before["mask"]["left"], -125)
+        self.assertEqual(before["mask"]["top"], 175)
+        self.assertEqual(before["mask"]["original_left"], -100)
+        self.assertEqual(before["mask"]["original_top"], 200)
+        self.data.dimensions.original_left += 1000
+        after = self.module.saved_map_identity(self.coordinator, 7)
+        self.assertNotEqual(before["revision"], after["revision"])
+        self.assertEqual(before["mask"]["sha256"], after["mask"]["sha256"])
+        self.data.dimensions.original_left -= 1000
+        self.capability.object_shift = True
+        for rotation, left, top in (
+            (0, -150, 150),
+            (90, -150, 200),
+            (180, -100, 200),
+            (270, -100, 150),
+        ):
+            with self.subTest(rotation=rotation):
+                self.data.rotation = rotation
+                mask = self.module.saved_map_identity(self.coordinator, 7)["mask"]
+                self.assertEqual((mask["left"], mask["top"]), (left, top))
+                self.assertEqual(mask["rotation"], rotation)
+        self.capability.lidar_navigation = False
+        mask = self.module.saved_map_identity(self.coordinator, 7)["mask"]
+        self.assertEqual((mask["left"], mask["top"]), (-100, 200))
 
     def test_mask_change_changes_identity_without_a_bounding_box_change(self) -> None:
         before = self.module.saved_map_identity(self.coordinator, "7")

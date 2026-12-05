@@ -13,6 +13,11 @@ MAX_MAP_CELLS = 1_000_000
 def _saved_map(coordinator: Any, source_map_id: Any) -> Any:
     device = getattr(coordinator, "device", None)
     status = getattr(device, "status", None)
+    selected = getattr(status, "selected_map", None)
+    # Coordinator data can change before the vacuum entity publishes its new ID.
+    # Dreame also clears selected_map for new and temporary maps.
+    if selected is None or str(getattr(selected, "map_id", None)) != str(source_map_id):
+        return None
     maps = getattr(status, "map_data_list", None)
     if not isinstance(maps, dict) or source_map_id is None:
         return None
@@ -51,6 +56,37 @@ def _mask_snapshot(data: Any) -> tuple[Any, bytes] | None:
     return (dimensions, pixels) if len(pixels) == width * height else None
 
 
+def _render_frame(
+    coordinator: Any, data: Any, dimensions: Any
+) -> dict[str, int] | None:
+    """Match pinned get_map_for_render's coordinate normalization without calling it."""
+    capability = getattr(getattr(coordinator, "device", None), "capability", None)
+    lidar = getattr(capability, "lidar_navigation", None)
+    shift = getattr(capability, "object_shift", None)
+    frame = {
+        key: getattr(dimensions, key, None)
+        for key in ("left", "top", "original_left", "original_top")
+    }
+    frame["rotation"] = getattr(data, "rotation", None)
+    offset = getattr(dimensions, "offset", None)
+    if (
+        type(lidar) is not bool
+        or type(shift) is not bool
+        or any(type(value) is not int for value in (*frame.values(), offset))
+        or frame["rotation"] not in (0, 90, 180, 270)
+    ):
+        return None
+    if lidar and shift:
+        if frame["rotation"] in (0, 90):
+            frame["left"] = frame["original_left"] - dimensions.grid_size
+        if frame["rotation"] in (0, 270):
+            frame["top"] = frame["original_top"] - dimensions.grid_size
+    elif lidar:
+        frame["left"] = frame["original_left"] - offset
+        frame["top"] = frame["original_top"] - offset
+    return frame
+
+
 def _segment_identity(segments: dict[Any, Any]) -> dict[str, Any]:
     return {
         str(key): {
@@ -79,15 +115,16 @@ def saved_map_identity(coordinator: Any, source_map_id: Any) -> dict[str, Any] |
     if type(index) is not int or index <= 0:
         return None
     dimensions, pixels = snapshot
+    frame = _render_frame(coordinator, data, dimensions)
+    if frame is None:
+        return None
     mask_digest = hashlib.sha256(pixels).hexdigest()
     signature = [
         str(source_map_id),
-        dimensions.left,
-        dimensions.top,
+        frame,
         dimensions.width,
         dimensions.height,
         dimensions.grid_size,
-        getattr(data, "rotation", 0),
         _segment_identity(segments),
         mask_digest,
     ]
@@ -99,6 +136,7 @@ def saved_map_identity(coordinator: Any, source_map_id: Any) -> dict[str, Any] |
         "source_map_id": str(source_map_id),
         "map_index": index,
         "mask": {
+            **frame,
             "sha256": mask_digest,
             "width": dimensions.width,
             "height": dimensions.height,

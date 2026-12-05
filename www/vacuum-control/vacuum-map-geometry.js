@@ -59,12 +59,12 @@ function assertSavedMap(data) {
 
 function dimensions(data) {
   assertSavedMap(data);
-  const [left, top, , , width, height, grid, rotation = 0] = data.size;
-  if (![left, top, width, height, grid, rotation].every(finite)) invalid();
+  const [left, top, original_left, original_top, width, height, grid, rotation] = data.size;
+  if (![left, top, original_left, original_top, width, height, grid, rotation].every(finite)) invalid();
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) invalid();
   if (width * height > MAX_CELLS || grid <= 0 || grid > 1000) invalid();
   if (![0, 90, 180, 270].includes(rotation)) invalid();
-  return {left, top, width, height, grid, rotation};
+  return {left, top, original_left, original_top, width, height, grid, rotation};
 }
 
 function visible(value) {
@@ -265,8 +265,13 @@ function verifiedSource(data, robot) {
   }
   const source = decode(data);
   const expected = robot.map_mask;
-  if (expected && (expected.width !== source.width || expected.height !== source.height ||
-      expected.grid_size !== source.grid || expected.sha256 !== maskSha256(source.mask))) {
+  const frame = {
+    left: source.left, top: source.top, original_left: source.original_left,
+    original_top: source.original_top, rotation: source.rotation,
+    width: source.width, height: source.height, grid_size: source.grid,
+  };
+  if (!expected || Object.entries(frame).some(([field, value]) => expected[field] !== value) ||
+      expected.sha256 !== maskSha256(source.mask)) {
     invalid("Карта обновилась. Дождитесь новой геометрии.");
   }
   return source;

@@ -27,7 +27,8 @@ function fixture(rotation = 0) {
   const robot = {
     entity_id:"vacuum.fixture", map_id:"7:mask-a", source_map_id:"7",
     map_data_url:"/api/camera_map_data_proxy/camera.fixture_map_1?saved=true&index=1",
-    map_mask:{width,height,grid_size:50,sha256:createHash("sha256").update(mask).digest("hex")},
+    map_mask:{width,height,grid_size:50,left:-25,top:-25,original_left:0,original_top:0,rotation,
+      sha256:createHash("sha256").update(mask).digest("hex")},
     rooms:[{id:1,name:"Room one"},{id:2,name:"Toilet"},{id:3,name:"Hallway"},{id:5,name:"Room five"}],
   };
   return {robot,data:{map_id:7,saved_map:true,size:[-25,-25,0,0,width,height,50,rotation],data,
@@ -93,6 +94,16 @@ test("a changed mask with the same map id is refused before exposing targets", (
   assert.throws(()=>map.geometryFromMapData(other.data,other.robot),/Карта изменилась/);
   const missing=fixture();missing.robot.rooms.push({id:99,name:"Not a real segment"});
   assert.throws(()=>map.geometryFromMapData(missing.data,missing.robot),/Состав комнат/);
+});
+
+test("matching cells cannot authorize a shifted or rotated coordinate frame", () => {
+  for (const index of [0,1,2,3,7]) {
+    const {robot,data} = fixture();
+    data.size[index] += index === 7 ? 90 : 1000;
+    assert.throws(()=>map.geometryFromMapData(data,robot),/Карта обновилась/);
+  }
+  const missing=fixture();delete missing.robot.map_mask.left;
+  assert.throws(()=>map.geometryFromMapData(missing.data,missing.robot),/Карта обновилась/);
 });
 
 test("authorized saved-map requests are cached by verified map identity without polling", async () => {
