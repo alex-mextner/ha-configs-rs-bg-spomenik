@@ -1,0 +1,74 @@
+{
+  "kind": "archival-snapshots-not-shipped-or-merged",
+  "project": "ha-configs-rs-bg-spomenik",
+  "batch": "002",
+  "sources": [
+    {
+      "id": "58fbd02dfa4c",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/bot-retention-infra-20261124/repo/.worktrees/docker-log-bounds-20261124",
+      "head": null,
+      "files": 669,
+      "manifest": "sources/58fbd02dfa4c/manifest.json"
+    },
+    {
+      "id": "65e69913ac1f",
+      "original_path": "/run/media/ultra/backups/home-ultra/plant-reliability-20261118/repo/.worktrees/plant-autocal-engine-review-20261118",
+      "head": null,
+      "files": 466,
+      "manifest": "sources/65e69913ac1f/manifest.json"
+    },
+    {
+      "id": "86ba5a1e44cb",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/ha-bedroom-heater-20261122-source/.worktrees/bedroom-heater",
+      "head": null,
+      "files": 660,
+      "manifest": "sources/86ba5a1e44cb/manifest.json"
+    },
+    {
+      "id": "87bde4228bca",
+      "original_path": "/run/media/ultra/backups/home-ultra/plant-reliability-20261118/repo/.worktrees/plant-autocal-integration-review-20261118",
+      "head": null,
+      "files": 548,
+      "manifest": "sources/87bde4228bca/manifest.json"
+    },
+    {
+      "id": "b34be331ef83",
+      "original_path": "/run/media/ultra/backups/home-ultra/plant-reliability-20261118/repo/.worktrees/plant-reading-main-safeguards",
+      "head": null,
+      "files": 493,
+      "manifest": "sources/b34be331ef83/manifest.json"
+    },
+    {
+      "id": "b8e95e643ab2",
+      "original_path": "/run/media/ultra/backups/home-ultra/work/bot-retention-infra-20261124/repo/.worktrees/bot-log-retention-20261124",
+      "head": null,
+      "files": 678,
+      "manifest": "sources/b8e95e643ab2/manifest.json"
+    },
+    {
+      "id": "cdb8934ac821",
+      "original_path": "/run/media/ultra/backups/home-ultra/plant-reliability-20261118/repo/.worktrees/plant-autocal-storage-review-20261118",
+      "head": null,
+      "files": 466,
+      "manifest": "sources/cdb8934ac821/manifest.json"
+    },
+    {
+      "id": "e0991fc8f3dc",
+      "original_path": "/run/media/ultra/backups/home-ultra/plant-reliability-20261118/repo/.worktrees/plant-reading-reliability",
+      "head": null,
+      "files": 501,
+      "manifest": "sources/e0991fc8f3dc/manifest.json"
+    }
+  ],
+  "required_source_refs": {
+    "refs/wip/ubuntu-backup-20261205/index/58fbd02dfa4c": "269277e8b9c3d4f89fc70829f034be4516461cbe",
+    "refs/wip/ubuntu-backup-20261205/index/65e69913ac1f": "64198399f575f477297c7d81d06f7aa021eaf5c1",
+    "refs/wip/ubuntu-backup-20261205/index/86ba5a1e44cb": "5a0e9a86ff91a8abb584c383e94d1dc5ae66a587",
+    "refs/wip/ubuntu-backup-20261205/index/87bde4228bca": "1b4ed7a94f8a47e9d4b650ce7df2e12625ff8906",
+    "refs/wip/ubuntu-backup-20261205/index/b34be331ef83": "f357a7001e7da595175c28f12da4d62f74e54864",
+    "refs/wip/ubuntu-backup-20261205/index/b8e95e643ab2": "81ae4a35a122ec485f49a2cb121d1415e54acc28",
+    "refs/wip/ubuntu-backup-20261205/index/cdb8934ac821": "364c7782302bf99908dd5b75783c8614461465e0",
+    "refs/wip/ubuntu-backup-20261205/index/e0991fc8f3dc": "6a4eab687e51a8995003f2e1e4f7967d94b85a80"
+  },
+  "collection_script_sha256": "772de66c0c123bb4aa4812baea24a670a3368a1ead12c8ed0c4ea1ec25213bbe"
+}

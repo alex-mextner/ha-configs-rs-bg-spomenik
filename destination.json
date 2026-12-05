@@ -1,0 +1,28 @@
+{
+  "at": "2026-12-05T00:58:53.280642+00:00",
+  "project": "ha-configs-rs-bg-spomenik",
+  "source_count": 9,
+  "canonical_project": "https://github.com/alex-mextner/ha-configs-rs-bg-spomenik",
+  "canonical_github_readback": {
+    "full_name": "alex-mextner/ha-configs-rs-bg-spomenik",
+    "private": false,
+    "html_url": "https://github.com/alex-mextner/ha-configs-rs-bg-spomenik",
+    "archived": false
+  },
+  "repository": "alex-mextner/archive-ha-configs-worktrees",
+  "clone_url": "https://github.com/alex-mextner/archive-ha-configs-worktrees.git",
+  "html_url": "https://github.com/alex-mextner/archive-ha-configs-worktrees",
+  "private": true,
+  "owner_id": 111590326,
+  "created_this_run": true,
+  "existing_project_private": false,
+  "actions_enabled": false,
+  "ci_policy": "Actions disabled and read back before any source/history push; no collaborators added.",
+  "original_destination_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/destinations/ha-configs.json",
+  "original_destination_receipt_sha256": "2be18e853310a7c6b5c4282ef01fb5e8574318ff2afa04938dc5979acbc073f9",
+  "ubuntu_canonical_identity_readback": {
+    "full_name": "alex-mextner/ha-configs-rs-bg-spomenik",
+    "id": 1242503541
+  },
+  "at_ubuntu_reuse": "2026-12-05T06:06:44.134956+00:00"
+}
