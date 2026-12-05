@@ -393,3 +393,30 @@ Primary contracts: [Yandex request](https://yandex.ru/dev/dialogs/alice/doc/ru/r
 [utterance fields](https://yandex.ru/dev/dialogs/alice/doc/ru/request-simpleutterance),
 [webhook protocol](https://yandex.ru/dev/dialogs/alice/doc/ru/protocol),
 [Dreame v2.0.3](https://github.com/Tasshack/dreame-vacuum/tree/v2.0.3).
+
+
+## Voice package preparation
+
+The settings screen lists a native language selector only when the bound robot
+actually exposes one. The installed Xiaomi X10+ currently provides native volume
+control and the Dreame custom-package installation service; it exposes no language
+selector, including disabled registry entries. Service availability alone does
+not establish firmware compatibility for an arbitrary archive.
+
+`vacuum_voice.prepare_voice_pack` accepts `robot_entity_id`, a direct public HTTPS
+`url`, and a string `lang_id` from the package publisher. It calculates the exact
+file size and MD5 required by the native service, so neither field needs manual
+entry. The response contains `package.url`, `lang_id`, `filename`, `size`, `md5`,
+and `compatibility: unverified`. Preparation does not extract or install the file.
+The selected file must be a gzip archive no larger than 32 MiB. One download runs
+at a time under a 30-second total deadline. Redirects, credentials in the URL,
+nonstandard ports, private or special-use network destinations and additional
+HTTP content encoding are refused. The downloader pins its validated DNS result
+for the connection and uses ordinary certificate verification.
+
+Preparation requires a signed-in active Home Assistant administrator with control
+permission for that discovered robot. It does not accept anonymous automation
+contexts. Installation is a separate explicit UI action using the native Dreame
+service and the calculated metadata. Choose a package known to match the robot
+model and firmware; successful preparation proves the downloaded bytes and their
+size, not package compatibility or successful installation.
