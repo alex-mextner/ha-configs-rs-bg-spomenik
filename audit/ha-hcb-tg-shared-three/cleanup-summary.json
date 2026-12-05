@@ -1,0 +1,111 @@
+{
+  "at": "2026-12-05T04:06:47.232397+00:00",
+  "project": "ha-configs",
+  "batch": "ha-hcb-tg-shared-three",
+  "source_archive_ref": "refs/heads/archive/odroid-worktrees-20261205",
+  "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+  "worktree_copies_removed": 1,
+  "copied_gitdirs_removed": 0,
+  "regular_files_verified": 357,
+  "symlink_targets_verified": 10,
+  "verified_bytes": 15699120,
+  "source_ids": [
+    "fec2da758ac6"
+  ],
+  "removed": [
+    {
+      "path": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native",
+      "source_id": "fec2da758ac6",
+      "source_inode": 8017586,
+      "files": 370,
+      "generated_entries": 3,
+      "directories": 77,
+      "completed_at": "2026-12-05T04:05:59.792151+00:00"
+    }
+  ],
+  "filesystem_before": {
+    "at": "2026-12-05T04:05:22.240780+00:00",
+    "host": "odroidn2",
+    "path": "/mnt/wd500",
+    "device": 2081,
+    "available_bytes": 68984639488,
+    "free_bytes": 94006755328
+  },
+  "filesystem_after": {
+    "at": "2026-12-05T04:06:16.653206+00:00",
+    "host": "odroidn2",
+    "path": "/mnt/wd500",
+    "device": 2081,
+    "available_bytes": 68975452160,
+    "free_bytes": 93997568000
+  },
+  "observed_available_byte_change_including_concurrent_host_activity": -9187328,
+  "generated_entries_removed_without_body_reads": 3,
+  "generated_root_proofs": [
+    {
+      "key": "fec2da758ac6:tests/chatgpt_native/__pycache__",
+      "source_id": "fec2da758ac6",
+      "relative": "tests/chatgpt_native/__pycache__",
+      "path": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native/tests/chatgpt_native/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-provenance-with-preexisting-index-gap-proposal",
+      "all_stage_absence_proved": false,
+      "preexisting_index_metadata_gap": true,
+      "file_count": 2,
+      "directory_count": 1,
+      "files_metadata_sha256": "589b89e6528b7507a39d8513e5789511c85613c1796e00b655a8a4cc8c41d552",
+      "directories_metadata_sha256": "a54877a9b4833e3772cd39b26a48928af8e550e5e9740fcaf18f8b7a38e9cd05",
+      "inventory_sha256": "6652b7f624455bfa7327af1240e13317dd4b52017f5dffe821e74ab8fb224fb3",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/fec2da758ac6-7cc319be511d.json",
+      "no_generated_file_body_read_required": true
+    },
+    {
+      "key": "fec2da758ac6:custom_components/chatgpt_native/__pycache__",
+      "source_id": "fec2da758ac6",
+      "relative": "custom_components/chatgpt_native/__pycache__",
+      "path": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native/custom_components/chatgpt_native/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-provenance-with-preexisting-index-gap-proposal",
+      "all_stage_absence_proved": false,
+      "preexisting_index_metadata_gap": true,
+      "file_count": 1,
+      "directory_count": 1,
+      "files_metadata_sha256": "07d5c9da0dda63263fa651a044d036dc0e14f2fe6f1b3adbf31a607cc3835cb2",
+      "directories_metadata_sha256": "ecba0df7aa70ebfd10cbfdacd4f0f028370268b60f2e1fc4d769b78e3fbf0cfe",
+      "inventory_sha256": "dbf0a283d5672b8bc73daea3bbb69adb39d74b9da1cc371a827d8e634a2b92a2",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/fec2da758ac6-7c9397d12e97.json",
+      "no_generated_file_body_read_required": true
+    }
+  ],
+  "primary_checkout_and_common_objects_removed": false,
+  "retained_original_common_store_dependencies": [],
+  "history_upload_scope": "none",
+  "opaque_files_moved": 0,
+  "opaque_retention_dependencies": [],
+  "per_source_history_recovery": [
+    {
+      "source_id": "fec2da758ac6",
+      "metadata_unavailable_at_discovery": true,
+      "retained_original_common_store": null,
+      "full_original_history_retained_locally": false,
+      "history_upload_scope": "none",
+      "qualification": "Copied Git metadata was already unavailable at discovery; current raw source bytes and original Git pointer are archived, without claiming recoverable unavailable history."
+    }
+  ]
+}

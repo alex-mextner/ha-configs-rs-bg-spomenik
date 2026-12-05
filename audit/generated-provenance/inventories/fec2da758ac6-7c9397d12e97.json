@@ -1,0 +1,35 @@
+{
+  "source_id": "fec2da758ac6",
+  "source_root": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native",
+  "path": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native/custom_components/chatgpt_native/__pycache__",
+  "relative": "custom_components/chatgpt_native/__pycache__",
+  "signature": {
+    "device": 2081,
+    "inode": 8017677,
+    "mode": 509,
+    "bytes": 4096,
+    "mtime_ns": 1791280883472558850,
+    "ctime_ns": 1792082184038279173,
+    "uid": 1000,
+    "gid": 1000,
+    "nlink": 2,
+    "kind": "directory"
+  },
+  "directories": [],
+  "files": [
+    {
+      "device": 2081,
+      "inode": 11143291,
+      "mode": 436,
+      "bytes": 11383,
+      "mtime_ns": 1791280883472558850,
+      "ctime_ns": 1792082184037080534,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 2,
+      "kind": "file",
+      "relative": "__init__.cpython-314.pyc"
+    }
+  ],
+  "errors": []
+}
