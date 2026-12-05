@@ -105,3 +105,26 @@ enrollment_status:
 enrollment_stop:
   name: Завершить привязку
   description: Только администратор. Удаляет временный URL и стирает наблюденные user_id из памяти.
+
+prepare_voice_pack:
+  name: Подготовить голосовой пакет
+  description: Скачать выбранный архив и автоматически рассчитать размер и контрольную сумму без установки.
+  fields:
+    robot_entity_id:
+      name: Пылесос
+      required: true
+      selector:
+        entity:
+          domain: vacuum
+    url:
+      name: Ссылка на файл
+      required: true
+      selector:
+        text:
+          type: url
+    lang_id:
+      name: Код языка пакета
+      required: true
+      example: RU
+      selector:
+        text:
