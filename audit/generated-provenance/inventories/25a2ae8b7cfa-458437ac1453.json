@@ -1,0 +1,113 @@
+{
+  "source_id": "25a2ae8b7cfa",
+  "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+  "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/plant_care/__pycache__",
+  "relative": "tests/plant_care/__pycache__",
+  "signature": {
+    "device": 2081,
+    "inode": 9056184,
+    "mode": 509,
+    "bytes": 4096,
+    "mtime_ns": 1793128458741943496,
+    "ctime_ns": 1793550710850631008,
+    "uid": 1000,
+    "gid": 1000,
+    "nlink": 2,
+    "kind": "directory"
+  },
+  "directories": [],
+  "files": [
+    {
+      "device": 2081,
+      "inode": 9057330,
+      "mode": 436,
+      "bytes": 15510,
+      "mtime_ns": 1793084197941268028,
+      "ctime_ns": 1793550710841393238,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "test_adapter.cpython-314.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9057334,
+      "mode": 436,
+      "bytes": 20099,
+      "mtime_ns": 1793083700683109711,
+      "ctime_ns": 1793550710847955286,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "test_state_machine.cpython-314.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9057329,
+      "mode": 436,
+      "bytes": 19863,
+      "mtime_ns": 1793128458725211847,
+      "ctime_ns": 1793550710840400187,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "test_adapter.cpython-314-pytest-8.4.2.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9057333,
+      "mode": 436,
+      "bytes": 20212,
+      "mtime_ns": 1793128458741943496,
+      "ctime_ns": 1793550710847168495,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "test_state_machine.cpython-314-pytest-8.4.2.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9057332,
+      "mode": 436,
+      "bytes": 7326,
+      "mtime_ns": 1793128236279876529,
+      "ctime_ns": 1793550710843249876,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "test_config.cpython-314.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9057328,
+      "mode": 436,
+      "bytes": 227,
+      "mtime_ns": 1793128458721656587,
+      "ctime_ns": 1793550710839545309,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "__init__.cpython-314.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9057331,
+      "mode": 436,
+      "bytes": 7439,
+      "mtime_ns": 1793128458728256243,
+      "ctime_ns": 1793550710842616260,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "test_config.cpython-314-pytest-8.4.2.pyc"
+    }
+  ],
+  "errors": []
+}

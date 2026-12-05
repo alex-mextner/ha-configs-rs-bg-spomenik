@@ -1,0 +1,48 @@
+{
+  "source_id": "25a2ae8b7cfa",
+  "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+  "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/custom_components/entity_note/__pycache__",
+  "relative": "tests/custom_components/entity_note/__pycache__",
+  "signature": {
+    "device": 2081,
+    "inode": 9056102,
+    "mode": 509,
+    "bytes": 4096,
+    "mtime_ns": 1793128457243675018,
+    "ctime_ns": 1793550710026684362,
+    "uid": 1000,
+    "gid": 1000,
+    "nlink": 2,
+    "kind": "directory"
+  },
+  "directories": [],
+  "files": [
+    {
+      "device": 2081,
+      "inode": 9057189,
+      "mode": 436,
+      "bytes": 7188,
+      "mtime_ns": 1793128457243675018,
+      "ctime_ns": 1793550710025900905,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "conftest.cpython-314-pytest-8.4.2.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9057188,
+      "mode": 436,
+      "bytes": 237,
+      "mtime_ns": 1793128457241091421,
+      "ctime_ns": 1793550710024360450,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "__init__.cpython-314.pyc"
+    }
+  ],
+  "errors": []
+}

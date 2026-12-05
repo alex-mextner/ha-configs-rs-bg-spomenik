@@ -1,0 +1,35 @@
+{
+  "source_id": "25a2ae8b7cfa",
+  "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+  "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/custom_components/plant_care_alerts/__pycache__",
+  "relative": "custom_components/plant_care_alerts/__pycache__",
+  "signature": {
+    "device": 2081,
+    "inode": 9055871,
+    "mode": 509,
+    "bytes": 4096,
+    "mtime_ns": 1793083700698741521,
+    "ctime_ns": 1793550708841751027,
+    "uid": 1000,
+    "gid": 1000,
+    "nlink": 2,
+    "kind": "directory"
+  },
+  "directories": [],
+  "files": [
+    {
+      "device": 2081,
+      "inode": 9056882,
+      "mode": 436,
+      "bytes": 8603,
+      "mtime_ns": 1793083700698741521,
+      "ctime_ns": 1793550708841413426,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "state_machine.cpython-314.pyc"
+    }
+  ],
+  "errors": []
+}

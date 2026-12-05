@@ -1,0 +1,2339 @@
+{
+  "at": "2026-12-05T02:54:46.319445+00:00",
+  "project": "ha-configs",
+  "status": "provenance-published-no-generated-removal-yet",
+  "source_archive_repository": "alex-mextner/archive-ha-configs-worktrees",
+  "source_archive_ref": "refs/heads/archive/odroid-worktrees-20261205",
+  "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+  "proposal_sha256": "ac2dba70657ce90823d076e1db7298d446df0c9f5bc1ae4796ae148bcfe42abc",
+  "roots": [
+    {
+      "source_id": "25a2ae8b7cfa",
+      "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/docker/chatgpt-web/__pycache__",
+      "relative": "docker/chatgpt-web/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/404d1f2b68e9.json",
+      "inventory_receipt_sha256": "1b6dedf01e6ee8f450c9d16bed049e2700d03521e38990c6905c1fef51808d09",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 9055881,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793128457209247029,
+        "ctime_ns": 1793550708879978006,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 2,
+      "directory_count": 0,
+      "logical_bytes": 75792,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": true,
+      "disposition": "generated-regenerable-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "docker/chatgpt-web/bridge.py",
+          "sha256": "34f718904c2338670da96e6cb9404f633c01293917386f1b9ca9d8d36fbe4419",
+          "git_blob_oid": "92bfb51675405512af271d06349d1b11021434fb",
+          "bytes": 28257,
+          "all_stage_index_oids": [
+            "92bfb51675405512af271d06349d1b11021434fb"
+          ]
+        },
+        {
+          "path": "docker/chatgpt-web/test_bridge.py",
+          "sha256": "1dc8b88f4acfe8706d398f7c226deae1120c178f98e2c6f847e0449eb3972ab6",
+          "git_blob_oid": "bc0df7c8c0492ac66c4d363a6cdcfa09d3021c32",
+          "bytes": 4030,
+          "all_stage_index_oids": [
+            "bc0df7c8c0492ac66c4d363a6cdcfa09d3021c32"
+          ]
+        }
+      ],
+      "top_children": [
+        "bridge.cpython-314.pyc",
+        "test_bridge.cpython-314-pytest-8.4.2.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "52b455ef2a137184cfbe2ac92edd5e947b2bd70f518b10a786eb3a009d664e1a",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/25a2ae8b7cfa",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "bridge.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "docker/chatgpt-web/bridge.py",
+            "sha256": "34f718904c2338670da96e6cb9404f633c01293917386f1b9ca9d8d36fbe4419",
+            "git_blob_oid": "92bfb51675405512af271d06349d1b11021434fb",
+            "bytes": 28257,
+            "all_stage_index_oids": [
+              "92bfb51675405512af271d06349d1b11021434fb"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_bridge.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "docker/chatgpt-web/test_bridge.py",
+            "sha256": "1dc8b88f4acfe8706d398f7c226deae1120c178f98e2c6f847e0449eb3972ab6",
+            "git_blob_oid": "bc0df7c8c0492ac66c4d363a6cdcfa09d3021c32",
+            "bytes": 4030,
+            "all_stage_index_oids": [
+              "bc0df7c8c0492ac66c4d363a6cdcfa09d3021c32"
+            ]
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/25a2ae8b7cfa-d8b67e8986e4.json",
+      "source_manifest_sha256": "595d174296f4c9e9f2c0c7f70838c3237cd2a89acde497d6734cc02f36b9d85f",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "25a2ae8b7cfa:docker/chatgpt-web/__pycache__"
+    },
+    {
+      "source_id": "25a2ae8b7cfa",
+      "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/scripts/__pycache__",
+      "relative": "scripts/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/17368f03e760.json",
+      "inventory_receipt_sha256": "d7e003ba3aa0e72d984f0c41a43b1f0e1c0bb353e0bbb93a6bdc8dea934c03cf",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 9055973,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793128458797765193,
+        "ctime_ns": 1793550709838443160,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 2,
+      "directory_count": 0,
+      "logical_bytes": 86661,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": true,
+      "disposition": "generated-regenerable-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "scripts/wakeword_noise_watchdog.py",
+          "sha256": "29f859ea3ad62fdbc35d5037f8a5ccf449ecb39f9cb33e359fefa98f2a4fa225",
+          "git_blob_oid": "87ed0166a124c4dda87f4793b15846dec6d4db12",
+          "bytes": 22109,
+          "all_stage_index_oids": [
+            "87ed0166a124c4dda87f4793b15846dec6d4db12"
+          ]
+        },
+        {
+          "path": "scripts/wakeword_channel0_tee.py",
+          "sha256": "0921d7da497d7dd2a0ddcdabc91d8011de3cf45e81f204523ea85b905379c990",
+          "git_blob_oid": "73dbf6abe9d0e830adec70ca47b5b1b5968afbd8",
+          "bytes": 31540,
+          "all_stage_index_oids": [
+            "73dbf6abe9d0e830adec70ca47b5b1b5968afbd8"
+          ]
+        }
+      ],
+      "top_children": [
+        "wakeword_channel0_tee.cpython-314.pyc",
+        "wakeword_noise_watchdog.cpython-314.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "52b455ef2a137184cfbe2ac92edd5e947b2bd70f518b10a786eb3a009d664e1a",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/25a2ae8b7cfa",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "wakeword_noise_watchdog.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "scripts/wakeword_noise_watchdog.py",
+            "sha256": "29f859ea3ad62fdbc35d5037f8a5ccf449ecb39f9cb33e359fefa98f2a4fa225",
+            "git_blob_oid": "87ed0166a124c4dda87f4793b15846dec6d4db12",
+            "bytes": 22109,
+            "all_stage_index_oids": [
+              "87ed0166a124c4dda87f4793b15846dec6d4db12"
+            ]
+          }
+        },
+        {
+          "cache_file": "wakeword_channel0_tee.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "scripts/wakeword_channel0_tee.py",
+            "sha256": "0921d7da497d7dd2a0ddcdabc91d8011de3cf45e81f204523ea85b905379c990",
+            "git_blob_oid": "73dbf6abe9d0e830adec70ca47b5b1b5968afbd8",
+            "bytes": 31540,
+            "all_stage_index_oids": [
+              "73dbf6abe9d0e830adec70ca47b5b1b5968afbd8"
+            ]
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/25a2ae8b7cfa-4d74814bda58.json",
+      "source_manifest_sha256": "595d174296f4c9e9f2c0c7f70838c3237cd2a89acde497d6734cc02f36b9d85f",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "25a2ae8b7cfa:scripts/__pycache__"
+    },
+    {
+      "source_id": "25a2ae8b7cfa",
+      "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/__pycache__",
+      "relative": "tests/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/c91c6235cbe9.json",
+      "inventory_receipt_sha256": "c1b9ceae6cde3ce88f53851cda4ac9bf5e0a199a4a0a058d7ac5e43f23408305",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 9056063,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793128458792272326,
+        "ctime_ns": 1793550709988172452,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 8,
+      "directory_count": 0,
+      "logical_bytes": 109664,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": true,
+      "disposition": "generated-regenerable-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "tests/test_wakeword_channel0_tee.py",
+          "sha256": "ce3ca54b9040a9cdc62dff8ede50ddbee0e1c8fcfc2e1dd3f8d560849243b4a2",
+          "git_blob_oid": "332eb122267e9aad44324442237429ef17621c97",
+          "bytes": 2313,
+          "all_stage_index_oids": [
+            "332eb122267e9aad44324442237429ef17621c97"
+          ]
+        },
+        {
+          "path": "tests/test_bluetooth_installer.py",
+          "sha256": "59ac0d67d646848d70ffc4bd398c8ed88a02cd82421890294672f9641b1431c1",
+          "git_blob_oid": "2b2734c64ec53f099bc524c75a64abc6fa1d679a",
+          "bytes": 15738,
+          "all_stage_index_oids": [
+            "2b2734c64ec53f099bc524c75a64abc6fa1d679a"
+          ]
+        },
+        {
+          "path": "tests/test_test_harness.py",
+          "sha256": "1d874bd68c341cf615d26f01ddfa9554f39a7ac344e65409e32308d76c26263d",
+          "git_blob_oid": "8fe3517461fcaf42a4e1d2b067dcdc93fa94d78d",
+          "bytes": 2555,
+          "all_stage_index_oids": [
+            "8fe3517461fcaf42a4e1d2b067dcdc93fa94d78d"
+          ]
+        },
+        {
+          "path": "tests/test_hga_regression_gate.py",
+          "sha256": "eb7e27fe596dbcb40b86d74cd0bbeaf4342620c52ff98d48c54328301979fd26",
+          "git_blob_oid": "d54f933bd5812da49a9ca2d535ca024280326e84",
+          "bytes": 2563,
+          "all_stage_index_oids": [
+            "d54f933bd5812da49a9ca2d535ca024280326e84"
+          ]
+        },
+        {
+          "path": "tests/test_bluetooth_network_contract.py",
+          "sha256": "4fd15666509dd0ce96a88eedad22ab5c4c6641d4c7defe3beb962674335c489c",
+          "git_blob_oid": "7eaef4fd35c87f220a3c783cadd3818b2a44e7dc",
+          "bytes": 4833,
+          "all_stage_index_oids": [
+            "7eaef4fd35c87f220a3c783cadd3818b2a44e7dc"
+          ]
+        },
+        {
+          "path": "tests/test_bluetooth_wrapper.py",
+          "sha256": "4099494945971fcdf41fa76b576d112b6e16c3f0b076f930ce641a4ee3da73cd",
+          "git_blob_oid": "7fb7e1b290455ff39cc3f870964084124f590ec0",
+          "bytes": 6985,
+          "all_stage_index_oids": [
+            "7fb7e1b290455ff39cc3f870964084124f590ec0"
+          ]
+        },
+        {
+          "path": "tests/test_bluetooth_deployment.py",
+          "sha256": "c5f228e646c108ac62ba6d0d0b8458b941ba753ebe365866c101dfa027a24bcb",
+          "git_blob_oid": "c44582bedbc83102c7cdd32a41079e5e156375f7",
+          "bytes": 5701,
+          "all_stage_index_oids": [
+            "c44582bedbc83102c7cdd32a41079e5e156375f7"
+          ]
+        },
+        {
+          "path": "tests/test_wakeword_noise_watchdog.py",
+          "sha256": "6f8ed59e4c2500bc096711d19282f486df6b31c5f47a8d5392bb5230361ee340",
+          "git_blob_oid": "6ba95e70cd0ef0e74d9186b88a278e68ebbcd2cc",
+          "bytes": 2377,
+          "all_stage_index_oids": [
+            "6ba95e70cd0ef0e74d9186b88a278e68ebbcd2cc"
+          ]
+        }
+      ],
+      "top_children": [
+        "test_bluetooth_deployment.cpython-314-pytest-8.4.2.pyc",
+        "test_bluetooth_installer.cpython-314-pytest-8.4.2.pyc",
+        "test_bluetooth_network_contract.cpython-314-pytest-8.4.2.pyc",
+        "test_bluetooth_wrapper.cpython-314-pytest-8.4.2.pyc",
+        "test_hga_regression_gate.cpython-314-pytest-8.4.2.pyc",
+        "test_test_harness.cpython-314-pytest-8.4.2.pyc",
+        "test_wakeword_channel0_tee.cpython-314-pytest-8.4.2.pyc",
+        "test_wakeword_noise_watchdog.cpython-314-pytest-8.4.2.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "52b455ef2a137184cfbe2ac92edd5e947b2bd70f518b10a786eb3a009d664e1a",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/25a2ae8b7cfa",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "test_wakeword_channel0_tee.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/test_wakeword_channel0_tee.py",
+            "sha256": "ce3ca54b9040a9cdc62dff8ede50ddbee0e1c8fcfc2e1dd3f8d560849243b4a2",
+            "git_blob_oid": "332eb122267e9aad44324442237429ef17621c97",
+            "bytes": 2313,
+            "all_stage_index_oids": [
+              "332eb122267e9aad44324442237429ef17621c97"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_bluetooth_installer.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/test_bluetooth_installer.py",
+            "sha256": "59ac0d67d646848d70ffc4bd398c8ed88a02cd82421890294672f9641b1431c1",
+            "git_blob_oid": "2b2734c64ec53f099bc524c75a64abc6fa1d679a",
+            "bytes": 15738,
+            "all_stage_index_oids": [
+              "2b2734c64ec53f099bc524c75a64abc6fa1d679a"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_test_harness.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/test_test_harness.py",
+            "sha256": "1d874bd68c341cf615d26f01ddfa9554f39a7ac344e65409e32308d76c26263d",
+            "git_blob_oid": "8fe3517461fcaf42a4e1d2b067dcdc93fa94d78d",
+            "bytes": 2555,
+            "all_stage_index_oids": [
+              "8fe3517461fcaf42a4e1d2b067dcdc93fa94d78d"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_hga_regression_gate.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/test_hga_regression_gate.py",
+            "sha256": "eb7e27fe596dbcb40b86d74cd0bbeaf4342620c52ff98d48c54328301979fd26",
+            "git_blob_oid": "d54f933bd5812da49a9ca2d535ca024280326e84",
+            "bytes": 2563,
+            "all_stage_index_oids": [
+              "d54f933bd5812da49a9ca2d535ca024280326e84"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_bluetooth_network_contract.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/test_bluetooth_network_contract.py",
+            "sha256": "4fd15666509dd0ce96a88eedad22ab5c4c6641d4c7defe3beb962674335c489c",
+            "git_blob_oid": "7eaef4fd35c87f220a3c783cadd3818b2a44e7dc",
+            "bytes": 4833,
+            "all_stage_index_oids": [
+              "7eaef4fd35c87f220a3c783cadd3818b2a44e7dc"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_bluetooth_wrapper.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/test_bluetooth_wrapper.py",
+            "sha256": "4099494945971fcdf41fa76b576d112b6e16c3f0b076f930ce641a4ee3da73cd",
+            "git_blob_oid": "7fb7e1b290455ff39cc3f870964084124f590ec0",
+            "bytes": 6985,
+            "all_stage_index_oids": [
+              "7fb7e1b290455ff39cc3f870964084124f590ec0"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_bluetooth_deployment.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/test_bluetooth_deployment.py",
+            "sha256": "c5f228e646c108ac62ba6d0d0b8458b941ba753ebe365866c101dfa027a24bcb",
+            "git_blob_oid": "c44582bedbc83102c7cdd32a41079e5e156375f7",
+            "bytes": 5701,
+            "all_stage_index_oids": [
+              "c44582bedbc83102c7cdd32a41079e5e156375f7"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_wakeword_noise_watchdog.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/test_wakeword_noise_watchdog.py",
+            "sha256": "6f8ed59e4c2500bc096711d19282f486df6b31c5f47a8d5392bb5230361ee340",
+            "git_blob_oid": "6ba95e70cd0ef0e74d9186b88a278e68ebbcd2cc",
+            "bytes": 2377,
+            "all_stage_index_oids": [
+              "6ba95e70cd0ef0e74d9186b88a278e68ebbcd2cc"
+            ]
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/25a2ae8b7cfa-86f647894040.json",
+      "source_manifest_sha256": "595d174296f4c9e9f2c0c7f70838c3237cd2a89acde497d6734cc02f36b9d85f",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "25a2ae8b7cfa:tests/__pycache__"
+    },
+    {
+      "source_id": "25a2ae8b7cfa",
+      "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/plant_care/__pycache__",
+      "relative": "tests/plant_care/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/f4516260c4ef.json",
+      "inventory_receipt_sha256": "74de639a4d84fac63a9a89e849eb1cd960dd6fb39a2fe3f075985e52b1bb522a",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 9056184,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793128458741943496,
+        "ctime_ns": 1793550710850631008,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 7,
+      "directory_count": 0,
+      "logical_bytes": 90676,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": true,
+      "disposition": "generated-regenerable-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "tests/plant_care/test_adapter.py",
+          "sha256": "db58a886542b02d97c1164444ff44706386e7d7d3e4d3c72d5d8c87b6480279c",
+          "git_blob_oid": "c9aa29458fe01af89eb57d9281b9fb9478afc731",
+          "bytes": 11077,
+          "all_stage_index_oids": [
+            "c9aa29458fe01af89eb57d9281b9fb9478afc731"
+          ]
+        },
+        {
+          "path": "tests/plant_care/test_state_machine.py",
+          "sha256": "9378288ebb44a115745cc6882e9c44906c1c209310b128bab7947c3a7f1d3ead",
+          "git_blob_oid": "97bc891fd1c87c20faade0deb304c49d67a76362",
+          "bytes": 8807,
+          "all_stage_index_oids": [
+            "97bc891fd1c87c20faade0deb304c49d67a76362"
+          ]
+        },
+        {
+          "path": "tests/plant_care/test_adapter.py",
+          "sha256": "db58a886542b02d97c1164444ff44706386e7d7d3e4d3c72d5d8c87b6480279c",
+          "git_blob_oid": "c9aa29458fe01af89eb57d9281b9fb9478afc731",
+          "bytes": 11077,
+          "all_stage_index_oids": [
+            "c9aa29458fe01af89eb57d9281b9fb9478afc731"
+          ]
+        },
+        {
+          "path": "tests/plant_care/test_state_machine.py",
+          "sha256": "9378288ebb44a115745cc6882e9c44906c1c209310b128bab7947c3a7f1d3ead",
+          "git_blob_oid": "97bc891fd1c87c20faade0deb304c49d67a76362",
+          "bytes": 8807,
+          "all_stage_index_oids": [
+            "97bc891fd1c87c20faade0deb304c49d67a76362"
+          ]
+        },
+        {
+          "path": "tests/plant_care/test_config.py",
+          "sha256": "783226138f6113b143cc259a17e87b812208ae970592698ee85049c6c85d7ed6",
+          "git_blob_oid": "156a81c3f13f2190da586598bc553614516c0411",
+          "bytes": 3165,
+          "all_stage_index_oids": [
+            "156a81c3f13f2190da586598bc553614516c0411"
+          ]
+        },
+        {
+          "path": "tests/plant_care/__init__.py",
+          "sha256": "cdd91c3f239f771ebc959c30c9c54c88d89e99277f5961a9b93801d64a337309",
+          "git_blob_oid": "438be8542093a94dcf911fbe3f7ba34e0fdeddaa",
+          "bytes": 86,
+          "all_stage_index_oids": [
+            "438be8542093a94dcf911fbe3f7ba34e0fdeddaa"
+          ]
+        },
+        {
+          "path": "tests/plant_care/test_config.py",
+          "sha256": "783226138f6113b143cc259a17e87b812208ae970592698ee85049c6c85d7ed6",
+          "git_blob_oid": "156a81c3f13f2190da586598bc553614516c0411",
+          "bytes": 3165,
+          "all_stage_index_oids": [
+            "156a81c3f13f2190da586598bc553614516c0411"
+          ]
+        }
+      ],
+      "top_children": [
+        "__init__.cpython-314.pyc",
+        "test_adapter.cpython-314-pytest-8.4.2.pyc",
+        "test_adapter.cpython-314.pyc",
+        "test_config.cpython-314-pytest-8.4.2.pyc",
+        "test_config.cpython-314.pyc",
+        "test_state_machine.cpython-314-pytest-8.4.2.pyc",
+        "test_state_machine.cpython-314.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "52b455ef2a137184cfbe2ac92edd5e947b2bd70f518b10a786eb3a009d664e1a",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/25a2ae8b7cfa",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "test_adapter.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/plant_care/test_adapter.py",
+            "sha256": "db58a886542b02d97c1164444ff44706386e7d7d3e4d3c72d5d8c87b6480279c",
+            "git_blob_oid": "c9aa29458fe01af89eb57d9281b9fb9478afc731",
+            "bytes": 11077,
+            "all_stage_index_oids": [
+              "c9aa29458fe01af89eb57d9281b9fb9478afc731"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_state_machine.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/plant_care/test_state_machine.py",
+            "sha256": "9378288ebb44a115745cc6882e9c44906c1c209310b128bab7947c3a7f1d3ead",
+            "git_blob_oid": "97bc891fd1c87c20faade0deb304c49d67a76362",
+            "bytes": 8807,
+            "all_stage_index_oids": [
+              "97bc891fd1c87c20faade0deb304c49d67a76362"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_adapter.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/plant_care/test_adapter.py",
+            "sha256": "db58a886542b02d97c1164444ff44706386e7d7d3e4d3c72d5d8c87b6480279c",
+            "git_blob_oid": "c9aa29458fe01af89eb57d9281b9fb9478afc731",
+            "bytes": 11077,
+            "all_stage_index_oids": [
+              "c9aa29458fe01af89eb57d9281b9fb9478afc731"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_state_machine.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/plant_care/test_state_machine.py",
+            "sha256": "9378288ebb44a115745cc6882e9c44906c1c209310b128bab7947c3a7f1d3ead",
+            "git_blob_oid": "97bc891fd1c87c20faade0deb304c49d67a76362",
+            "bytes": 8807,
+            "all_stage_index_oids": [
+              "97bc891fd1c87c20faade0deb304c49d67a76362"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_config.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/plant_care/test_config.py",
+            "sha256": "783226138f6113b143cc259a17e87b812208ae970592698ee85049c6c85d7ed6",
+            "git_blob_oid": "156a81c3f13f2190da586598bc553614516c0411",
+            "bytes": 3165,
+            "all_stage_index_oids": [
+              "156a81c3f13f2190da586598bc553614516c0411"
+            ]
+          }
+        },
+        {
+          "cache_file": "__init__.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/plant_care/__init__.py",
+            "sha256": "cdd91c3f239f771ebc959c30c9c54c88d89e99277f5961a9b93801d64a337309",
+            "git_blob_oid": "438be8542093a94dcf911fbe3f7ba34e0fdeddaa",
+            "bytes": 86,
+            "all_stage_index_oids": [
+              "438be8542093a94dcf911fbe3f7ba34e0fdeddaa"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_config.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/plant_care/test_config.py",
+            "sha256": "783226138f6113b143cc259a17e87b812208ae970592698ee85049c6c85d7ed6",
+            "git_blob_oid": "156a81c3f13f2190da586598bc553614516c0411",
+            "bytes": 3165,
+            "all_stage_index_oids": [
+              "156a81c3f13f2190da586598bc553614516c0411"
+            ]
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/25a2ae8b7cfa-458437ac1453.json",
+      "source_manifest_sha256": "595d174296f4c9e9f2c0c7f70838c3237cd2a89acde497d6734cc02f36b9d85f",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "25a2ae8b7cfa:tests/plant_care/__pycache__"
+    },
+    {
+      "source_id": "25a2ae8b7cfa",
+      "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/custom_components/home_generative_agent/__pycache__",
+      "relative": "tests/custom_components/home_generative_agent/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/0355a8d717a8.json",
+      "inventory_receipt_sha256": "4b41bc0b7d8dc2cda066d3980522caf72dd98e476ef711178f54afff5001f43e",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 9056103,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793128458716689742,
+        "ctime_ns": 1793550710834709392,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 54,
+      "directory_count": 0,
+      "logical_bytes": 2615439,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": true,
+      "disposition": "generated-regenerable-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_auto_execute.py",
+          "sha256": "4ef5b739eacbfff3228f15559c0f3271d476393b0eb7751685b070ce5e092c89",
+          "git_blob_oid": "889cec2318229f2a4e7e3720981f1de41c131abf",
+          "bytes": 6375,
+          "all_stage_index_oids": [
+            "889cec2318229f2a4e7e3720981f1de41c131abf"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_correlator.py",
+          "sha256": "2f5fd54e995984b4e767125de606df6f849ee5f7070c0786d461ac439eea414e",
+          "git_blob_oid": "5ea45472a35bcda3a3af7a7e7ab933b5ba3ddff1",
+          "bytes": 21296,
+          "all_stage_index_oids": [
+            "5ea45472a35bcda3a3af7a7e7ab933b5ba3ddff1"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_discovery_semantic.py",
+          "sha256": "e450610f14657f053635ae4fcef422b495504a6f96fb4f61b7439bbf7228898f",
+          "git_blob_oid": "5257704bb71c6cef329ebb6faac0b27a3ef2e09e",
+          "bytes": 6034,
+          "all_stage_index_oids": [
+            "5257704bb71c6cef329ebb6faac0b27a3ef2e09e"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_discovery_schema.py",
+          "sha256": "df278482a89662fe7c194113b2f28cc14b8ab884b62932ffecfd18b4aea43db5",
+          "git_blob_oid": "c377de2b9eadd41216627fd41b0fa6f8ea059f36",
+          "bytes": 1721,
+          "all_stage_index_oids": [
+            "c377de2b9eadd41216627fd41b0fa6f8ea059f36"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_notify_actions.py",
+          "sha256": "4993f8132920f23a90c9fde74a8647713cd2649cb1bd40d3daabe81686e7ca50",
+          "git_blob_oid": "73fb92ba2f04e79d36a28eec3facf0c8f7708031",
+          "bytes": 18510,
+          "all_stage_index_oids": [
+            "73fb92ba2f04e79d36a28eec3facf0c8f7708031"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_unhashable_selector.py",
+          "sha256": "ce24298b4ecbe6369af297da601542054dfe54463b1debf98241c4694acc824e",
+          "git_blob_oid": "b14086636fd44c705c11aeb0d98b185d05f92572",
+          "bytes": 3145,
+          "all_stage_index_oids": [
+            "b14086636fd44c705c11aeb0d98b185d05f92572"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_autonomy_level.py",
+          "sha256": "15df32808c06095cd9e75eae01e7ac3aa88dd6aad391998f54f5c0300a7a000b",
+          "git_blob_oid": "e81328302b4a8633a216e1ba51e4eb1e4744a167",
+          "bytes": 9458,
+          "all_stage_index_oids": [
+            "e81328302b4a8633a216e1ba51e4eb1e4744a167"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_video_priority_gate.py",
+          "sha256": "91d8af9e6aa15ab730527fb138da30ffc8d083dffc13a10c0ae8eb8583633521",
+          "git_blob_oid": "e5a924910208691b7eaf1c624c9fdd211e2891eb",
+          "bytes": 12026,
+          "all_stage_index_oids": [
+            "e5a924910208691b7eaf1c624c9fdd211e2891eb"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_regressions.py",
+          "sha256": "7bede384672209c84b805294b22ec9dca6b1b516eaae0728ff02fbeee92938cc",
+          "git_blob_oid": "1510446254d5a5b4d429e00f0ffba94776acb8ef",
+          "bytes": 18683,
+          "all_stage_index_oids": [
+            "1510446254d5a5b4d429e00f0ffba94776acb8ef"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_discovery_reducer.py",
+          "sha256": "4cb3f18aa72e8c2e0e3fa5db64591edde66a92c5e95467fa794606c9827c8a17",
+          "git_blob_oid": "8e4c3e1bc136cf7f3bc5e04f93f7aaa1434caf51",
+          "bytes": 19151,
+          "all_stage_index_oids": [
+            "8e4c3e1bc136cf7f3bc5e04f93f7aaa1434caf51"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_graph_helpers.py",
+          "sha256": "8ff533703fd0621ca574bcf3c2aebae607c019a65089cd6e2f8d13e9f7a4ac65",
+          "git_blob_oid": "0083de6c7b8182bd7db8ddd7f2bcaaf518b861ac",
+          "bytes": 3527,
+          "all_stage_index_oids": [
+            "0083de6c7b8182bd7db8ddd7f2bcaaf518b861ac"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_end_to_end.py",
+          "sha256": "55a714e5903dabfdef0c770b91f58f47d84b1b7cf241e036454c9d20075f8d7a",
+          "git_blob_oid": "f39d5ba093cdc651b7933092233a98d4ab527674",
+          "bytes": 26559,
+          "all_stage_index_oids": [
+            "f39d5ba093cdc651b7933092233a98d4ab527674"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_snapshot_schema.py",
+          "sha256": "acdd8ae91d5598c867af40fb7c16e4595218613c9b2a4796c1e38d8b0cdc8cce",
+          "git_blob_oid": "bc06e35a28811c1c81b5e8c2c7092d6239eaec3d",
+          "bytes": 2581,
+          "all_stage_index_oids": [
+            "bc06e35a28811c1c81b5e8c2c7092d6239eaec3d"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_suppression.py",
+          "sha256": "c1586959c5b1623d5df5e89b318ca5fa817a5e640921907209737d96e45efa86",
+          "git_blob_oid": "0a6291a8966a2e0ad7ffa4e8af8cfab05659facf",
+          "bytes": 10194,
+          "all_stage_index_oids": [
+            "0a6291a8966a2e0ad7ffa4e8af8cfab05659facf"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_rules_sentinel.py",
+          "sha256": "61da502750ff7730400a9defc943edfe4ec4b8d449e13c291274740909f9d586",
+          "git_blob_oid": "7a91134168b453da485914bcef407a04fe901b93",
+          "bytes": 80398,
+          "all_stage_index_oids": [
+            "7a91134168b453da485914bcef407a04fe901b93"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_chat_priority_gate.py",
+          "sha256": "ca300765d0878f15d1bd8b37a895b1c5dbc46987b4d23eb10b953955bbae8d94",
+          "git_blob_oid": "f31512d7ea46d1f19d9334f239331d9bda931799",
+          "bytes": 15538,
+          "all_stage_index_oids": [
+            "f31512d7ea46d1f19d9334f239331d9bda931799"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_proposal_templates.py",
+          "sha256": "be52c3dd0b07108144c2f9f40c9c706a7089a0408039c85f3e33b7f6bebde5a1",
+          "git_blob_oid": "69a1dc18c801e41aa29092d76d0608db919ac255",
+          "bytes": 46485,
+          "all_stage_index_oids": [
+            "69a1dc18c801e41aa29092d76d0608db919ac255"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_video_analyzer_novelty.py",
+          "sha256": "ddd1cbdc64f1a509ed6bb2c742cd134c04009ee0aed01ed2edfa9a3499d8641f",
+          "git_blob_oid": "9d351808e192c13a9656f443f8766865ccc46509",
+          "bytes": 38145,
+          "all_stage_index_oids": [
+            "9d351808e192c13a9656f443f8766865ccc46509"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_fallback.py",
+          "sha256": "949896de21bde9980d321e5f6e8c953da68c8be118af172f283872e2c1d5d75d",
+          "git_blob_oid": "eab2e88d1e31d8960f99acc017e5805cf66ead25",
+          "bytes": 10563,
+          "all_stage_index_oids": [
+            "eab2e88d1e31d8960f99acc017e5805cf66ead25"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_services.py",
+          "sha256": "c7248a1df5d3ed91e6bcc77518410a61948862bd9ac3d82ecf26a34db8013a90",
+          "git_blob_oid": "f35abc951872d1f3463641277a1545f3da837238",
+          "bytes": 20285,
+          "all_stage_index_oids": [
+            "f35abc951872d1f3463641277a1545f3da837238"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_llm_explain.py",
+          "sha256": "3bc126e648b25d6988624fe4f1f891dcd2308ff90055302f5443705c663624a3",
+          "git_blob_oid": "8586fa02205f1047f05fef09b71bf9c8d43ba8a1",
+          "bytes": 7626,
+          "all_stage_index_oids": [
+            "8586fa02205f1047f05fef09b71bf9c8d43ba8a1"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_baseline.py",
+          "sha256": "69978f90cb6a2c1dda093091c8c4e2f61514d0e7845145dd7bca90ec5bf58999",
+          "git_blob_oid": "0858e4ddf78fd41feb324ece79681734192f923f",
+          "bytes": 82373,
+          "all_stage_index_oids": [
+            "0858e4ddf78fd41feb324ece79681734192f923f"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_discovery_store.py",
+          "sha256": "9a305dcd2b933c421dfd62d5824a772882e633b004298ca323635b4a3a05acea",
+          "git_blob_oid": "8d2d3ea14b62d2d0787d63130518f599a69b9845",
+          "bytes": 559,
+          "all_stage_index_oids": [
+            "8d2d3ea14b62d2d0787d63130518f599a69b9845"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_notifier.py",
+          "sha256": "9080d7e8fc54eabfead9978540c6a54301358184d4f909bdec0dcd3098a49e92",
+          "git_blob_oid": "4065f1f56b8bcf1bd6e7fb6b1276dd08a97ea2df",
+          "bytes": 58308,
+          "all_stage_index_oids": [
+            "4065f1f56b8bcf1bd6e7fb6b1276dd08a97ea2df"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_token_counter.py",
+          "sha256": "ebb576ce72772cced74a86737d238ccb61df49a932157b2e5da1863e8420299c",
+          "git_blob_oid": "68a99377342afd67f5f1acd0615e409806038419",
+          "bytes": 1697,
+          "all_stage_index_oids": [
+            "68a99377342afd67f5f1acd0615e409806038419"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_tool_retrieval.py",
+          "sha256": "2fc1d78295ceae1e2ff3281018f5e5987e0671e20f75e074a747109a2a3ffa25",
+          "git_blob_oid": "066efb4b406b6cc8d2e0ca492472088993827472",
+          "bytes": 33813,
+          "all_stage_index_oids": [
+            "066efb4b406b6cc8d2e0ca492472088993827472"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_confirm_sensitive_action.py",
+          "sha256": "e8420bef209b7faecb3dd3c3742a4dcf331299678f39ad658993a60f37f09509",
+          "git_blob_oid": "938bd07feb0da68b0db7f1759a820605e58f70a6",
+          "bytes": 4391,
+          "all_stage_index_oids": [
+            "938bd07feb0da68b0db7f1759a820605e58f70a6"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_provider_streaming.py",
+          "sha256": "8ed9be8863eab422b342435da78bfc6322dc672f7f5d5543bffa025d25810131",
+          "git_blob_oid": "26a9146b410e1900eeed9a2d38373e29cb30a78e",
+          "bytes": 2284,
+          "all_stage_index_oids": [
+            "26a9146b410e1900eeed9a2d38373e29cb30a78e"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_setup_pool_timeout.py",
+          "sha256": "6519988faef8f8f6502b4f7581be15fbc2666910a0a14078721ad92613278809",
+          "git_blob_oid": "75b70c293629fbb9bfe6da2e9cf5779367eacfc9",
+          "bytes": 3565,
+          "all_stage_index_oids": [
+            "75b70c293629fbb9bfe6da2e9cf5779367eacfc9"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_audit_schema.py",
+          "sha256": "41db93204537b21b42d6dff90f282c50609f8bb76e57e96ce3f15bcb4ad47c42",
+          "git_blob_oid": "a6eb185666ad9946b3664582b3db553ef2560f4c",
+          "bytes": 18157,
+          "all_stage_index_oids": [
+            "a6eb185666ad9946b3664582b3db553ef2560f4c"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_camera_activity.py",
+          "sha256": "b1bc69a2e3a829201d7470418a041fccfc95512e07af82b7f24c7a4ad022ae10",
+          "git_blob_oid": "d64cb01233615d946ceba98a2134c9162fb2af56",
+          "bytes": 2502,
+          "all_stage_index_oids": [
+            "d64cb01233615d946ceba98a2134c9162fb2af56"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_utils.py",
+          "sha256": "6f2a3210780c768968d36aeb615ebb619bd6fcc65370c35975d484e781fde105",
+          "git_blob_oid": "6962470b17a216f4fe4e1fc80d48f702bdfb3b2f",
+          "bytes": 15669,
+          "all_stage_index_oids": [
+            "6962470b17a216f4fe4e1fc80d48f702bdfb3b2f"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_vector_bootstrap.py",
+          "sha256": "bd7607136b93918ae94171421f4125fd91c486ca05762ed65077b99c2bb6fdc2",
+          "git_blob_oid": "6f9a1ade1ee6f3a80d247220dbdcb15ef4bc9512",
+          "bytes": 2167,
+          "all_stage_index_oids": [
+            "6f9a1ade1ee6f3a80d247220dbdcb15ef4bc9512"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_conversation_stream.py",
+          "sha256": "2cd40b1ab4a8a8e2779cf60546de63e453fc34a7598dbd0f9149c7a261139fc6",
+          "git_blob_oid": "49f246cdfae11f44572a36c0bfa22cdf497b78fb",
+          "bytes": 29605,
+          "all_stage_index_oids": [
+            "49f246cdfae11f44572a36c0bfa22cdf497b78fb"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_suppression_upgrades.py",
+          "sha256": "a01066721b4c9473b206d7089f4db2cf85a1944e7ac53f8a4ce6b019ee5d082a",
+          "git_blob_oid": "cc9e2401039c3acbd94f159e34b4beb44bf92ef9",
+          "bytes": 19344,
+          "all_stage_index_oids": [
+            "cc9e2401039c3acbd94f159e34b4beb44bf92ef9"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_execution_service.py",
+          "sha256": "7e727d39dbef91e89973a90ce34c2784ca383a60c94861a3f8d233b8cafa2d98",
+          "git_blob_oid": "441787bf71b4b0d0e1159786917340f862200ad1",
+          "bytes": 20757,
+          "all_stage_index_oids": [
+            "441787bf71b4b0d0e1159786917340f862200ad1"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_proposal_store_cleanup.py",
+          "sha256": "4957e497512b6a2c925f695677e85178a944c352a287fa3afb98eb165a08cb25",
+          "git_blob_oid": "028a91d233c390719d316a271c283969f06cddcc",
+          "bytes": 7573,
+          "all_stage_index_oids": [
+            "028a91d233c390719d316a271c283969f06cddcc"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_health_sensor.py",
+          "sha256": "3e6281a125f534128515f12ff91c12f9bec3345115b15ed3406733210b17505e",
+          "git_blob_oid": "dbfbc022d0fe3c4ce5cdf1c004570c51eb1cdbb1",
+          "bytes": 23317,
+          "all_stage_index_oids": [
+            "dbfbc022d0fe3c4ce5cdf1c004570c51eb1cdbb1"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_snapshot_derived.py",
+          "sha256": "9834b45e21afecb381dc398374b414b58470ed6560bfaa0da87e20711882a186",
+          "git_blob_oid": "eb89a949012a4e78c1fd8df268e71e0ed87a71f4",
+          "bytes": 6803,
+          "all_stage_index_oids": [
+            "eb89a949012a4e78c1fd8df268e71e0ed87a71f4"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_conversation_units.py",
+          "sha256": "a0ca78bc3e4024d1b774f4f895dd4cd11ccc2cc9ee0a34786e3093eb739991f2",
+          "git_blob_oid": "436e7c9b460698566b84c2dc7654c6412704d06f",
+          "bytes": 10918,
+          "all_stage_index_oids": [
+            "436e7c9b460698566b84c2dc7654c6412704d06f"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_logging_utils.py",
+          "sha256": "c003706a8c03490e4a81a6a8957eb8c47b53ec166df5902fc57a0c2e57edeb1a",
+          "git_blob_oid": "435b5fe6fec6852474083ccda5f19e800e2e08e5",
+          "bytes": 1434,
+          "all_stage_index_oids": [
+            "435b5fe6fec6852474083ccda5f19e800e2e08e5"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_pin_detection.py",
+          "sha256": "34e6915481e97ab55a41ef5192eef36dc434123f7f8cf9c08e742c01c9470e31",
+          "git_blob_oid": "a056604665857e5fbb2b5efb6d5b85faedb663f6",
+          "bytes": 2945,
+          "all_stage_index_oids": [
+            "a056604665857e5fbb2b5efb6d5b85faedb663f6"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_http_enroll.py",
+          "sha256": "cb099dfb260ad5112c1345d0f5229d146313759d2858e2dc228062a13e737125",
+          "git_blob_oid": "a451f01f0578ac0b6d12c3425ccf0e5ea4fbff5f",
+          "bytes": 7916,
+          "all_stage_index_oids": [
+            "a451f01f0578ac0b6d12c3425ccf0e5ea4fbff5f"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_subentries.py",
+          "sha256": "338eac5210d575de1ea0c07b48020b186776c8872f4b2f71b63f4090b2826fb0",
+          "git_blob_oid": "a2507c65545778843520c4b1390148756f96c62e",
+          "bytes": 45149,
+          "all_stage_index_oids": [
+            "a2507c65545778843520c4b1390148756f96c62e"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_video_analyzer_priority.py",
+          "sha256": "85349c9966bb35c4816ac5b118448c8d835ab66cb509757710eda819b7248692",
+          "git_blob_oid": "27153c9fb91e189259ff5df33df74db496783a2d",
+          "bytes": 28005,
+          "all_stage_index_oids": [
+            "27153c9fb91e189259ff5df33df74db496783a2d"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_sentinel_triage.py",
+          "sha256": "b67ec638b3739a9d73c0f979e68e7403697fea042879273ab31f540558b43697",
+          "git_blob_oid": "713388edac260eab4b68c60cfd5713c6077e09bb",
+          "bytes": 20140,
+          "all_stage_index_oids": [
+            "713388edac260eab4b68c60cfd5713c6077e09bb"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_discovery_engine_dedupe.py",
+          "sha256": "675cd5774a7c7afbc453eb974bf423f48f16612385e93e22b7e22e0e6f421f17",
+          "git_blob_oid": "8ffc50ca4822cb88d06804aa83c97b23df3004d1",
+          "bytes": 13709,
+          "all_stage_index_oids": [
+            "8ffc50ca4822cb88d06804aa83c97b23df3004d1"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_video_helpers.py",
+          "sha256": "7a43c11b4bbe22dd1798757f40498b5a0cf88e36e181a3097c30aa3f183fe8d2",
+          "git_blob_oid": "96904c6b0e93df36a76671e4ea77ba30f94b8caa",
+          "bytes": 2197,
+          "all_stage_index_oids": [
+            "96904c6b0e93df36a76671e4ea77ba30f94b8caa"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_promote_discovery_candidate.py",
+          "sha256": "ae91bee622dc259064bf6e8fcbb7f12c8856a00d71d8414149d194da222f907d",
+          "git_blob_oid": "ada935b639c15a07e95c3f17e4a1a9ca09776f77",
+          "bytes": 1447,
+          "all_stage_index_oids": [
+            "ada935b639c15a07e95c3f17e4a1a9ca09776f77"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_trigger_scheduler.py",
+          "sha256": "26605009b6dd667f9ae9cb0334408e23443a8a0149d63e8d66d2972bf0cb82ed",
+          "git_blob_oid": "74f082a609f14639e157d101f97272b206c7ce8a",
+          "bytes": 16207,
+          "all_stage_index_oids": [
+            "74f082a609f14639e157d101f97272b206c7ce8a"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_event_driven_trigger.py",
+          "sha256": "051b7f38d075e2deaa71a2f5cdee052d866e7d3c0d34b83ab946e9a61ede72aa",
+          "git_blob_oid": "3d65dacfc6056a37b438d97f8e4e1402b8c31272",
+          "bytes": 11129,
+          "all_stage_index_oids": [
+            "3d65dacfc6056a37b438d97f8e4e1402b8c31272"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_discovery_quality_metrics.py",
+          "sha256": "90adfe1dca700fa8a235238edfaaf9685270707201ca7b4ec7283c5f949b7e64",
+          "git_blob_oid": "11dc451093deb6c11a1625e48952ab646a56695f",
+          "bytes": 13854,
+          "all_stage_index_oids": [
+            "11dc451093deb6c11a1625e48952ab646a56695f"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/test_dynamic_rules.py",
+          "sha256": "92d7d7255c6af7737fd36cf96aa5374eb6ab7d5d96473f3f73145180c9e3f4f4",
+          "git_blob_oid": "b3fbbc5ab053f42bfb6a8c0af6695e2cde6178dd",
+          "bytes": 31863,
+          "all_stage_index_oids": [
+            "b3fbbc5ab053f42bfb6a8c0af6695e2cde6178dd"
+          ]
+        },
+        {
+          "path": "tests/custom_components/home_generative_agent/__init__.py",
+          "sha256": "96caa1a0282413662d850a22875487b9aabecd50ceefc21721d61947cdd9acee",
+          "git_blob_oid": "237b07a722c4a8de702247920071d49246995d39",
+          "bytes": 60,
+          "all_stage_index_oids": [
+            "237b07a722c4a8de702247920071d49246995d39"
+          ]
+        }
+      ],
+      "top_children": [
+        "__init__.cpython-314.pyc",
+        "test_audit_schema.cpython-314-pytest-8.4.2.pyc",
+        "test_camera_activity.cpython-314-pytest-8.4.2.pyc",
+        "test_chat_priority_gate.cpython-314-pytest-8.4.2.pyc",
+        "test_confirm_sensitive_action.cpython-314-pytest-8.4.2.pyc",
+        "test_conversation_stream.cpython-314-pytest-8.4.2.pyc",
+        "test_conversation_units.cpython-314-pytest-8.4.2.pyc",
+        "test_discovery_engine_dedupe.cpython-314-pytest-8.4.2.pyc",
+        "test_discovery_quality_metrics.cpython-314-pytest-8.4.2.pyc",
+        "test_discovery_reducer.cpython-314-pytest-8.4.2.pyc",
+        "test_discovery_schema.cpython-314-pytest-8.4.2.pyc",
+        "test_discovery_semantic.cpython-314-pytest-8.4.2.pyc",
+        "test_discovery_store.cpython-314-pytest-8.4.2.pyc",
+        "test_dynamic_rules.cpython-314-pytest-8.4.2.pyc",
+        "test_event_driven_trigger.cpython-314-pytest-8.4.2.pyc",
+        "test_execution_service.cpython-314-pytest-8.4.2.pyc",
+        "test_fallback.cpython-314-pytest-8.4.2.pyc",
+        "test_graph_helpers.cpython-314-pytest-8.4.2.pyc",
+        "test_http_enroll.cpython-314-pytest-8.4.2.pyc",
+        "test_llm_explain.cpython-314-pytest-8.4.2.pyc",
+        "test_notify_actions.cpython-314-pytest-8.4.2.pyc",
+        "test_pin_detection.cpython-314-pytest-8.4.2.pyc",
+        "test_promote_discovery_candidate.cpython-314-pytest-8.4.2.pyc",
+        "test_proposal_store_cleanup.cpython-314-pytest-8.4.2.pyc",
+        "test_proposal_templates.cpython-314-pytest-8.4.2.pyc",
+        "test_provider_streaming.cpython-314-pytest-8.4.2.pyc",
+        "test_regressions.cpython-314-pytest-8.4.2.pyc",
+        "test_rules_sentinel.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_auto_execute.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_autonomy_level.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_baseline.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_correlator.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_end_to_end.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_health_sensor.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_logging_utils.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_notifier.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_services.cpython-314-pytest-8.4.2.pyc",
+        "test_sentinel_triage.cpython-314-pytest-8.4.2.pyc",
+        "test_setup_pool_timeout.cpython-314-pytest-8.4.2.pyc",
+        "test_snapshot_derived.cpython-314-pytest-8.4.2.pyc",
+        "test_snapshot_schema.cpython-314-pytest-8.4.2.pyc",
+        "test_subentries.cpython-314-pytest-8.4.2.pyc",
+        "test_suppression.cpython-314-pytest-8.4.2.pyc",
+        "test_suppression_upgrades.cpython-314-pytest-8.4.2.pyc",
+        "test_token_counter.cpython-314-pytest-8.4.2.pyc",
+        "test_tool_retrieval.cpython-314-pytest-8.4.2.pyc",
+        "test_trigger_scheduler.cpython-314-pytest-8.4.2.pyc",
+        "test_unhashable_selector.cpython-314-pytest-8.4.2.pyc",
+        "test_utils.cpython-314-pytest-8.4.2.pyc",
+        "test_vector_bootstrap.cpython-314-pytest-8.4.2.pyc",
+        "test_video_analyzer_novelty.cpython-314-pytest-8.4.2.pyc",
+        "test_video_analyzer_priority.cpython-314-pytest-8.4.2.pyc",
+        "test_video_helpers.cpython-314-pytest-8.4.2.pyc",
+        "test_video_priority_gate.cpython-314-pytest-8.4.2.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "52b455ef2a137184cfbe2ac92edd5e947b2bd70f518b10a786eb3a009d664e1a",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/25a2ae8b7cfa",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "test_sentinel_auto_execute.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_auto_execute.py",
+            "sha256": "4ef5b739eacbfff3228f15559c0f3271d476393b0eb7751685b070ce5e092c89",
+            "git_blob_oid": "889cec2318229f2a4e7e3720981f1de41c131abf",
+            "bytes": 6375,
+            "all_stage_index_oids": [
+              "889cec2318229f2a4e7e3720981f1de41c131abf"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_correlator.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_correlator.py",
+            "sha256": "2f5fd54e995984b4e767125de606df6f849ee5f7070c0786d461ac439eea414e",
+            "git_blob_oid": "5ea45472a35bcda3a3af7a7e7ab933b5ba3ddff1",
+            "bytes": 21296,
+            "all_stage_index_oids": [
+              "5ea45472a35bcda3a3af7a7e7ab933b5ba3ddff1"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_discovery_semantic.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_discovery_semantic.py",
+            "sha256": "e450610f14657f053635ae4fcef422b495504a6f96fb4f61b7439bbf7228898f",
+            "git_blob_oid": "5257704bb71c6cef329ebb6faac0b27a3ef2e09e",
+            "bytes": 6034,
+            "all_stage_index_oids": [
+              "5257704bb71c6cef329ebb6faac0b27a3ef2e09e"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_discovery_schema.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_discovery_schema.py",
+            "sha256": "df278482a89662fe7c194113b2f28cc14b8ab884b62932ffecfd18b4aea43db5",
+            "git_blob_oid": "c377de2b9eadd41216627fd41b0fa6f8ea059f36",
+            "bytes": 1721,
+            "all_stage_index_oids": [
+              "c377de2b9eadd41216627fd41b0fa6f8ea059f36"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_notify_actions.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_notify_actions.py",
+            "sha256": "4993f8132920f23a90c9fde74a8647713cd2649cb1bd40d3daabe81686e7ca50",
+            "git_blob_oid": "73fb92ba2f04e79d36a28eec3facf0c8f7708031",
+            "bytes": 18510,
+            "all_stage_index_oids": [
+              "73fb92ba2f04e79d36a28eec3facf0c8f7708031"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_unhashable_selector.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_unhashable_selector.py",
+            "sha256": "ce24298b4ecbe6369af297da601542054dfe54463b1debf98241c4694acc824e",
+            "git_blob_oid": "b14086636fd44c705c11aeb0d98b185d05f92572",
+            "bytes": 3145,
+            "all_stage_index_oids": [
+              "b14086636fd44c705c11aeb0d98b185d05f92572"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_autonomy_level.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_autonomy_level.py",
+            "sha256": "15df32808c06095cd9e75eae01e7ac3aa88dd6aad391998f54f5c0300a7a000b",
+            "git_blob_oid": "e81328302b4a8633a216e1ba51e4eb1e4744a167",
+            "bytes": 9458,
+            "all_stage_index_oids": [
+              "e81328302b4a8633a216e1ba51e4eb1e4744a167"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_video_priority_gate.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_video_priority_gate.py",
+            "sha256": "91d8af9e6aa15ab730527fb138da30ffc8d083dffc13a10c0ae8eb8583633521",
+            "git_blob_oid": "e5a924910208691b7eaf1c624c9fdd211e2891eb",
+            "bytes": 12026,
+            "all_stage_index_oids": [
+              "e5a924910208691b7eaf1c624c9fdd211e2891eb"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_regressions.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_regressions.py",
+            "sha256": "7bede384672209c84b805294b22ec9dca6b1b516eaae0728ff02fbeee92938cc",
+            "git_blob_oid": "1510446254d5a5b4d429e00f0ffba94776acb8ef",
+            "bytes": 18683,
+            "all_stage_index_oids": [
+              "1510446254d5a5b4d429e00f0ffba94776acb8ef"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_discovery_reducer.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_discovery_reducer.py",
+            "sha256": "4cb3f18aa72e8c2e0e3fa5db64591edde66a92c5e95467fa794606c9827c8a17",
+            "git_blob_oid": "8e4c3e1bc136cf7f3bc5e04f93f7aaa1434caf51",
+            "bytes": 19151,
+            "all_stage_index_oids": [
+              "8e4c3e1bc136cf7f3bc5e04f93f7aaa1434caf51"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_graph_helpers.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_graph_helpers.py",
+            "sha256": "8ff533703fd0621ca574bcf3c2aebae607c019a65089cd6e2f8d13e9f7a4ac65",
+            "git_blob_oid": "0083de6c7b8182bd7db8ddd7f2bcaaf518b861ac",
+            "bytes": 3527,
+            "all_stage_index_oids": [
+              "0083de6c7b8182bd7db8ddd7f2bcaaf518b861ac"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_end_to_end.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_end_to_end.py",
+            "sha256": "55a714e5903dabfdef0c770b91f58f47d84b1b7cf241e036454c9d20075f8d7a",
+            "git_blob_oid": "f39d5ba093cdc651b7933092233a98d4ab527674",
+            "bytes": 26559,
+            "all_stage_index_oids": [
+              "f39d5ba093cdc651b7933092233a98d4ab527674"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_snapshot_schema.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_snapshot_schema.py",
+            "sha256": "acdd8ae91d5598c867af40fb7c16e4595218613c9b2a4796c1e38d8b0cdc8cce",
+            "git_blob_oid": "bc06e35a28811c1c81b5e8c2c7092d6239eaec3d",
+            "bytes": 2581,
+            "all_stage_index_oids": [
+              "bc06e35a28811c1c81b5e8c2c7092d6239eaec3d"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_suppression.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_suppression.py",
+            "sha256": "c1586959c5b1623d5df5e89b318ca5fa817a5e640921907209737d96e45efa86",
+            "git_blob_oid": "0a6291a8966a2e0ad7ffa4e8af8cfab05659facf",
+            "bytes": 10194,
+            "all_stage_index_oids": [
+              "0a6291a8966a2e0ad7ffa4e8af8cfab05659facf"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_rules_sentinel.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_rules_sentinel.py",
+            "sha256": "61da502750ff7730400a9defc943edfe4ec4b8d449e13c291274740909f9d586",
+            "git_blob_oid": "7a91134168b453da485914bcef407a04fe901b93",
+            "bytes": 80398,
+            "all_stage_index_oids": [
+              "7a91134168b453da485914bcef407a04fe901b93"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_chat_priority_gate.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_chat_priority_gate.py",
+            "sha256": "ca300765d0878f15d1bd8b37a895b1c5dbc46987b4d23eb10b953955bbae8d94",
+            "git_blob_oid": "f31512d7ea46d1f19d9334f239331d9bda931799",
+            "bytes": 15538,
+            "all_stage_index_oids": [
+              "f31512d7ea46d1f19d9334f239331d9bda931799"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_proposal_templates.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_proposal_templates.py",
+            "sha256": "be52c3dd0b07108144c2f9f40c9c706a7089a0408039c85f3e33b7f6bebde5a1",
+            "git_blob_oid": "69a1dc18c801e41aa29092d76d0608db919ac255",
+            "bytes": 46485,
+            "all_stage_index_oids": [
+              "69a1dc18c801e41aa29092d76d0608db919ac255"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_video_analyzer_novelty.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_video_analyzer_novelty.py",
+            "sha256": "ddd1cbdc64f1a509ed6bb2c742cd134c04009ee0aed01ed2edfa9a3499d8641f",
+            "git_blob_oid": "9d351808e192c13a9656f443f8766865ccc46509",
+            "bytes": 38145,
+            "all_stage_index_oids": [
+              "9d351808e192c13a9656f443f8766865ccc46509"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_fallback.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_fallback.py",
+            "sha256": "949896de21bde9980d321e5f6e8c953da68c8be118af172f283872e2c1d5d75d",
+            "git_blob_oid": "eab2e88d1e31d8960f99acc017e5805cf66ead25",
+            "bytes": 10563,
+            "all_stage_index_oids": [
+              "eab2e88d1e31d8960f99acc017e5805cf66ead25"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_services.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_services.py",
+            "sha256": "c7248a1df5d3ed91e6bcc77518410a61948862bd9ac3d82ecf26a34db8013a90",
+            "git_blob_oid": "f35abc951872d1f3463641277a1545f3da837238",
+            "bytes": 20285,
+            "all_stage_index_oids": [
+              "f35abc951872d1f3463641277a1545f3da837238"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_llm_explain.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_llm_explain.py",
+            "sha256": "3bc126e648b25d6988624fe4f1f891dcd2308ff90055302f5443705c663624a3",
+            "git_blob_oid": "8586fa02205f1047f05fef09b71bf9c8d43ba8a1",
+            "bytes": 7626,
+            "all_stage_index_oids": [
+              "8586fa02205f1047f05fef09b71bf9c8d43ba8a1"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_baseline.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_baseline.py",
+            "sha256": "69978f90cb6a2c1dda093091c8c4e2f61514d0e7845145dd7bca90ec5bf58999",
+            "git_blob_oid": "0858e4ddf78fd41feb324ece79681734192f923f",
+            "bytes": 82373,
+            "all_stage_index_oids": [
+              "0858e4ddf78fd41feb324ece79681734192f923f"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_discovery_store.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_discovery_store.py",
+            "sha256": "9a305dcd2b933c421dfd62d5824a772882e633b004298ca323635b4a3a05acea",
+            "git_blob_oid": "8d2d3ea14b62d2d0787d63130518f599a69b9845",
+            "bytes": 559,
+            "all_stage_index_oids": [
+              "8d2d3ea14b62d2d0787d63130518f599a69b9845"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_notifier.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_notifier.py",
+            "sha256": "9080d7e8fc54eabfead9978540c6a54301358184d4f909bdec0dcd3098a49e92",
+            "git_blob_oid": "4065f1f56b8bcf1bd6e7fb6b1276dd08a97ea2df",
+            "bytes": 58308,
+            "all_stage_index_oids": [
+              "4065f1f56b8bcf1bd6e7fb6b1276dd08a97ea2df"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_token_counter.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_token_counter.py",
+            "sha256": "ebb576ce72772cced74a86737d238ccb61df49a932157b2e5da1863e8420299c",
+            "git_blob_oid": "68a99377342afd67f5f1acd0615e409806038419",
+            "bytes": 1697,
+            "all_stage_index_oids": [
+              "68a99377342afd67f5f1acd0615e409806038419"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_tool_retrieval.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_tool_retrieval.py",
+            "sha256": "2fc1d78295ceae1e2ff3281018f5e5987e0671e20f75e074a747109a2a3ffa25",
+            "git_blob_oid": "066efb4b406b6cc8d2e0ca492472088993827472",
+            "bytes": 33813,
+            "all_stage_index_oids": [
+              "066efb4b406b6cc8d2e0ca492472088993827472"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_confirm_sensitive_action.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_confirm_sensitive_action.py",
+            "sha256": "e8420bef209b7faecb3dd3c3742a4dcf331299678f39ad658993a60f37f09509",
+            "git_blob_oid": "938bd07feb0da68b0db7f1759a820605e58f70a6",
+            "bytes": 4391,
+            "all_stage_index_oids": [
+              "938bd07feb0da68b0db7f1759a820605e58f70a6"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_provider_streaming.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_provider_streaming.py",
+            "sha256": "8ed9be8863eab422b342435da78bfc6322dc672f7f5d5543bffa025d25810131",
+            "git_blob_oid": "26a9146b410e1900eeed9a2d38373e29cb30a78e",
+            "bytes": 2284,
+            "all_stage_index_oids": [
+              "26a9146b410e1900eeed9a2d38373e29cb30a78e"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_setup_pool_timeout.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_setup_pool_timeout.py",
+            "sha256": "6519988faef8f8f6502b4f7581be15fbc2666910a0a14078721ad92613278809",
+            "git_blob_oid": "75b70c293629fbb9bfe6da2e9cf5779367eacfc9",
+            "bytes": 3565,
+            "all_stage_index_oids": [
+              "75b70c293629fbb9bfe6da2e9cf5779367eacfc9"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_audit_schema.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_audit_schema.py",
+            "sha256": "41db93204537b21b42d6dff90f282c50609f8bb76e57e96ce3f15bcb4ad47c42",
+            "git_blob_oid": "a6eb185666ad9946b3664582b3db553ef2560f4c",
+            "bytes": 18157,
+            "all_stage_index_oids": [
+              "a6eb185666ad9946b3664582b3db553ef2560f4c"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_camera_activity.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_camera_activity.py",
+            "sha256": "b1bc69a2e3a829201d7470418a041fccfc95512e07af82b7f24c7a4ad022ae10",
+            "git_blob_oid": "d64cb01233615d946ceba98a2134c9162fb2af56",
+            "bytes": 2502,
+            "all_stage_index_oids": [
+              "d64cb01233615d946ceba98a2134c9162fb2af56"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_utils.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_utils.py",
+            "sha256": "6f2a3210780c768968d36aeb615ebb619bd6fcc65370c35975d484e781fde105",
+            "git_blob_oid": "6962470b17a216f4fe4e1fc80d48f702bdfb3b2f",
+            "bytes": 15669,
+            "all_stage_index_oids": [
+              "6962470b17a216f4fe4e1fc80d48f702bdfb3b2f"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_vector_bootstrap.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_vector_bootstrap.py",
+            "sha256": "bd7607136b93918ae94171421f4125fd91c486ca05762ed65077b99c2bb6fdc2",
+            "git_blob_oid": "6f9a1ade1ee6f3a80d247220dbdcb15ef4bc9512",
+            "bytes": 2167,
+            "all_stage_index_oids": [
+              "6f9a1ade1ee6f3a80d247220dbdcb15ef4bc9512"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_conversation_stream.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_conversation_stream.py",
+            "sha256": "2cd40b1ab4a8a8e2779cf60546de63e453fc34a7598dbd0f9149c7a261139fc6",
+            "git_blob_oid": "49f246cdfae11f44572a36c0bfa22cdf497b78fb",
+            "bytes": 29605,
+            "all_stage_index_oids": [
+              "49f246cdfae11f44572a36c0bfa22cdf497b78fb"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_suppression_upgrades.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_suppression_upgrades.py",
+            "sha256": "a01066721b4c9473b206d7089f4db2cf85a1944e7ac53f8a4ce6b019ee5d082a",
+            "git_blob_oid": "cc9e2401039c3acbd94f159e34b4beb44bf92ef9",
+            "bytes": 19344,
+            "all_stage_index_oids": [
+              "cc9e2401039c3acbd94f159e34b4beb44bf92ef9"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_execution_service.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_execution_service.py",
+            "sha256": "7e727d39dbef91e89973a90ce34c2784ca383a60c94861a3f8d233b8cafa2d98",
+            "git_blob_oid": "441787bf71b4b0d0e1159786917340f862200ad1",
+            "bytes": 20757,
+            "all_stage_index_oids": [
+              "441787bf71b4b0d0e1159786917340f862200ad1"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_proposal_store_cleanup.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_proposal_store_cleanup.py",
+            "sha256": "4957e497512b6a2c925f695677e85178a944c352a287fa3afb98eb165a08cb25",
+            "git_blob_oid": "028a91d233c390719d316a271c283969f06cddcc",
+            "bytes": 7573,
+            "all_stage_index_oids": [
+              "028a91d233c390719d316a271c283969f06cddcc"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_health_sensor.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_health_sensor.py",
+            "sha256": "3e6281a125f534128515f12ff91c12f9bec3345115b15ed3406733210b17505e",
+            "git_blob_oid": "dbfbc022d0fe3c4ce5cdf1c004570c51eb1cdbb1",
+            "bytes": 23317,
+            "all_stage_index_oids": [
+              "dbfbc022d0fe3c4ce5cdf1c004570c51eb1cdbb1"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_snapshot_derived.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_snapshot_derived.py",
+            "sha256": "9834b45e21afecb381dc398374b414b58470ed6560bfaa0da87e20711882a186",
+            "git_blob_oid": "eb89a949012a4e78c1fd8df268e71e0ed87a71f4",
+            "bytes": 6803,
+            "all_stage_index_oids": [
+              "eb89a949012a4e78c1fd8df268e71e0ed87a71f4"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_conversation_units.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_conversation_units.py",
+            "sha256": "a0ca78bc3e4024d1b774f4f895dd4cd11ccc2cc9ee0a34786e3093eb739991f2",
+            "git_blob_oid": "436e7c9b460698566b84c2dc7654c6412704d06f",
+            "bytes": 10918,
+            "all_stage_index_oids": [
+              "436e7c9b460698566b84c2dc7654c6412704d06f"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_logging_utils.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_logging_utils.py",
+            "sha256": "c003706a8c03490e4a81a6a8957eb8c47b53ec166df5902fc57a0c2e57edeb1a",
+            "git_blob_oid": "435b5fe6fec6852474083ccda5f19e800e2e08e5",
+            "bytes": 1434,
+            "all_stage_index_oids": [
+              "435b5fe6fec6852474083ccda5f19e800e2e08e5"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_pin_detection.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_pin_detection.py",
+            "sha256": "34e6915481e97ab55a41ef5192eef36dc434123f7f8cf9c08e742c01c9470e31",
+            "git_blob_oid": "a056604665857e5fbb2b5efb6d5b85faedb663f6",
+            "bytes": 2945,
+            "all_stage_index_oids": [
+              "a056604665857e5fbb2b5efb6d5b85faedb663f6"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_http_enroll.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_http_enroll.py",
+            "sha256": "cb099dfb260ad5112c1345d0f5229d146313759d2858e2dc228062a13e737125",
+            "git_blob_oid": "a451f01f0578ac0b6d12c3425ccf0e5ea4fbff5f",
+            "bytes": 7916,
+            "all_stage_index_oids": [
+              "a451f01f0578ac0b6d12c3425ccf0e5ea4fbff5f"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_subentries.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_subentries.py",
+            "sha256": "338eac5210d575de1ea0c07b48020b186776c8872f4b2f71b63f4090b2826fb0",
+            "git_blob_oid": "a2507c65545778843520c4b1390148756f96c62e",
+            "bytes": 45149,
+            "all_stage_index_oids": [
+              "a2507c65545778843520c4b1390148756f96c62e"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_video_analyzer_priority.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_video_analyzer_priority.py",
+            "sha256": "85349c9966bb35c4816ac5b118448c8d835ab66cb509757710eda819b7248692",
+            "git_blob_oid": "27153c9fb91e189259ff5df33df74db496783a2d",
+            "bytes": 28005,
+            "all_stage_index_oids": [
+              "27153c9fb91e189259ff5df33df74db496783a2d"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_sentinel_triage.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_sentinel_triage.py",
+            "sha256": "b67ec638b3739a9d73c0f979e68e7403697fea042879273ab31f540558b43697",
+            "git_blob_oid": "713388edac260eab4b68c60cfd5713c6077e09bb",
+            "bytes": 20140,
+            "all_stage_index_oids": [
+              "713388edac260eab4b68c60cfd5713c6077e09bb"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_discovery_engine_dedupe.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_discovery_engine_dedupe.py",
+            "sha256": "675cd5774a7c7afbc453eb974bf423f48f16612385e93e22b7e22e0e6f421f17",
+            "git_blob_oid": "8ffc50ca4822cb88d06804aa83c97b23df3004d1",
+            "bytes": 13709,
+            "all_stage_index_oids": [
+              "8ffc50ca4822cb88d06804aa83c97b23df3004d1"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_video_helpers.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_video_helpers.py",
+            "sha256": "7a43c11b4bbe22dd1798757f40498b5a0cf88e36e181a3097c30aa3f183fe8d2",
+            "git_blob_oid": "96904c6b0e93df36a76671e4ea77ba30f94b8caa",
+            "bytes": 2197,
+            "all_stage_index_oids": [
+              "96904c6b0e93df36a76671e4ea77ba30f94b8caa"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_promote_discovery_candidate.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_promote_discovery_candidate.py",
+            "sha256": "ae91bee622dc259064bf6e8fcbb7f12c8856a00d71d8414149d194da222f907d",
+            "git_blob_oid": "ada935b639c15a07e95c3f17e4a1a9ca09776f77",
+            "bytes": 1447,
+            "all_stage_index_oids": [
+              "ada935b639c15a07e95c3f17e4a1a9ca09776f77"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_trigger_scheduler.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_trigger_scheduler.py",
+            "sha256": "26605009b6dd667f9ae9cb0334408e23443a8a0149d63e8d66d2972bf0cb82ed",
+            "git_blob_oid": "74f082a609f14639e157d101f97272b206c7ce8a",
+            "bytes": 16207,
+            "all_stage_index_oids": [
+              "74f082a609f14639e157d101f97272b206c7ce8a"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_event_driven_trigger.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_event_driven_trigger.py",
+            "sha256": "051b7f38d075e2deaa71a2f5cdee052d866e7d3c0d34b83ab946e9a61ede72aa",
+            "git_blob_oid": "3d65dacfc6056a37b438d97f8e4e1402b8c31272",
+            "bytes": 11129,
+            "all_stage_index_oids": [
+              "3d65dacfc6056a37b438d97f8e4e1402b8c31272"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_discovery_quality_metrics.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_discovery_quality_metrics.py",
+            "sha256": "90adfe1dca700fa8a235238edfaaf9685270707201ca7b4ec7283c5f949b7e64",
+            "git_blob_oid": "11dc451093deb6c11a1625e48952ab646a56695f",
+            "bytes": 13854,
+            "all_stage_index_oids": [
+              "11dc451093deb6c11a1625e48952ab646a56695f"
+            ]
+          }
+        },
+        {
+          "cache_file": "test_dynamic_rules.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/test_dynamic_rules.py",
+            "sha256": "92d7d7255c6af7737fd36cf96aa5374eb6ab7d5d96473f3f73145180c9e3f4f4",
+            "git_blob_oid": "b3fbbc5ab053f42bfb6a8c0af6695e2cde6178dd",
+            "bytes": 31863,
+            "all_stage_index_oids": [
+              "b3fbbc5ab053f42bfb6a8c0af6695e2cde6178dd"
+            ]
+          }
+        },
+        {
+          "cache_file": "__init__.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/home_generative_agent/__init__.py",
+            "sha256": "96caa1a0282413662d850a22875487b9aabecd50ceefc21721d61947cdd9acee",
+            "git_blob_oid": "237b07a722c4a8de702247920071d49246995d39",
+            "bytes": 60,
+            "all_stage_index_oids": [
+              "237b07a722c4a8de702247920071d49246995d39"
+            ]
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/25a2ae8b7cfa-80f40f9d2f87.json",
+      "source_manifest_sha256": "595d174296f4c9e9f2c0c7f70838c3237cd2a89acde497d6734cc02f36b9d85f",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "25a2ae8b7cfa:tests/custom_components/home_generative_agent/__pycache__"
+    },
+    {
+      "source_id": "25a2ae8b7cfa",
+      "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/custom_components/entity_note/__pycache__",
+      "relative": "tests/custom_components/entity_note/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/ac6fe337ece1.json",
+      "inventory_receipt_sha256": "dd64a6617c592df1585bf8732ce9ced2de1c521fb9d5c51bd1523fa9cbe6a560",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 9056102,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793128457243675018,
+        "ctime_ns": 1793550710026684362,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 2,
+      "directory_count": 0,
+      "logical_bytes": 7425,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": true,
+      "disposition": "generated-regenerable-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "tests/custom_components/entity_note/conftest.py",
+          "sha256": "db45761e58fd0e5f98e2f901fb232cce8a5f66530a6902fe927e271dd4a93249",
+          "git_blob_oid": "a3097c3d635b62b28b51dcf405f41fd33ab6a188",
+          "bytes": 2780,
+          "all_stage_index_oids": [
+            "a3097c3d635b62b28b51dcf405f41fd33ab6a188"
+          ]
+        },
+        {
+          "path": "tests/custom_components/entity_note/__init__.py",
+          "sha256": "190a021c1daea2dfd5771af8abc04f35b59a9f46e78862df7a2b16878ba2e2da",
+          "git_blob_oid": "078e7eff8eec66710fc450044e1eca6c3d085a21",
+          "bytes": 45,
+          "all_stage_index_oids": [
+            "078e7eff8eec66710fc450044e1eca6c3d085a21"
+          ]
+        }
+      ],
+      "top_children": [
+        "__init__.cpython-314.pyc",
+        "conftest.cpython-314-pytest-8.4.2.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "52b455ef2a137184cfbe2ac92edd5e947b2bd70f518b10a786eb3a009d664e1a",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/25a2ae8b7cfa",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "conftest.cpython-314-pytest-8.4.2.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/entity_note/conftest.py",
+            "sha256": "db45761e58fd0e5f98e2f901fb232cce8a5f66530a6902fe927e271dd4a93249",
+            "git_blob_oid": "a3097c3d635b62b28b51dcf405f41fd33ab6a188",
+            "bytes": 2780,
+            "all_stage_index_oids": [
+              "a3097c3d635b62b28b51dcf405f41fd33ab6a188"
+            ]
+          }
+        },
+        {
+          "cache_file": "__init__.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/custom_components/entity_note/__init__.py",
+            "sha256": "190a021c1daea2dfd5771af8abc04f35b59a9f46e78862df7a2b16878ba2e2da",
+            "git_blob_oid": "078e7eff8eec66710fc450044e1eca6c3d085a21",
+            "bytes": 45,
+            "all_stage_index_oids": [
+              "078e7eff8eec66710fc450044e1eca6c3d085a21"
+            ]
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/25a2ae8b7cfa-18bac10b2bce.json",
+      "source_manifest_sha256": "595d174296f4c9e9f2c0c7f70838c3237cd2a89acde497d6734cc02f36b9d85f",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "25a2ae8b7cfa:tests/custom_components/entity_note/__pycache__"
+    },
+    {
+      "source_id": "25a2ae8b7cfa",
+      "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/custom_components/plant_care_alerts/__pycache__",
+      "relative": "custom_components/plant_care_alerts/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/cb2ded71c8c0.json",
+      "inventory_receipt_sha256": "1f0fb7055b9b53fb66a9914ebbb2f9f07cd6b4e723addc7dee596f25d71395d9",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 9055871,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793083700698741521,
+        "ctime_ns": 1793550708841751027,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 1,
+      "directory_count": 0,
+      "logical_bytes": 8603,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": true,
+      "disposition": "generated-regenerable-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "custom_components/plant_care_alerts/state_machine.py",
+          "sha256": "a96c3a0e494cc6cabc8e59a7737bd51eb822b3c7f3d24da457d1f6ef51fed32a",
+          "git_blob_oid": "0312efb469ffe37063e50dab7038e0ca5c282aa9",
+          "bytes": 6653,
+          "all_stage_index_oids": [
+            "0312efb469ffe37063e50dab7038e0ca5c282aa9"
+          ]
+        }
+      ],
+      "top_children": [
+        "state_machine.cpython-314.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "52b455ef2a137184cfbe2ac92edd5e947b2bd70f518b10a786eb3a009d664e1a",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/25a2ae8b7cfa",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "state_machine.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "custom_components/plant_care_alerts/state_machine.py",
+            "sha256": "a96c3a0e494cc6cabc8e59a7737bd51eb822b3c7f3d24da457d1f6ef51fed32a",
+            "git_blob_oid": "0312efb469ffe37063e50dab7038e0ca5c282aa9",
+            "bytes": 6653,
+            "all_stage_index_oids": [
+              "0312efb469ffe37063e50dab7038e0ca5c282aa9"
+            ]
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/25a2ae8b7cfa-af2bdc8853f5.json",
+      "source_manifest_sha256": "595d174296f4c9e9f2c0c7f70838c3237cd2a89acde497d6734cc02f36b9d85f",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "25a2ae8b7cfa:custom_components/plant_care_alerts/__pycache__"
+    },
+    {
+      "source_id": "fec2da758ac6",
+      "source_root": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native",
+      "path": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native/tests/chatgpt_native/__pycache__",
+      "relative": "tests/chatgpt_native/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/9d436d5ab11e.json",
+      "inventory_receipt_sha256": "6652b7f624455bfa7327af1240e13317dd4b52017f5dffe821e74ab8fb224fb3",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 8017711,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1791280883471155654,
+        "ctime_ns": 1792082184084622974,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 2,
+      "directory_count": 0,
+      "logical_bytes": 6493,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": false,
+      "disposition": "generated-provenance-with-preexisting-index-gap-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "tests/chatgpt_native/test_access.py",
+          "sha256": "1155ba539704eb0fb8ef201599eecfac2cc1921e1f675ef6b511797a904ef28a",
+          "git_blob_oid": "c361fc68188d9577f93f1d89ed0d28b22bd25e8d",
+          "bytes": 2535,
+          "all_stage_index_oids": []
+        },
+        {
+          "path": "tests/chatgpt_native/__init__.py",
+          "sha256": "77ffce9fe8991788f10e8aee0a239301633a8e0eb08098532faeb58d85157a14",
+          "git_blob_oid": "76e963b44a95affeef667da6e4f6be347d20e380",
+          "bytes": 53,
+          "all_stage_index_oids": []
+        }
+      ],
+      "top_children": [
+        "__init__.cpython-314.pyc",
+        "test_access.cpython-314-pytest-9.0.3.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "68e38bca665fe310fd7f01fc849ae416c13e884104f709cd3b5bb6f57bcbc185",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/fec2da758ac6",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "test_access.cpython-314-pytest-9.0.3.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/chatgpt_native/test_access.py",
+            "sha256": "1155ba539704eb0fb8ef201599eecfac2cc1921e1f675ef6b511797a904ef28a",
+            "git_blob_oid": "c361fc68188d9577f93f1d89ed0d28b22bd25e8d",
+            "bytes": 2535,
+            "all_stage_index_oids": []
+          }
+        },
+        {
+          "cache_file": "__init__.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "tests/chatgpt_native/__init__.py",
+            "sha256": "77ffce9fe8991788f10e8aee0a239301633a8e0eb08098532faeb58d85157a14",
+            "git_blob_oid": "76e963b44a95affeef667da6e4f6be347d20e380",
+            "bytes": 53,
+            "all_stage_index_oids": []
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/fec2da758ac6-7cc319be511d.json",
+      "source_manifest_sha256": "0a032dd685f02f3fd5e2484bd3598a9a4f773d9691c16af5fa96c74ca0a2a71d",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "fec2da758ac6:tests/chatgpt_native/__pycache__"
+    },
+    {
+      "source_id": "fec2da758ac6",
+      "source_root": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native",
+      "path": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native/custom_components/chatgpt_native/__pycache__",
+      "relative": "custom_components/chatgpt_native/__pycache__",
+      "kind": "__pycache__",
+      "inventory_receipt": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/generated-inventory/b8fa366584cc.json",
+      "inventory_receipt_sha256": "dbf0a283d5672b8bc73daea3bbb69adb39d74b9da1cc371a827d8e634a2b92a2",
+      "original_root_signature": {
+        "device": 2081,
+        "inode": 8017677,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1791280883472558850,
+        "ctime_ns": 1792082184038279173,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 2,
+        "kind": "directory"
+      },
+      "file_count": 1,
+      "directory_count": 0,
+      "logical_bytes": 11383,
+      "tracked_descendants_all_stages": [],
+      "index_metadata_available": false,
+      "disposition": "generated-provenance-with-preexisting-index-gap-proposal",
+      "holds": [],
+      "inputs": [
+        {
+          "path": "custom_components/chatgpt_native/__init__.py",
+          "sha256": "9ac6cc5f608b85c14e15cb7b5a6d850299846ae14aa636a2e5a3a1ed90844b09",
+          "git_blob_oid": "91b18d770030d2195f1808ca8e673ffd17c51231",
+          "bytes": 5709,
+          "all_stage_index_oids": []
+        }
+      ],
+      "top_children": [
+        "__init__.cpython-314.pyc"
+      ],
+      "native_ignore_rules": [
+        {
+          "source": ".gitignore",
+          "line": 3,
+          "pattern": "**/__pycache__/",
+          "source_sha256": "68e38bca665fe310fd7f01fc849ae416c13e884104f709cd3b5bb6f57bcbc185",
+          "native_command": [
+            "git",
+            "--no-optional-locks",
+            "--git-dir=/home/ultra/work/backup-odroid-cleanup-20261205/generated-provenance-policy.git",
+            "--work-tree=/home/ultra/work/backup-odroid-cleanup-20261205/copied/source/fec2da758ac6",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin"
+          ]
+        }
+      ],
+      "source_bindings": [
+        {
+          "cache_file": "__init__.cpython-314.pyc",
+          "generator": "CPython tagged bytecode cache",
+          "source": {
+            "path": "custom_components/chatgpt_native/__init__.py",
+            "sha256": "9ac6cc5f608b85c14e15cb7b5a6d850299846ae14aa636a2e5a3a1ed90844b09",
+            "git_blob_oid": "91b18d770030d2195f1808ca8e673ffd17c51231",
+            "bytes": 5709,
+            "all_stage_index_oids": []
+          }
+        }
+      ],
+      "generator_proof": "Every regular entry has the CPython-tagged cache filename of an exact preserved sibling Python source; no other contents are present.",
+      "published_inventory_path": "audit/generated-provenance/inventories/fec2da758ac6-7c9397d12e97.json",
+      "source_manifest_sha256": "0a032dd685f02f3fd5e2484bd3598a9a4f773d9691c16af5fa96c74ca0a2a71d",
+      "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+      "key": "fec2da758ac6:custom_components/chatgpt_native/__pycache__"
+    }
+  ],
+  "limitations": "Preexisting index-metadata gaps are explicit per root; generated bytes are not represented as remote snapshots. Exact deletion still requires reviewed no-follow owner/mount/stat guards."
+}

@@ -1,0 +1,10 @@
+{
+  "approved": true,
+  "approved_by": "parent /root exact 21-root plan and full guard review; independent 80 refs and 19 normal-reader provenance documents RDC1121465",
+  "at": "2026-12-05T03:25:36.050264+00:00",
+  "plan_sha256": "d4b67aa8d76a9e9053436e2d7c9cfb376f040476a8e994350b88594f52a5d9bf",
+  "remote_script_sha256": "819a270dbb85f2cceb72385636502f1e5c75c6032f28e8a10fc92223db21c4cd",
+  "local_script_sha256": "cf8a874e0e982473aa8b9edb060dca9f8402a1dc3fbb8c70950fdb9ad0ebd793",
+  "verification_receipt_sha256": "0b64e165c6c9131a355a3bcb1543e4b2163c84bc0c011ce8ccff55f06a2e2213",
+  "scope": "Only11source roots (HA1+tg10) and10 plain tg registrations; original HA common store retained, no opaque moves."
+}
