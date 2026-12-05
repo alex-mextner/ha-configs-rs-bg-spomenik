@@ -665,6 +665,21 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.robot_entity_id, "vacuum.second")
         self.assertEqual(task.segments, (9,))
 
+    async def test_full_original_utterance_in_command_remains_a_preview(self) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        for index, new_session in enumerate((True, False)):
+            text = "Попроси Бориса сделать проверку команды сухую уборку в гостиной"
+            self.payload["session"].update(new=new_session, message_id=index)
+            self.payload["request"].update(
+                command=text.lower(), original_utterance=text
+            )
+            await self.dialogs.handle(self.payload)
+            command, preview = self.module.voice_preview(self.calls[-1])
+            self.assertTrue(preview)
+            task = core.plan_text(command, self.robots)[0]
+            self.assertEqual(task.robot_entity_id, "vacuum.first")
+            self.assertEqual(task.segments, (2,))
+
     async def test_empty_allowlist_is_closed(self) -> None:
         self.dialogs.user_ids = set()
         with self.assertRaises(self.module.DialogsDeniedError):

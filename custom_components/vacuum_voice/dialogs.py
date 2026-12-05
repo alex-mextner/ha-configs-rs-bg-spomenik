@@ -84,10 +84,14 @@ def _activation_prefix(prefix: list[str], *, launch: bool = False) -> list[str]:
 
 
 def voice_preview(text: str) -> tuple[str, bool]:
-    """Recognize an explicit read-only command check at the command boundary."""
+    """Keep an explicit command check read-only even in a full invocation."""
     words = tokens(text)
-    if words[:2] in (["проверь", "команду"], ["проверку", "команды"]):
-        return " ".join(words[2:]), True
+    for index in range(len(words) - 1):
+        if words[index : index + 2] in (
+            ["проверь", "команду"],
+            ["проверку", "команды"],
+        ):
+            return " ".join((*words[:index], *words[index + 2 :])), True
     return text, False
 
 
