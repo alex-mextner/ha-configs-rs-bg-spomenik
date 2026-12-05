@@ -680,6 +680,28 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(task.robot_entity_id, "vacuum.first")
             self.assertEqual(task.segments, (2,))
 
+    async def test_preview_marker_in_removed_activation_prefix_remains_read_only(
+        self,
+    ) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="сухую уборку в гостиной",
+            original_utterance="Попроси Бориса сделать проверку команды сухую уборку в гостиной",
+        )
+        await self.dialogs.handle(self.payload)
+        command, preview = self.module.voice_preview(self.calls[-1])
+        self.assertTrue(preview)
+        task = core.plan_text(command, self.robots)[0]
+        self.assertEqual(task.robot_entity_id, "vacuum.first")
+        self.assertEqual(task.segments, (2,))
+        self.payload["session"]["message_id"] = 1
+        self.payload["request"]["original_utterance"] = (
+            "Попроси Бориса сделать проверку команды гостиную сухую уборку в гостиной"
+        )
+        await self.dialogs.handle(self.payload)
+        self.assertEqual(len(self.calls), 1)
+
     async def test_empty_allowlist_is_closed(self) -> None:
         self.dialogs.user_ids = set()
         with self.assertRaises(self.module.DialogsDeniedError):

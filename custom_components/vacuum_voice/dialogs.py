@@ -142,8 +142,10 @@ def _activation_command(
     target = _activation_prefix(words[: -len(command)])
     if not target:
         return text
-    selector, action = activation_target(" ".join(target), robots)
-    stripped, preview = voice_preview(text)
+    target_text, activation_preview = voice_preview(" ".join(target))
+    selector, action = activation_target(target_text, robots)
+    stripped, command_preview = voice_preview(text)
+    preview = activation_preview or command_preview
     command = tokens(stripped)
     if command[:1] == ["сначала"]:
         command = command[1:]
