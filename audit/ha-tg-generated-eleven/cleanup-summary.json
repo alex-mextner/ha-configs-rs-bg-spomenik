@@ -1,0 +1,277 @@
+{
+  "at": "2026-12-05T03:26:26.621014+00:00",
+  "project": "ha-configs",
+  "batch": "ha-tg-generated-eleven",
+  "source_archive_ref": "refs/heads/archive/odroid-worktrees-20261205",
+  "source_archive_sha": "808c4fa5e1e79839b7082e9746628cda42ca8ff6",
+  "worktree_copies_removed": 1,
+  "copied_gitdirs_removed": 0,
+  "regular_files_verified": 400,
+  "symlink_targets_verified": 28,
+  "verified_bytes": 16323705,
+  "source_ids": [
+    "25a2ae8b7cfa"
+  ],
+  "removed": [
+    {
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "source_id": "25a2ae8b7cfa",
+      "source_inode": 8922226,
+      "files": 504,
+      "generated_entries": 76,
+      "directories": 102,
+      "completed_at": "2026-12-05T03:25:58.162720+00:00"
+    }
+  ],
+  "filesystem_before": {
+    "at": "2026-12-05T03:25:37.010503+00:00",
+    "path": "/mnt/wd500",
+    "filesystem": "/dev/sdc1",
+    "filesystem_size_bytes": 491106508800,
+    "filesystem_used_bytes": 397173321728,
+    "available_bytes": 68911071232,
+    "raw_observation_path": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/ha-tg-generated-eleven-filesystem-before-raw-df.json",
+    "raw_observation_sha256": "e5f0f089c52e8a1381c2f39bff4e52e6c51093b8f8622ec7774275a26fe46821",
+    "qualification": "Filesystem-wide read-only observation; other jobs may affect change."
+  },
+  "filesystem_after": {
+    "at": "2026-12-05T03:26:01.684887+00:00",
+    "path": "/mnt/wd500",
+    "filesystem": "/dev/sdc1",
+    "filesystem_size_bytes": 491106508800,
+    "filesystem_used_bytes": 397088735232,
+    "available_bytes": 68995657728,
+    "raw_observation_path": "/home/ultra/.local/state/conloca-worktree-cleanup-20261204/odroid/ha-tg-generated-eleven-filesystem-after-raw-df.json",
+    "raw_observation_sha256": "d0ffb41c9b6bb29b4f7473662bb6da712d5714bcd7c4c7281b87f7a9b9dc3c4b",
+    "qualification": "Filesystem-wide read-only observation; other jobs may affect change."
+  },
+  "observed_available_byte_change_including_concurrent_host_activity": 84586496,
+  "generated_entries_removed_without_body_reads": 76,
+  "generated_root_proofs": [
+    {
+      "key": "25a2ae8b7cfa:docker/chatgpt-web/__pycache__",
+      "source_id": "25a2ae8b7cfa",
+      "relative": "docker/chatgpt-web/__pycache__",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/docker/chatgpt-web/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-regenerable-proposal",
+      "all_stage_absence_proved": true,
+      "preexisting_index_metadata_gap": false,
+      "file_count": 2,
+      "directory_count": 1,
+      "files_metadata_sha256": "8ea206cff921a1fe52a8dacb6161c3d4e05d30ccf2430b149e93393b527831a7",
+      "directories_metadata_sha256": "94dfb88d418115c610f248928862c1e9a1c3f164fa4176d64b9a67f0fbfd7e30",
+      "inventory_sha256": "1b6dedf01e6ee8f450c9d16bed049e2700d03521e38990c6905c1fef51808d09",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/25a2ae8b7cfa-d8b67e8986e4.json",
+      "no_generated_file_body_read_required": true
+    },
+    {
+      "key": "25a2ae8b7cfa:scripts/__pycache__",
+      "source_id": "25a2ae8b7cfa",
+      "relative": "scripts/__pycache__",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/scripts/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-regenerable-proposal",
+      "all_stage_absence_proved": true,
+      "preexisting_index_metadata_gap": false,
+      "file_count": 2,
+      "directory_count": 1,
+      "files_metadata_sha256": "4d75216fb4606e003bf18e793a607c9d32db692f5f12192056295a274f5c531b",
+      "directories_metadata_sha256": "9d9f3f742da22d71738e70bd58621c86e965af13c2482b8f61983bf478a99615",
+      "inventory_sha256": "d7e003ba3aa0e72d984f0c41a43b1f0e1c0bb353e0bbb93a6bdc8dea934c03cf",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/25a2ae8b7cfa-4d74814bda58.json",
+      "no_generated_file_body_read_required": true
+    },
+    {
+      "key": "25a2ae8b7cfa:tests/__pycache__",
+      "source_id": "25a2ae8b7cfa",
+      "relative": "tests/__pycache__",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-regenerable-proposal",
+      "all_stage_absence_proved": true,
+      "preexisting_index_metadata_gap": false,
+      "file_count": 8,
+      "directory_count": 1,
+      "files_metadata_sha256": "1abfdbf8c2380758f781bccec130cd6175fc3f0f6433fb1059b69607b813bd37",
+      "directories_metadata_sha256": "6e8177d7195dc0b68c151ff7ff94dcb2ce6d842f08ad7678476690df45950976",
+      "inventory_sha256": "c1b9ceae6cde3ce88f53851cda4ac9bf5e0a199a4a0a058d7ac5e43f23408305",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/25a2ae8b7cfa-86f647894040.json",
+      "no_generated_file_body_read_required": true
+    },
+    {
+      "key": "25a2ae8b7cfa:tests/plant_care/__pycache__",
+      "source_id": "25a2ae8b7cfa",
+      "relative": "tests/plant_care/__pycache__",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/plant_care/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-regenerable-proposal",
+      "all_stage_absence_proved": true,
+      "preexisting_index_metadata_gap": false,
+      "file_count": 7,
+      "directory_count": 1,
+      "files_metadata_sha256": "bfd84051ebd58d131e1510e2c1daa545847d1d9d84e6c5f36dae7d1abb47bbb8",
+      "directories_metadata_sha256": "38e84e39c14fdd40d728994d451b962ac85d1108affdbbdd047f6266eeb16353",
+      "inventory_sha256": "74de639a4d84fac63a9a89e849eb1cd960dd6fb39a2fe3f075985e52b1bb522a",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/25a2ae8b7cfa-458437ac1453.json",
+      "no_generated_file_body_read_required": true
+    },
+    {
+      "key": "25a2ae8b7cfa:tests/custom_components/home_generative_agent/__pycache__",
+      "source_id": "25a2ae8b7cfa",
+      "relative": "tests/custom_components/home_generative_agent/__pycache__",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/custom_components/home_generative_agent/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-regenerable-proposal",
+      "all_stage_absence_proved": true,
+      "preexisting_index_metadata_gap": false,
+      "file_count": 54,
+      "directory_count": 1,
+      "files_metadata_sha256": "acd913f23f6adc26817588b6249574ef14148ee0901066b8133f524a241a76bd",
+      "directories_metadata_sha256": "99e960d6f0a9904f800630a5609f8ed858572ca6e51f02facf14176ac00610c0",
+      "inventory_sha256": "4b41bc0b7d8dc2cda066d3980522caf72dd98e476ef711178f54afff5001f43e",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/25a2ae8b7cfa-80f40f9d2f87.json",
+      "no_generated_file_body_read_required": true
+    },
+    {
+      "key": "25a2ae8b7cfa:tests/custom_components/entity_note/__pycache__",
+      "source_id": "25a2ae8b7cfa",
+      "relative": "tests/custom_components/entity_note/__pycache__",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/tests/custom_components/entity_note/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-regenerable-proposal",
+      "all_stage_absence_proved": true,
+      "preexisting_index_metadata_gap": false,
+      "file_count": 2,
+      "directory_count": 1,
+      "files_metadata_sha256": "91fb9eff1466e4dd88330643f8852909e1ad14b1ef2bbb08f9a05d0e689ee556",
+      "directories_metadata_sha256": "d5d86c5554d8e218f9ca37b3b90cba7596044c454bca018d250debae70bfbaee",
+      "inventory_sha256": "dd64a6617c592df1585bf8732ce9ced2de1c521fb9d5c51bd1523fa9cbe6a560",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/25a2ae8b7cfa-18bac10b2bce.json",
+      "no_generated_file_body_read_required": true
+    },
+    {
+      "key": "25a2ae8b7cfa:custom_components/plant_care_alerts/__pycache__",
+      "source_id": "25a2ae8b7cfa",
+      "relative": "custom_components/plant_care_alerts/__pycache__",
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/custom_components/plant_care_alerts/__pycache__",
+      "kind": "__pycache__",
+      "disposition": "generated-regenerable-proposal",
+      "all_stage_absence_proved": true,
+      "preexisting_index_metadata_gap": false,
+      "file_count": 1,
+      "directory_count": 1,
+      "files_metadata_sha256": "20001ea694ab779860e4662ea9368c2e9face84f613c2de067a938c86f7acd22",
+      "directories_metadata_sha256": "c8d83e2326c2b9e5eba47372740fdfd4c9b2387bd570b1712cd6aae5522e80c5",
+      "inventory_sha256": "1f0fb7055b9b53fb66a9914ebbb2f9f07cd6b4e723addc7dee596f25d71395d9",
+      "publication": {
+        "project": "ha-configs",
+        "repository": "alex-mextner/archive-ha-configs-worktrees",
+        "ref": "refs/heads/archive/odroid-generated-provenance-20261205-v2",
+        "sha": "c9c6880a90784197a721394c3d732cc2aa9e6d90",
+        "proof_path": "audit/generated-provenance-v2/proof.json",
+        "proof_sha256": "d635f6bf1436642441c5859adb992a9256a14b61036e4a756e54a8f1b075b16e"
+      },
+      "published_inventory_path": "audit/generated-provenance-v2/inventories/25a2ae8b7cfa-af2bdc8853f5.json",
+      "no_generated_file_body_read_required": true
+    }
+  ],
+  "primary_checkout_and_common_objects_removed": false,
+  "retained_original_common_store_dependencies": [
+    {
+      "path": "/mnt/wd500/home-offload/xp/ha-plant-care-config/.git",
+      "project": "ha-configs",
+      "source_ids": [
+        "25a2ae8b7cfa"
+      ],
+      "reason": "Approved retained original full common-store dependency; exclude entire primary backup repository metadata from this source deletion pass.",
+      "signature": {
+        "device": 2081,
+        "inode": 9054492,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793129270759716455,
+        "ctime_ns": 1793550698159322882,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 9,
+        "kind": "directory"
+      },
+      "observed_signature": {
+        "device": 2081,
+        "inode": 9054492,
+        "mode": 509,
+        "bytes": 4096,
+        "mtime_ns": 1793129270759716455,
+        "ctime_ns": 1793550698159322882,
+        "uid": 1000,
+        "gid": 1000,
+        "nlink": 9,
+        "kind": "directory"
+      },
+      "no_store_content_read": true,
+      "retained_outside_deletion_roots": true
+    }
+  ],
+  "history_upload_scope": "none",
+  "opaque_files_moved": 0,
+  "opaque_retention_dependencies": [],
+  "per_source_history_recovery": [
+    {
+      "source_id": "25a2ae8b7cfa",
+      "metadata_unavailable_at_discovery": false,
+      "retained_original_common_store": "/mnt/wd500/home-offload/xp/ha-plant-care-config/.git",
+      "full_original_history_retained_locally": true,
+      "history_upload_scope": "none",
+      "qualification": "Available index recovery and explicit original-history dependencies are recorded in the source manifest."
+    }
+  ]
+}

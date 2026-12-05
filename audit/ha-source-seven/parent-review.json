@@ -1,0 +1,10 @@
+{
+  "approved": true,
+  "approved_by": "parent /root exact plan/code,181 current required refs, source-only retained common disjointness and ordinary copied registration scope review; independent RDC814975",
+  "at": "2026-12-05T02:45:35.515795+00:00",
+  "plan_sha256": "c101820bf307069e5adbd4b2d4bc5fc7b8c3cf67732878fc2f062fe0c28c0cc9",
+  "remote_script_sha256": "171014d61376b561f8b45ba92acdf3ca798ea32c88a462e1ac46952421e4f29e",
+  "local_script_sha256": "76118d365fed1c30938d04e24b795a1f468b721cbeb7d583624ae6036cc09d85",
+  "verification_receipt_sha256": "e09b43ab71a2e71fc3c8fd6a5b4ac1422ef89d22c47d23792c317edd63319906",
+  "scope": "Only exact literal roots in this plan. No opaque moves or embedded object store removal."
+}
