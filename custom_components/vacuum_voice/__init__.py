@@ -246,7 +246,8 @@ class Router:
             "supported": supported,
             "service": "dreame_vacuum.vacuum_install_voice_pack" if supported else None,
             "prepare_service": "vacuum_voice.prepare_voice_pack" if supported else None,
-            "current_language": str(current) if current is not None else None,
+            "current_packet_id": str(current) if current is not None else None,
+            "current_language": None,
             "max_size": MAX_VOICE_PACK_SIZE,
             "compatibility": "unverified",
         }
