@@ -182,9 +182,10 @@ def _bound_area(
     return None, "ambiguous" if found else "unbound"
 
 
-def _room(  # noqa: PLR0913, PLR0917 - explicit map/area binding boundary
+def _room(  # noqa: PLR0913 - explicit map/area binding boundary
     segment_id: Any,
     value: Any,
+    *,
     aliases: dict,
     bindings: dict,
     areas: Mapping[str, Any],
@@ -233,10 +234,10 @@ def _rooms(
         room = _room(
             segment_id,
             value,
-            config.get("room_aliases", {}),
-            config.get("room_areas", {}),
-            areas,
-            floor_id,
+            aliases=config.get("room_aliases", {}),
+            bindings=config.get("room_areas", {}),
+            areas=areas,
+            floor_id=floor_id,
         )
         if room:
             result.append(room)
