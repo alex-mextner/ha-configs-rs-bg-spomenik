@@ -200,7 +200,8 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.hass.auth = SimpleNamespace(async_get_user=AsyncMock(return_value=user))
         capability = router.snapshot()["robots"][0]["voice_pack"]
         self.assertTrue(capability["supported"])
-        self.assertEqual(capability["current_language"], "EN")
+        self.assertEqual(capability["current_packet_id"], "EN")
+        self.assertIsNone(capability["current_language"])
         self.assertEqual(capability["compatibility"], "unverified")
         package = {
             "url": "https://example.org/voice.tar.gz",
