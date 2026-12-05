@@ -93,9 +93,30 @@ status and queue cancellation retain their existing household-wide meaning.
 
 «Отправь Коляна …» and «запусти пылесос …» are supported inside the skill or
 through the Home Assistant service. The handler cannot intercept ordinary Alice
-requests that the platform does not deliver to it. Ongoing sessions use
-`request.command` and normal catalog disambiguation; no persistent default robot
-is inferred.
+requests that the platform does not deliver to it. An empty skill launch asks for
+the cleaning target and keeps the validated activation selector for five minutes
+in that exact authorized user and session. A follow-up such as «в гостиной» now
+answers that prompt: the planner receives the selected robot and the room with
+normal dry cleaning as the default. A generic launch retains no invented robot;
+rooms shared by multiple robots still require clarification. An explicit robot
+in the follow-up overrides the pending selection. Unknown or removed rooms,
+conflicting floors and changed catalogs remain subject to the same planner checks.
+Cancellation and session restart discard the pending selection; it is never
+shared between users or sessions.
+
+To verify actual Alice routing without starting cleaning, say «Попроси Коляна
+сделать проверку команды сухую уборку в гостиной». Inside the skill, use «Проверь
+команду убери гостиную». The explicit preview marker is preserved when the skill
+activation consumes the robot name or action. The response names the validated
+target and says that cleaning did not start. Preview uses the same planner,
+capability checks and permission boundary, with `dry_run` enabled. It cannot cancel
+an active queue or issue a motor command.
+
+`sensor.vacuum_voice.last_voice_request` shows only the latest authenticated
+utterance, the normalized command, whether it was a preview, and its actual result
+and plan. It contains no skill, session or user identifiers. This is a private
+runtime observation for diagnosing what Alice actually delivered; a simulated
+webhook request is not evidence of acoustic speech recognition.
 
 This integration owns a separate secret Home Assistant webhook. It does not change
 `/api/yandex_dialogs`, its global handler, or existing `search_tv` automations. An

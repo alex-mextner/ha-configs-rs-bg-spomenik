@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from .core import (
     Robot,
     activation_target,
     fail,
+    has_robot_target,
     has_spatial_target,
     tokens,
 )
@@ -29,6 +31,7 @@ if TYPE_CHECKING:
 
 MAX_REQUESTS = 512
 REPLAY_TTL = 24 * 60 * 60
+CONVERSATION_TTL = 5 * 60
 IDENTITY_LIMIT = 256
 RESPONSE_TIMEOUT = 3.5
 # Cleaning nouns, actions and targets remain meaningful beyond grammatical fillers.
@@ -37,6 +40,11 @@ ACTIVATION_FILLER = REQUEST_FILLER | {"а"}  # noqa: RUF001 - Russian.
 
 class DialogsDeniedError(ValueError):
     """Malformed or unauthorized public input, never forwarded to services."""
+
+
+def _validate_new_session(session: dict[str, Any]) -> None:
+    if "new" in session and type(session["new"]) is not bool:
+        raise DialogsDeniedError
 
 
 def _original_utterance(request: dict[str, Any]) -> str | None:
@@ -49,12 +57,21 @@ def _original_utterance(request: dict[str, Any]) -> str | None:
     return original
 
 
-def _activation_prefix(prefix: list[str]) -> list[str]:
+def _activation_prefix(prefix: list[str], *, launch: bool = False) -> list[str]:
     """Strip only documented invocation wrappers, preserving the skill selector."""
     if prefix[:1] == ["алиса"]:
         prefix = prefix[1:]
     if not prefix:
         return []
+    if launch:
+        for invocation in (
+            ("запусти", "навык"),
+            ("запусти", "чат", "с"),  # noqa: RUF001 - Russian preposition.
+            ("давай", "поиграем", "в"),
+            ("сыграем", "в"),
+        ):
+            if prefix[: len(invocation)] == list(invocation):
+                return prefix[len(invocation) :]
     for invocation in (("попроси",), ("скажи",), ("спроси", "у"), ("узнай", "у")):  # noqa: RUF001 - Russian preposition.
         if prefix[: len(invocation)] != list(invocation):
             continue
@@ -64,6 +81,43 @@ def _activation_prefix(prefix: list[str]) -> list[str]:
         return target
     error_code = "invalid_activation"
     raise PlanError(error_code, "Уточните обращение к пылесосу и команду уборки.")
+
+
+def voice_preview(text: str) -> tuple[str, bool]:
+    """Recognize an explicit read-only command check at the command boundary."""
+    words = tokens(text)
+    if words[:2] in (["проверь", "команду"], ["проверку", "команды"]):
+        return " ".join(words[2:]), True
+    return text, False
+
+
+def _preview_command(text: str, *, preview: bool) -> str:
+    return f"проверь команду {text}" if preview else text
+
+
+def _launch_selector(
+    original: str | None, robots: tuple[Robot, ...]
+) -> tuple[str, ...]:
+    if not original:
+        return ()
+    target = _activation_prefix(tokens(original), launch=True)
+    if not target:
+        return ()
+    selector, _action = activation_target(" ".join(target), robots)
+    return tuple(selector)
+
+
+def _continue_activation(
+    text: str, selector: tuple[str, ...], robots: tuple[Robot, ...]
+) -> str:
+    """Answer this session's cleaning prompt without borrowing another user's target."""
+    command, preview = voice_preview(text)
+    words = tokens(command)
+    first = SEQUENCE_RE.split(" ".join(words), maxsplit=1)[0]
+    target = [] if has_robot_target(command, robots) else list(selector)
+    if not set(tokens(first)) & ACTIONS and has_spatial_target(first, robots):
+        target.append("убери")
+    return _preview_command(" ".join((*target, *words)), preview=preview)
 
 
 def _activation_command(
@@ -85,6 +139,8 @@ def _activation_command(
     if not target:
         return text
     selector, action = activation_target(" ".join(target), robots)
+    stripped, preview = voice_preview(text)
+    command = tokens(stripped)
     if command[:1] == ["сначала"]:
         command = command[1:]
     first = SEQUENCE_RE.split(" ".join(command), maxsplit=1)[0]
@@ -93,13 +149,13 @@ def _activation_command(
         fail("invalid_sequence", "Уточните первый шаг уборки.")
     if action and (action in DRY_ACTIONS or not content & ACTIONS):
         selector.append(action)
-    return " ".join((*selector, *command))
+    return _preview_command(" ".join((*selector, *command)), preview=preview)
 
 
 class Dialogs:
     """Coalesce retries while retaining an in-flight physical dispatch on timeout."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - explicit protocol, executor and observation dependencies
         self,
         skill_id: str,
         user_ids: set[str],
@@ -107,12 +163,18 @@ class Dialogs:
         *,
         timeout: float = RESPONSE_TIMEOUT,
         catalog: Callable[[], tuple[Robot, ...]] | None = None,
+        on_update: Callable[[], None] | None = None,
     ) -> None:
         """Keep bounded request replay state separate from robot ownership."""
         self.skill_id, self.user_ids, self.command = skill_id, user_ids, command
         self.timeout = timeout
         self.catalog = catalog
-        self.requests: dict[tuple[str, str, int], tuple[str, float, asyncio.Task]] = {}
+        self.requests: dict[
+            tuple[str, str, str, int], tuple[str, float, asyncio.Task]
+        ] = {}
+        self.contexts: dict[tuple[str, str, str], tuple[tuple[str, ...], float]] = {}
+        self.on_update = on_update
+        self.last_request: dict[str, Any] = {}
 
     def close(self) -> None:
         """Release request tasks only when Home Assistant itself is shutting down."""
@@ -120,10 +182,12 @@ class Dialogs:
             if not task.done():
                 task.cancel()
         self.requests.clear()
+        self.contexts.clear()
+        self.last_request.clear()
 
     def _request(
         self, data: Any
-    ) -> tuple[tuple[str, str, int], str, tuple[Robot, ...]]:
+    ) -> tuple[tuple[str, str, str, int], str, tuple[Robot, ...]]:
         if not isinstance(data, dict) or data.get("version") != "1.0":
             raise DialogsDeniedError
         session, request = data.get("session"), data.get("request")
@@ -150,15 +214,54 @@ class Dialogs:
             or len(text) > MAX_TEXT
         ):
             raise DialogsDeniedError
+        _validate_new_session(session)
         original = _original_utterance(request)
         robots = self.catalog() if self.catalog else ()
-        text = _activation_command(
-            text.strip(),
-            original,
-            session.get("new"),
-            robots,
-        )
-        return (self.skill_id, session_id, message_id), text, robots
+        self.last_request = {
+            "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "command": text,
+            "original_utterance": original or "",
+            "normalized_command": "",
+            "preview": False,
+            "status": "processing",
+            "message": "",
+        }
+        session_key, text = self._session_command(session, request, robots)
+        self.last_request["normalized_command"] = text
+        self.last_request["preview"] = voice_preview(text)[1]
+        if self.on_update:
+            self.on_update()
+        return (*session_key, message_id), text, robots
+
+    def _session_command(
+        self,
+        session: dict[str, Any],
+        request: dict[str, Any],
+        robots: tuple[Robot, ...],
+    ) -> tuple[tuple[str, str, str], str]:
+        """Keep a bounded selection only after this authorized session's launch."""
+        text, original = request.get("command", ""), request.get("original_utterance")
+        now = time.monotonic()
+        self.contexts = {
+            key: value
+            for key, value in self.contexts.items()
+            if now - value[1] < CONVERSATION_TTL
+        }
+        session_key = (self.skill_id, session["user"]["user_id"], session["session_id"])
+        new_session = session.get("new") is True
+        if new_session:
+            self.contexts.pop(session_key, None)
+            if not text.strip() and len(self.contexts) < MAX_REQUESTS:
+                self.contexts[session_key] = (_launch_selector(original, robots), now)
+        text = _activation_command(text.strip(), original, new_session, robots)
+        if new_session or not text or session_key not in self.contexts:
+            return session_key, text
+        command = " ".join(tokens(text))
+        if command in CANCEL_COMMANDS:
+            self.contexts.pop(session_key, None)
+        elif command not in STATUS_COMMANDS:
+            text = _continue_activation(text, self.contexts[session_key][0], robots)
+        return session_key, text
 
     @staticmethod
     def response(text: str) -> dict[str, Any]:
@@ -173,12 +276,27 @@ class Dialogs:
         try:
             key, text, robots = self._request(data)
         except PlanError as error:
-            return self.response(error.message)
-        if not text:
-            return self.response(
-                "Скажите, какой пылесос, режим и комнату выбрать для уборки."
+            self._observe_result(
+                self.last_request,
+                {"ok": False, "message": error.message, "code": error.code},
             )
-        fingerprint = hashlib.sha256(text.encode()).hexdigest()
+            return self.response(error.message)
+        observation = self.last_request
+        if not text:
+            message = "Скажите, какой пылесос, режим и комнату выбрать для уборки."
+            self._observe_result(observation, {"ok": True, "message": message})
+            return self.response(message)
+        request = data["request"]
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                [
+                    request.get("command"),
+                    request.get("original_utterance"),
+                    data["session"].get("new"),
+                ],
+                ensure_ascii=False,
+            ).encode()
+        ).hexdigest()
         now = time.monotonic()
         self.requests = {
             k: value
@@ -205,4 +323,18 @@ class Dialogs:
                 "Команда принята к обработке. Результат будет виден в Home Assistant; "
                 "повторять команду не нужно."
             )
+        self._observe_result(observation, result)
         return self.response(result["message"])
+
+    def _observe_result(
+        self, observation: dict[str, Any], result: dict[str, Any]
+    ) -> None:
+        """Expose only the latest authenticated utterance and actual planner result."""
+        observation.update(
+            status="complete" if result.get("ok") else "rejected",
+            message=result["message"],
+            code=result.get("code", ""),
+            plan=result.get("plan", []),
+        )
+        if self.last_request is observation and self.on_update:
+            self.on_update()
