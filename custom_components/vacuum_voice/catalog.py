@@ -437,12 +437,34 @@ def _selected_map(
     return SelectedMap(entity_id, camera, identity, map_id, source_map_id, rooms)
 
 
+def _single_map(vacuum: Any) -> bool:
+    """Prove that the selected map is the robot's only available saved map."""
+    attrs = vacuum.attributes if vacuum else {}
+    maps = attrs.get("maps")
+    selected = attrs.get("selected_map_id")
+    if not isinstance(maps, list) or selected is None:
+        return False
+    identities = {
+        str(value["id"])
+        for value in maps
+        if isinstance(value, dict) and value.get("id") is not None
+    }
+    return identities == {str(selected)} and attrs.get("map_count", 1) == 1
+
+
 def _map_floor(
-    sources: CatalogSources, entry: Any, device: Any, map_config: dict[str, Any]
+    sources: CatalogSources,
+    entry: Any,
+    device: Any,
+    map_config: dict[str, Any],
+    vacuum: Any,
 ) -> tuple[str | None, Any]:
-    area = sources.areas.get(entry.area_id or device.area_id)
-    floor_id = map_config.get("floor_id", area.floor_id if area else None)
-    return floor_id, sources.floors.get(floor_id)
+    floor_id = map_config.get("floor_id")
+    if floor_id is None and _single_map(vacuum):
+        area = sources.areas.get(entry.area_id or device.area_id)
+        floor_id = area.floor_id if area else None
+    floor = sources.floors.get(floor_id)
+    return (floor_id if floor else None), floor
 
 
 def _map_name(camera: Any) -> str:
@@ -468,18 +490,24 @@ def _map_properties(
     override = sources.config.get(entry.entity_id, {})
     selected = _selected_map(sources, entry, override, vacuum)
     map_config = override.get("maps", {}).get(selected.source_map_id, {})
-    floor_id, floor = _map_floor(sources, entry, device, map_config)
+    legacy = (
+        override
+        if str(override.get("saved_map_id")) == selected.source_map_id
+        or _single_map(vacuum)
+        else {}
+    )
+    floor_id, floor = _map_floor(sources, entry, device, map_config, vacuum)
     room_config = {
         "room_aliases": {
-            **override.get("room_aliases", {}),
+            **legacy.get("room_aliases", {}),
             **map_config.get("room_aliases", {}),
         },
         "room_areas": map_config.get("room_areas", {}),
     }
     return {
-        "floor": floor.name if floor else override.get("floor", ""),
+        "floor": floor.name if floor else legacy.get("floor", ""),
         "floor_aliases": _names(
-            [*_floor_aliases(floor), *override.get("floor_aliases", [])]
+            [*_floor_aliases(floor), *legacy.get("floor_aliases", [])]
         ),
         "rooms": _rooms(selected.rooms, room_config, sources.areas, floor_id),
         "zones": _zones(override, selected.source_map_id),

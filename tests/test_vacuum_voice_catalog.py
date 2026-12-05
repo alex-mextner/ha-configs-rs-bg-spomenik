@@ -47,7 +47,12 @@ class CatalogTests(unittest.TestCase):
         self.states = {
             "vacuum.robot_vacuum": Item(
                 state="docked",
-                attributes={"friendly_name": "Борис", "selected_map_id": 7},
+                attributes={
+                    "friendly_name": "Борис",
+                    "selected_map_id": 7,
+                    "map_count": 1,
+                    "maps": [{"id": 7, "name": "Floor1"}],
+                },
             ),
             "camera.robot_map": Item(
                 state="idle",
@@ -375,6 +380,48 @@ class CatalogTests(unittest.TestCase):
         room = self.catalog(config)[0].rooms[0]
         self.assertEqual(room.binding_status, "ambiguous")
         self.assertIsNone(room.area_id)
+
+    def test_another_map_cannot_inherit_device_floor_or_area_aliases(self) -> None:
+        attrs = self.states["vacuum.robot_vacuum"].attributes
+        attrs.update(
+            selected_map_id=8,
+            map_count=2,
+            maps=[{"id": 7, "name": "Floor1"}, {"id": 8, "name": "Floor2"}],
+        )
+        self.states["camera.robot_map"].attributes["saved_map_id"] = 8
+        config = {
+            "vacuum.robot_vacuum": {
+                "maps": {"7": {"floor_id": "floor"}},
+                "floor": "Первый этаж",
+                "floor_aliases": ["Внизу"],
+                "room_aliases": {"1": ["Нижний зал"]},
+            }
+        }
+        robot = self.catalog(config)[0]
+        self.assertEqual(robot.source_map_id, "8")
+        self.assertIsNone(robot.floor_id)
+        self.assertEqual(robot.floor, "")
+        self.assertIsNone(robot.rooms[0].area_id)
+        self.assertEqual(robot.rooms[0].binding_status, "unbound")
+        self.assertNotIn("Зал", robot.rooms[0].aliases)
+        self.assertNotIn("Нижний зал", robot.rooms[0].aliases)
+        self.assertNotIn("Внизу", robot.floor_aliases)
+        self.floors["upper"] = Item(name="Второй этаж", aliases=set())
+        self.areas["upper_room"] = Item(
+            name="Гостиная", aliases={"Верхний зал"}, floor_id="upper"
+        )
+        config["vacuum.robot_vacuum"]["maps"]["8"] = {"floor_id": "upper"}
+        bound = self.catalog(config)[0]
+        self.assertEqual(bound.floor_id, "upper")
+        self.assertEqual(bound.rooms[0].area_id, "upper_room")
+        self.assertIn("Верхний зал", bound.rooms[0].aliases)
+        self.assertNotIn("Зал", bound.rooms[0].aliases)
+
+    def test_device_floor_needs_single_map_evidence(self) -> None:
+        attrs = self.states["vacuum.robot_vacuum"].attributes
+        attrs.pop("maps")
+        self.assertIsNone(self.catalog()[0].floor_id)
+        self.assertIsNone(self.catalog()[0].rooms[0].area_id)
 
     def test_native_suction_options_do_not_confuse_quiet_with_fan_silent(self) -> None:
         entry = Item(**vars(self.entries[2]))
