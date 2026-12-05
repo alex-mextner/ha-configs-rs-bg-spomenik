@@ -1,0 +1,48 @@
+{
+  "source_id": "25a2ae8b7cfa",
+  "source_root": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+  "path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery/docker/chatgpt-web/__pycache__",
+  "relative": "docker/chatgpt-web/__pycache__",
+  "signature": {
+    "device": 2081,
+    "inode": 9055881,
+    "mode": 509,
+    "bytes": 4096,
+    "mtime_ns": 1793128457209247029,
+    "ctime_ns": 1793550708879978006,
+    "uid": 1000,
+    "gid": 1000,
+    "nlink": 2,
+    "kind": "directory"
+  },
+  "directories": [],
+  "files": [
+    {
+      "device": 2081,
+      "inode": 9056905,
+      "mode": 436,
+      "bytes": 53659,
+      "mtime_ns": 1793128457209247029,
+      "ctime_ns": 1793550708873388081,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "bridge.cpython-314.pyc"
+    },
+    {
+      "device": 2081,
+      "inode": 9056906,
+      "mode": 436,
+      "bytes": 22133,
+      "mtime_ns": 1793128457203479974,
+      "ctime_ns": 1793550708879242593,
+      "uid": 1000,
+      "gid": 1000,
+      "nlink": 1,
+      "kind": "file",
+      "relative": "test_bridge.cpython-314-pytest-8.4.2.pyc"
+    }
+  ],
+  "errors": []
+}
