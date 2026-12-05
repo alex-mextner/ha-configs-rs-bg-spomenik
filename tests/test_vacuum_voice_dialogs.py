@@ -527,6 +527,181 @@ class DialogsTests(unittest.IsolatedAsyncioTestCase):
                 ][: index + 1],
             )
 
+    async def test_room_reply_after_empty_skill_launch_keeps_selected_robot(
+        self,
+    ) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="", original_utterance="Попроси Бориса убраться"
+        )
+        response = await self.dialogs.handle(self.payload)
+        self.assertIn("Скажите", response["response"]["text"])
+        self.assertEqual(self.calls, [])
+        self.payload["session"].update(new=False, message_id=1)
+        self.payload["request"].update(
+            command="в гостиной", original_utterance="в гостиной"
+        )
+        await self.dialogs.handle(self.payload)
+        task = core.plan_text(self.calls[-1], self.robots)[0]
+        self.assertEqual(task.robot_entity_id, "vacuum.first")
+        self.assertEqual(task.segments, (2,))
+        self.assertEqual(task.cleaning_mode, "vacuum_only")
+
+    async def test_room_reply_to_plain_launch_still_requires_an_unambiguous_robot(
+        self,
+    ) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(command="", original_utterance="")
+        await self.dialogs.handle(self.payload)
+        self.payload["session"].update(new=False, message_id=1)
+        self.payload["request"].update(
+            command="в гостиной", original_utterance="в гостиной"
+        )
+        await self.dialogs.handle(self.payload)
+        with self.assertRaises(core.PlanError) as caught:
+            core.plan_text(self.calls[-1], self.robots)
+        self.assertEqual(caught.exception.code, "ambiguous_robot")
+
+    async def test_preview_recovers_the_same_robot_and_room_without_losing_marker(
+        self,
+    ) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="проверку команды сухую уборку в гостиной",
+            original_utterance="Попроси Бориса сделать проверку команды сухую уборку в гостиной",
+        )
+        await self.dialogs.handle(self.payload)
+        command, preview = self.module.voice_preview(self.calls[-1])
+        self.assertTrue(preview)
+        task = core.plan_text(command, self.robots)[0]
+        self.assertEqual(task.robot_entity_id, "vacuum.first")
+        self.assertEqual(task.segments, (2,))
+        self.assertEqual(
+            self.dialogs.last_request["command"], self.payload["request"]["command"]
+        )
+        self.assertTrue(self.dialogs.last_request["preview"])
+        self.assertNotIn("user_id", self.dialogs.last_request)
+
+    async def test_room_context_never_crosses_user_or_session(self) -> None:
+        self.dialogs.user_ids.add("another-owner")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="", original_utterance="Попроси Бориса убраться"
+        )
+        await self.dialogs.handle(self.payload)
+        for change in ({"session_id": "other"}, {"user": {"user_id": "another-owner"}}):
+            data = deepcopy(self.payload)
+            data["session"].update(new=False, message_id=1, **change)
+            data["request"].update(
+                command="в гостиной", original_utterance="в гостиной"
+            )
+            await self.dialogs.handle(data)
+            self.assertEqual(self.calls[-1], "в гостиной")
+
+    async def test_room_context_expires_without_changing_a_replayed_dispatch(
+        self,
+    ) -> None:
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="", original_utterance="Попроси Бориса убраться"
+        )
+        await self.dialogs.handle(self.payload)
+        self.payload["session"].update(new=False, message_id=1)
+        self.payload["request"].update(
+            command="в гостиной", original_utterance="в гостиной"
+        )
+        first = await self.dialogs.handle(self.payload)
+        for key, (selector, seen) in list(self.dialogs.contexts.items()):
+            self.dialogs.contexts[key] = (
+                selector,
+                seen - self.module.CONVERSATION_TTL - 1,
+            )
+        second = await self.dialogs.handle(self.payload)
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.calls), 1)
+        self.payload["session"]["message_id"] = 2
+        await self.dialogs.handle(self.payload)
+        self.assertEqual(self.calls[-1], "в гостиной")
+
+    async def test_room_context_does_not_expand_unknown_or_removed_rooms(self) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="", original_utterance="Попроси Бориса убраться"
+        )
+        await self.dialogs.handle(self.payload)
+        self.payload["session"].update(new=False, message_id=1)
+        self.payload["request"].update(
+            command="в неизвестной комнате", original_utterance="в неизвестной комнате"
+        )
+        await self.dialogs.handle(self.payload)
+        with self.assertRaises(core.PlanError):
+            core.plan_text(self.calls[-1], self.robots)
+        self.robots = (replace(self.robots[0], rooms=()),)
+        self.payload["session"]["message_id"] = 2
+        self.payload["request"].update(
+            command="в гостиной", original_utterance="в гостиной"
+        )
+        await self.dialogs.handle(self.payload)
+        with self.assertRaises(core.PlanError):
+            core.plan_text(self.calls[-1], self.robots)
+
+    async def test_explicit_new_robot_overrides_a_pending_room_prompt(self) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="", original_utterance="Запусти навык Пылесос Борис"
+        )
+        await self.dialogs.handle(self.payload)
+        self.payload["session"].update(new=False, message_id=1)
+        self.payload["request"].update(
+            command="федор в гостиной", original_utterance="Федор в гостиной"
+        )
+        await self.dialogs.handle(self.payload)
+        task = core.plan_text(self.calls[-1], self.robots)[0]
+        self.assertEqual(task.robot_entity_id, "vacuum.second")
+        self.assertEqual(task.segments, (9,))
+
+    async def test_full_original_utterance_in_command_remains_a_preview(self) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        for index, new_session in enumerate((True, False)):
+            text = "Попроси Бориса сделать проверку команды сухую уборку в гостиной"
+            self.payload["session"].update(new=new_session, message_id=index)
+            self.payload["request"].update(
+                command=text.lower(), original_utterance=text
+            )
+            await self.dialogs.handle(self.payload)
+            command, preview = self.module.voice_preview(self.calls[-1])
+            self.assertTrue(preview)
+            task = core.plan_text(command, self.robots)[0]
+            self.assertEqual(task.robot_entity_id, "vacuum.first")
+            self.assertEqual(task.segments, (2,))
+
+    async def test_preview_marker_in_removed_activation_prefix_remains_read_only(
+        self,
+    ) -> None:
+        core = importlib.import_module("vacuum_voice_engine_tests.core")
+        self.payload["session"].update(new=True, message_id=0)
+        self.payload["request"].update(
+            command="сухую уборку в гостиной",
+            original_utterance="Попроси Бориса сделать проверку команды сухую уборку в гостиной",
+        )
+        await self.dialogs.handle(self.payload)
+        command, preview = self.module.voice_preview(self.calls[-1])
+        self.assertTrue(preview)
+        task = core.plan_text(command, self.robots)[0]
+        self.assertEqual(task.robot_entity_id, "vacuum.first")
+        self.assertEqual(task.segments, (2,))
+        self.payload["session"]["message_id"] = 1
+        self.payload["request"]["original_utterance"] = (
+            "Попроси Бориса сделать проверку команды гостиную сухую уборку в гостиной"
+        )
+        await self.dialogs.handle(self.payload)
+        self.assertEqual(len(self.calls), 1)
+
     async def test_empty_allowlist_is_closed(self) -> None:
         self.dialogs.user_ids = set()
         with self.assertRaises(self.module.DialogsDeniedError):
