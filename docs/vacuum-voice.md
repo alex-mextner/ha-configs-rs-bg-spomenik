@@ -250,6 +250,9 @@ Per robot it accepts:
 - `maps`: a mapping from native saved-map IDs to an existing HA `floor_id`,
   `room_areas` (native segment ID to HA area ID), and optional map-specific
   `room_aliases`. An area binding is used only on its exact configured floor.
+  A robot with multiple saved maps needs a floor binding for each map; its fixed
+  device area cannot identify a different floor. Legacy room/floor aliases apply
+  only to an explicitly pinned saved map or an evidenced single-map robot.
 - `zones`: named entries with `name`, optional `aliases`, `zone` rectangles and
   mandatory `map_id` matching the catalog's underlying `source_map_id`.
 
@@ -268,7 +271,10 @@ name. There is no baked camera label under an additional overlay.
 
 The catalog fingerprints the registry-bound Dreame coordinator's already-cached
 saved-map uint8 mask, dimensions, rotation and segment identities. The frontend
-checks the exact mask SHA-256 before exposing targets. The loader caches geometry
+checks the exact mask SHA-256 and the complete renderer coordinate frame, including
+native origin and pinned lidar/object-shift offsets, before exposing targets. The
+coordinator's selected map is checked directly even before its HA entity updates.
+The loader caches geometry
 by the catalog map identity and makes no polling request. Every launch still
 checks that identity after each awaited preparation step; a new cell layout,
 remap or selected map invalidates an existing plan even if bounding boxes stayed
