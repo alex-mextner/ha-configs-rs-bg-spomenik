@@ -1,0 +1,106 @@
+{
+  "project": "ha-configs",
+  "kind": "archival-snapshots-not-shipped-or-merged",
+  "sources": [
+    {
+      "source_id": "4c3c9c5e81db",
+      "original_path": "/mnt/wd500/home-offload/work/ha-physical-desktop",
+      "original_branch": null,
+      "head": null,
+      "metadata_unavailable_at_discovery": true,
+      "files": 365,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 0,
+      "manifest": "sources/4c3c9c5e81db/manifest.json"
+    },
+    {
+      "source_id": "f0c1b3bed153",
+      "original_path": "/mnt/wd500/home-offload/work/ha-desktop-integration-deploy",
+      "original_branch": null,
+      "head": null,
+      "metadata_unavailable_at_discovery": true,
+      "files": 5557,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 0,
+      "manifest": "sources/f0c1b3bed153/manifest.json"
+    },
+    {
+      "source_id": "deedcbf4ad9a",
+      "original_path": "/mnt/wd500/home-offload/work/ha-verified-delivery",
+      "original_branch": null,
+      "head": null,
+      "metadata_unavailable_at_discovery": true,
+      "files": 661,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 0,
+      "manifest": "sources/deedcbf4ad9a/manifest.json"
+    },
+    {
+      "source_id": "b698ec3c8660",
+      "original_path": "/mnt/wd500/home-offload/work/ha-sidebar-updates",
+      "original_branch": null,
+      "head": null,
+      "metadata_unavailable_at_discovery": true,
+      "files": 3265,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 0,
+      "manifest": "sources/b698ec3c8660/manifest.json"
+    },
+    {
+      "source_id": "c82517c52377",
+      "original_path": "/mnt/wd500/home-offload/work/ha-desktop-clipboard-lock",
+      "original_branch": null,
+      "head": null,
+      "metadata_unavailable_at_discovery": true,
+      "files": 406,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 0,
+      "manifest": "sources/c82517c52377/manifest.json"
+    },
+    {
+      "source_id": "25a2ae8b7cfa",
+      "original_path": "/mnt/wd500/home-offload/xp/ha-plant-care-delivery",
+      "original_branch": "ref: refs/heads/feat/plant-care-alerts",
+      "head": "18f69c2e9f8440e96e6dc7520290366b33800fb8",
+      "metadata_unavailable_at_discovery": false,
+      "files": 400,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 7,
+      "manifest": "sources/25a2ae8b7cfa/manifest.json"
+    },
+    {
+      "source_id": "894d128e34a5",
+      "original_path": "/mnt/wd500/home-offload/xp/ha-tinyprint-config/.worktrees/ui-copy-cleanup",
+      "original_branch": "ref: refs/heads/fix/ha-ui-copy-cleanup",
+      "head": "33120e891caabcba2b0915dea094a779a1108be7",
+      "metadata_unavailable_at_discovery": false,
+      "files": 341,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 0,
+      "manifest": "sources/894d128e34a5/manifest.json"
+    },
+    {
+      "source_id": "4c23c7c72408",
+      "original_path": "/mnt/wd500/home-offload/xp/ha-tinyprint-config/.worktrees/ha-startup-finish",
+      "original_branch": "ref: refs/heads/fix/ha-startup-finish",
+      "head": "15fe8ac361a71e2131cbaf48867b46b372a23678",
+      "metadata_unavailable_at_discovery": false,
+      "files": 1034,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 0,
+      "manifest": "sources/4c23c7c72408/manifest.json"
+    },
+    {
+      "source_id": "fec2da758ac6",
+      "original_path": "/mnt/wd500/home-offload/Documents/Codex/2026-10-06/task-3/ha-native",
+      "original_branch": null,
+      "head": null,
+      "metadata_unavailable_at_discovery": true,
+      "files": 357,
+      "opaque_files": 0,
+      "pruned_generated_candidates": 2,
+      "manifest": "sources/fec2da758ac6/manifest.json"
+    }
+  ],
+  "required_source_refs": {}
+}

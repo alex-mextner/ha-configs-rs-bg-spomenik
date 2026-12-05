@@ -1,0 +1,21 @@
+{
+  "at": "2026-12-05T00:58:53.280642+00:00",
+  "project": "ha-configs",
+  "source_count": 9,
+  "canonical_project": "https://github.com/alex-mextner/ha-configs-rs-bg-spomenik",
+  "canonical_github_readback": {
+    "full_name": "alex-mextner/ha-configs-rs-bg-spomenik",
+    "private": false,
+    "html_url": "https://github.com/alex-mextner/ha-configs-rs-bg-spomenik",
+    "archived": false
+  },
+  "repository": "alex-mextner/archive-ha-configs-worktrees",
+  "clone_url": "https://github.com/alex-mextner/archive-ha-configs-worktrees.git",
+  "html_url": "https://github.com/alex-mextner/archive-ha-configs-worktrees",
+  "private": true,
+  "owner_id": 111590326,
+  "created_this_run": true,
+  "existing_project_private": false,
+  "actions_enabled": false,
+  "ci_policy": "Actions disabled and read back before any source/history push; no collaborators added."
+}
