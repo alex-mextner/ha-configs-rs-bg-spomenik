@@ -7,6 +7,7 @@ import plistlib
 import threading
 import time
 import uuid
+from http.client import HTTPException
 from typing import TYPE_CHECKING
 
 from test_hls_native import HlsHarness, make_uri_fixture
@@ -143,6 +144,19 @@ class UriAdmissionTests(HlsHarness):
         self.assertIsNone(self.process.poll())
         self.assertNotIn("private_source_marker", self.log_path.read_text())
 
+    def stop_after_http_reset(self) -> None:
+        """Reconnect through the bounded listener reset after terminal playback info."""
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                status, _ = self.request("POST", "/stop")
+            except (OSError, HTTPException):
+                time.sleep(0.05)
+                continue
+            self.assertEqual(status, 200)
+            return
+        self.fail("AirPlay HTTP listener did not return after its terminal reset")
+
     def test_stop_after_eof_cancels_retained_host_owner(self) -> None:
         """An explicit stop still fences Kodi after the native source reached EOS."""
         source = make_uri_fixture(self.folder)
@@ -152,7 +166,10 @@ class UriAdmissionTests(HlsHarness):
         self.assertTrue(capture.done.wait(8), self.log_path.read_text())
         self.assertIsNone(capture.error, self.log_path.read_text())
         self.assertTrue(capture.data)
-        self.assertEqual(self.request("POST", "/stop")[0], 200)
+        self.info()  # Terminal info requests the upstream automatic HLS cleanup.
+        time.sleep(0.25)
+        self.assertFalse(any(a["operation"] == "stop" for a in self.host.actions))
+        self.stop_after_http_reset()
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             if any(
