@@ -15,6 +15,7 @@ _PIN = "df67c212a433cf6dda3676dd40c097900d24e645"
 _C_HEADERS = """
 #include <stdbool.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -548,6 +549,8 @@ int main() {
             _between(self.video, signature, "\n}\n") + "\n}\n"
             for signature in (
                 "int create_media_uri_table(",
+                "static bool master_playlist_rewrite_append(",
+                "static bool master_playlist_rewrite_pass(",
                 "char *adjust_master_playlist (",
             )
         )
@@ -562,6 +565,7 @@ int main(void) {
     assert(http_video_fcup_source("mlhls://fixture/master.m3u8"));
     assert(!http_video_fcup_source(NULL));
     assert(!http_video_fcup_source(""));
+    assert(!http_video_fcup_source("/master.m3u8"));
     char **table = NULL;
     int count = 0;
     assert(create_media_uri_table("", playlist, (int) strlen(playlist), &table, &count) < 0);
@@ -574,6 +578,26 @@ int main(void) {
     char *rewritten = adjust_master_playlist(playlist, (int) strlen(playlist), "mlhls://fixture", local);
     assert(rewritten && strstr(rewritten, "http://localhost:7000/video.m3u8"));
     free(rewritten);
+    char multiple[] = "#EXTM3U\nmlhls://fixture/one.m3u8\nmlhls://fixture/two.m3u8\n";
+    char *variants[] = {"http://p", "http://localhost:7000"};
+    for (int i = 0; i < 2; ++i) {
+        char expected[256];
+        snprintf(expected, sizeof(expected), "#EXTM3U\n%s/one.m3u8\n%s/two.m3u8\n",
+                 variants[i], variants[i]);
+        rewritten = adjust_master_playlist(multiple, (int) strlen(multiple),
+                                           "mlhls://fixture", variants[i]);
+        assert(rewritten && !strcmp(rewritten, expected));
+        free(rewritten);
+    }
+    char no_match[] = "#EXTM3U\n#EXT-X-VERSION:3\n";
+    rewritten = adjust_master_playlist(no_match, (int) strlen(no_match), "mlhls://fixture", local);
+    assert(rewritten && !strcmp(rewritten, no_match));
+    free(rewritten);
+    char bounded[4] = {0};
+    size_t used = 0;
+    assert(master_playlist_rewrite_append(bounded, 3, &used, "abc", 3));
+    assert(!master_playlist_rewrite_append(bounded, 3, &used, "d", 1));
+    assert(used == 3 && !memcmp(bounded, "abc", 3));
     return 0;
 }
 """,

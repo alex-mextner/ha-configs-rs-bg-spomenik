@@ -1292,7 +1292,15 @@
              continue;
 --- a/lib/airplay_video.c
 +++ b/lib/airplay_video.c
-@@ -281,6 +281,20 @@
+@@ -18,6 +18,7 @@
+ // otherwise participating in them.  
+ 
+ #include <stdlib.h>
++#include <limits.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdbool.h>
+@@ -281,6 +282,20 @@
      return airplay_video->local_uri_prefix;
  }
  
@@ -1313,7 +1321,7 @@
  int get_next_FCUP_RequestID(airplay_video_t *airplay_video) {    
      return ++(airplay_video->FCUP_RequestID);
  }
-@@ -308,108 +322,110 @@
+@@ -308,108 +323,110 @@
      char *name;
  } language_t;
  
@@ -1517,7 +1525,7 @@
  }
  
  char * select_master_playlist_language(airplay_video_t *airplay_video, char *master_playlist) {
-@@ -442,7 +458,10 @@
+@@ -442,7 +459,10 @@
          printf("%2d %-5.5s \"%s\" %s\n",i, languages[i].code, languages[i].name, (languages[i].is_default ? "(DEFAULT)" : ""));
      }
      printf("\n");
@@ -1529,7 +1537,7 @@
  
      const char *ptrc = airplay_video->lang;;
      code = NULL;
-@@ -486,10 +505,12 @@
+@@ -486,10 +506,12 @@
      if (name != language_name) {   /* compare addresses */
          size_t len = strlen(name);
          char *new_language_name = (char *) calloc(len + 1, sizeof(char));
@@ -1545,7 +1553,7 @@
          }
          memcpy(new_language_name, name, len);
          set_language_name(airplay_video, new_language_name, len);
-@@ -505,6 +526,10 @@
+@@ -505,6 +527,10 @@
          }
      }
      char *new_master_playlist = (char *) calloc(len + 1, sizeof(char));
@@ -1556,7 +1564,7 @@
  
      char *ptr = new_master_playlist;
      for (int i = 0; i < slices; i++) {
-@@ -514,10 +539,7 @@
+@@ -514,10 +540,7 @@
          }
      }
  
@@ -1568,7 +1576,7 @@
      free (master_playlist);
      
      return new_master_playlist;
-@@ -692,6 +714,7 @@
+@@ -692,6 +715,7 @@
  /* parse Master Playlist, make table of Media Playlist uri's that it lists */
  int create_media_uri_table(const char *url_prefix, const char *master_playlist_data,
                             int datalen, char ***media_uri_table, int *num_uri) {
@@ -1576,16 +1584,109 @@
      const char *ptr = strstr(master_playlist_data, url_prefix);
      char ** table = NULL;
      if (ptr == NULL) {
-@@ -744,6 +767,9 @@
+@@ -742,53 +766,57 @@
+ }
+ 
  /* Adjust uri prefixes in the Master Playlist, for sending to the Media Player */
++static bool master_playlist_rewrite_append(char *output, size_t limit, size_t *used,
++                                           const char *data, size_t length) {
++    if (*used > limit || length > limit - *used) return false;
++    if (output && length) memcpy(output + *used, data, length);
++    *used += length;
++    return true;
++}
++
++static bool master_playlist_rewrite_pass(const char *data, size_t data_length,
++                                         const char *prefix, const char *replacement,
++                                         char *output, size_t limit, size_t *written) {
++    if (!prefix || !prefix[0] || !replacement) return false;
++    size_t prefix_length = strlen(prefix);
++    size_t replacement_length = strlen(replacement);
++    size_t used = 0;
++    const char *cursor = data;
++    const char *end = data + data_length;
++    while (cursor < end) {
++        const char *match = strstr(cursor, prefix);
++        size_t unchanged = (size_t) ((match ? match : end) - cursor);
++        if (!master_playlist_rewrite_append(output, limit, &used, cursor, unchanged)) return false;
++        if (!match) break;
++        if (!master_playlist_rewrite_append(output, limit, &used, replacement, replacement_length))
++            return false;
++        /* Counting and copying share this non-overlapping traversal. */
++        cursor = match + prefix_length;
++    }
++    *written = used;
++    return true;
++}
++
  char *adjust_master_playlist (char *fcup_response_data, int fcup_response_datalen,
                                const char *uri_prefix, char *uri_local_prefix) {
+-    size_t uri_prefix_len = strlen(uri_prefix);
+-    size_t uri_local_prefix_len = strlen(uri_local_prefix);
+-    int counter = 0;
+-    char *ptr = strstr(fcup_response_data, uri_prefix);
+-    while (ptr != NULL) {
+-        counter++;
+-        ptr++;
+-        ptr = strstr(ptr, uri_prefix);
+-    }
+-
+-    size_t len = uri_local_prefix_len - uri_prefix_len;
+-    len *= counter;
+-    len += fcup_response_datalen;
+-    int byte_count = 0;
+-    int new_len = (int) len;
+-    char *new_master = (char *) malloc(new_len + 1);
+-    if (!new_master) {
+-        printf("Memory allocation failure (new_master)\n");
+-        exit(1);
+-    }
+-    new_master[new_len] = '\0';
+-    char *first = fcup_response_data;
+-    char *new = new_master;
+-    char *last = strstr(first, uri_prefix);
+-    counter  = 0;
+-    while (last != NULL) {
+-        counter++;
+-        len = last - first;
+-        memcpy(new, first, len);
+-        byte_count += len;
+-        first = last + uri_prefix_len;
+-        new += len;
+-        memcpy(new, uri_local_prefix, uri_local_prefix_len);
+-        byte_count += uri_local_prefix_len;
+-        new += uri_local_prefix_len;
+-        last = strstr(last + uri_prefix_len, uri_prefix);
+-        if (last  == NULL) {
+-            len = fcup_response_data  + fcup_response_datalen  - first;
+-            memcpy(new, first, len);
+-            byte_count += len;
+-            break;
+-        }
+-    }
+-    assert(byte_count == new_len); 
+-    return new_master;
 +    if (!uri_prefix || !uri_prefix[0] || !uri_local_prefix || !uri_local_prefix[0] ||
 +        !fcup_response_data || fcup_response_datalen <= 0 ||
-+        !strstr(fcup_response_data, uri_prefix)) return NULL;
-     size_t uri_prefix_len = strlen(uri_prefix);
-     size_t uri_local_prefix_len = strlen(uri_local_prefix);
-     int counter = 0;
++        strlen(fcup_response_data) != (size_t) fcup_response_datalen) return NULL;
++    size_t required = 0;
++    if (!master_playlist_rewrite_pass(fcup_response_data, (size_t) fcup_response_datalen,
++                                      uri_prefix, uri_local_prefix, NULL, INT_MAX, &required) ||
++        required == SIZE_MAX) return NULL;
++    char *rewritten = malloc(required + 1);
++    if (!rewritten) return NULL;
++    size_t written = 0;
++    if (!master_playlist_rewrite_pass(fcup_response_data, (size_t) fcup_response_datalen,
++                                      uri_prefix, uri_local_prefix, rewritten, required, &written) ||
++        written != required) {
++        free(rewritten);
++        return NULL;
++    }
++    rewritten[written] = '\0';
++    return rewritten;
+ }
+ 
+ char *adjust_yt_condensed_playlist(const char *media_playlist) {
 --- a/lib/raop_handlers.h
 +++ b/lib/raop_handlers.h
 @@ -248,11 +248,51 @@
