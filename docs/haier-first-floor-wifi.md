@@ -73,9 +73,9 @@ power and settings commands before serialization.
 
 A successful read prints an unverified diagnostic snapshot with `verified: false`
 and `diagnostic_only: true`, including power separately from
-the saved mode. Reported AUTO is displayed honestly; no AUTO command is sent.
+the saved mode. Reported AUTO is displayed; no AUTO command is sent.
 Unknown mode/fan values and implausible temperatures are rejected. This is a
-diagnostic result, not a HA state update or a proof that control works.
+diagnostic result only. HA state updates and control still require separate validation.
 
 The upstream decoder does not validate the response checksum, correlate status
 by request sequence, or verify the reported device identity. Confirm the DHCP-to-MAC mapping before a probe; do not
@@ -107,5 +107,6 @@ Sources:
 After verified status reading, the remaining implementation is a reviewed Wi-Fi
 control adapter that preserves off/temperature/fan state, converts requested AUTO
 to explicit heat/cool, and keeps infrared available until device behavior is
-verified. No transport switch is authorized by this preparation.
+verified. This preparation does not switch the control transport. Infrared remains
+in use until Wi-Fi behavior is verified and the temporary hardware pause is lifted.
 
