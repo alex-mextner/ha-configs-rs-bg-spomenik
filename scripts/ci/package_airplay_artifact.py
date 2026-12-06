@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 alex-mextner
 """Publish one complete, checksummed native delivery directory from container CI."""
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ SOURCE_FILES = (
     "tests/airplay/eld_encode.cpp",
     "tests/airplay/test_mux_callbacks.py",
     "tests/airplay/test_relay_native.py",
+    "tests/airplay/test_hls_native.py",
     "tests/airplay/test_uxplay_native.py",
     "tests/airplay/test_runtime_manifest.py",
     "tests/airplay_bridge/fixture_receiver.py",
@@ -100,6 +102,10 @@ def package() -> None:
         "relay_process_contract_verified": receipt.get(
             "relay_process_contract_verified", False
         ),
+        "hls_lifecycle_verified": receipt.get("hls_lifecycle_verified", False),
+        "hls_native_to_http_verified": receipt.get(
+            "hls_native_to_http_verified", False
+        ),
         "deployment_approved": False,
         "install_files": {
             "uxplay": {"path": "/opt/ha-airplay/uxplay", "mode": "0755"},
@@ -113,8 +119,10 @@ def package() -> None:
             },
         },
         "external_contracts": [
-            "authenticated POST /kodi/airplay with distinct media ownership "
-            "and power admission"
+            (
+                "authenticated POST /kodi/airplay with distinct media ownership "
+                "and power admission"
+            )
         ],
         "complete": not missing,
         "missing": missing,

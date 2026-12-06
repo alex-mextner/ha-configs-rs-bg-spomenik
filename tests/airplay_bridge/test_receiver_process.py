@@ -386,16 +386,19 @@ class ReceiverProcessTests(unittest.TestCase):
         self.start()
         self.data()
         wait_until(lambda: self.operations("start"))
+        tail = TS_PACKET * 7
+        self.data(tail)
+        self.send("eof")
+        wait_until(lambda: self._health()["state"] == "draining")
         with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
             self.url + "/airplay/" + NONCE + ".ts", timeout=2
         ) as stream:
-            self.send("eof")
-            self.assertEqual(stream.read(len(TS) + 1), TS)
+            self.assertEqual(stream.read(len(TS + tail) + 1), TS + tail)
         self.assertEqual(self.operations("stop"), [])
         self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
         self.assertEqual(self._health()["state"], "draining")
         self.data(TS_PACKET * 7)
-        self.assertEqual(self._health()["buffer_bytes"], len(TS))
+        self.assertEqual(self._health()["buffer_bytes"], len(TS + tail))
         self.host.status = "stopped"
         wait_until(lambda: self.operations("stop"), timeout=5)
         self.assertTrue(Path(f"/proc/{self.child_pid}").exists())

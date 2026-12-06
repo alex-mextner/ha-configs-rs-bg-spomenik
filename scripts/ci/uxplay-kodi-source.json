@@ -31,12 +31,13 @@
     "uxplay.cpp": "651186ec4b5a159a34a6bac447cda5eb1a00027b5c4aebee063f8bd4bb6dfd6d",
     "renderers/video_renderer.c": "78c44defa6d88800f841c0709e89dd668cf3ce8a39d6a3b2faf77daae9083699",
     "renderers/audio_renderer.c": "9a2f11324988a1cff26e6f19ffe814463d1fe0a570301d673144c74fefa5e51c",
-    "CMakeLists.txt": "ff6634e2656d49469c809f490318f7f6a5b5f977c2473df22f8a155202607f0e"
+    "CMakeLists.txt": "ff6634e2656d49469c809f490318f7f6a5b5f977c2473df22f8a155202607f0e",
+    "lib/http_handlers.h": "65d488a8b3103b87e7d366249b6b583f8c12e7ffe73a46ac3cd2fa062ac458e1"
   },
   "integration": {
     "implemented": true,
     "deployable": false,
-    "hls_supported": false,
+    "hls_supported": true,
     "control_stdout_parsing": false,
     "contract": "docs/uxplay-kodi-contract.md",
     "protocol": 1,
