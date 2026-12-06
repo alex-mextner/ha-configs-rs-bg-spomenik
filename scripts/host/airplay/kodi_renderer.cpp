@@ -31,6 +31,8 @@ const size_t KODI_MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const size_t KODI_MAX_TS_PAYLOAD = 320 * 188;
 const size_t KODI_MAX_PARAMETER_SET = 65536;
 const unsigned int KODI_MAX_PIPELINE_RECOVERIES = 2;
+// Host activation allows 120s; retain the clip through Kodi's first GET.
+const unsigned int KODI_SUBSCRIBER_TIMEOUT_SECONDS = 150;
 std::mutex state_lock;
 std::mutex transport_lock;
 int transport_fd = -1;
@@ -703,7 +705,7 @@ bool uri_wait_subscriber(Output *out) {
     const int length = snprintf(expected, sizeof(expected),
         "J{\"protocol\":1,\"event\":\"subscribed\",\"session\":\"%016llx\"}",
         static_cast<unsigned long long>(out->session));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(KODI_SUBSCRIBER_TIMEOUT_SECONDS);
     while (uri_active(out)) {
         int fd;
         { std::lock_guard<std::mutex> guard(transport_lock); fd = transport_fd; }
