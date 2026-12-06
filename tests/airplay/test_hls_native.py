@@ -330,7 +330,11 @@ class HlsHarness(unittest.TestCase):
                 },
             )
             response = connection.getresponse()
-            return response.status, response.read()
+            # UxPlay leaves empty control responses unframed on keep-alive.
+            # Only an announced body is readable; EOF would wait for a timeout.
+            length = int(response.getheader("Content-Length", "0"))
+            self.assertLessEqual(length, 1024 * 1024)
+            return response.status, response.read(length)
         finally:
             connection.close()
 
@@ -540,7 +544,11 @@ class HlsNativeTests(HlsHarness):
                         process.kill()
                     process.wait(timeout=5)
         starts = [event for event in events if event["event"] == "start"]
-        self.assertEqual(len(starts), 2, events)
+        self.assertEqual(
+            len(starts),
+            2,
+            repr(events) + "\n" + (self.folder / "handover.log").read_text(),
+        )
         session = starts[1]["session"]
         self.assertTrue(starts[1]["await_subscriber"])
         self.assertFalse(starts[0]["await_subscriber"])

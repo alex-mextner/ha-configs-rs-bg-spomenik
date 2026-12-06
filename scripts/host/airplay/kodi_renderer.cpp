@@ -591,10 +591,10 @@ const char *uri_branch_description(UriStream kind) {
     case URI_VIDEO:
         return "queue max-size-bytes=2097152 max-size-time=2000000000 max-size-buffers=0 "
                "! h264parse name=uri_h264_parser config-interval=-1 "
-               "! video/x-h264,stream-format=byte-stream,alignment=au";
+               "! capsfilter caps=\"video/x-h264,stream-format=byte-stream,alignment=au\"";
     case URI_AUDIO:
         return "queue max-size-bytes=1048576 max-size-time=2000000000 max-size-buffers=0 "
-               "! aacparse ! audio/mpeg,mpegversion=4,profile=lc,stream-format=adts";
+               "! aacparse ! capsfilter caps=\"audio/mpeg,mpegversion=4,profile=lc,stream-format=adts\"";
     default:
         return "queue max-size-bytes=65536 max-size-time=0 max-size-buffers=4 "
                "! fakesink sync=false async=false";

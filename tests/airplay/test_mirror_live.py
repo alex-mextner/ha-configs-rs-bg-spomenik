@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from pathlib import Path
 
 from test_mux_callbacks import make_fixture
@@ -24,13 +26,14 @@ class FirstFrameServer(PlaybackServer):
 
     def collect(self, url: str) -> None:
         """Require a decoded frame without EOF, an artificial read timeout or a file."""
+        self.decoder_errors = b""
         try:
             with subprocess.Popen(  # noqa: S603 - exact loopback URL from authenticated fixture
                 [
                     "/usr/bin/ffmpeg",
                     "-hide_banner",
                     "-loglevel",
-                    "error",
+                    "debug",
                     "-threads",
                     "2",
                     "-i",
@@ -48,13 +51,13 @@ class FirstFrameServer(PlaybackServer):
                 stderr=subprocess.PIPE,
             ) as decoder:
                 try:
-                    self.transport, errors = decoder.communicate(timeout=8)
+                    self.transport, self.decoder_errors = decoder.communicate(timeout=8)
                 except subprocess.TimeoutExpired:
                     decoder.kill()
-                    decoder.communicate(timeout=2)
+                    self.transport, self.decoder_errors = decoder.communicate(timeout=2)
                     raise
                 if decoder.returncode:
-                    message = "Live decoder failed: " + errors.decode(errors="replace")
+                    message = f"Live decoder exited with status {decoder.returncode}"
                     self.failure = RuntimeError(message)
         except (OSError, subprocess.SubprocessError) as error:
             self.failure = error
@@ -137,10 +140,37 @@ class MirrorLiveTests(unittest.TestCase):
             self.process.kill()
             self.process.wait(timeout=2)
 
+    def failure_report(self) -> str:
+        """Retain bounded decoder and actual PAT/PMT evidence after a failed proof."""
+        lines = [
+            "Live first-frame proof failed: " + type(self.host.failure).__name__,
+            self.log_path.read_text()[-8000:],
+        ]
+        starts = [a for a in self.host.actions if a["operation"] == "start"]
+        if starts:
+            try:
+                with urllib.request.urlopen(  # noqa: S310 - authenticated fixture loopback URL
+                    str(starts[0]["url"]), timeout=1
+                ) as response:
+                    prefix = response.read1(188 * 128)
+                lines.append(
+                    f"retained_prefix_bytes={len(prefix)} "
+                    f"first_ts_packets_hex={prefix[: 188 * 4].hex()}"
+                )
+            except OSError as error:
+                lines.append("prefix_probe_error=" + type(error).__name__)
+        decoder = getattr(self.host, "decoder_errors", b"").decode(errors="replace")
+        lines.append(
+            re.sub(r"/airplay/[0-9a-f]{16}\.ts", "/airplay/<session>.ts", decoder)[
+                -10000:
+            ]
+        )
+        return "\n".join(lines)
+
     def test_silent_mirror_decodes_first_http_frame_before_sender_eof(self) -> None:
         """The sender holds open for twelve seconds; a frame must decode before that."""
-        self.assertTrue(self.host.finished.wait(9), self.log_path.read_text())
-        self.assertIsNone(self.host.failure, str(self.host.failure))
+        if not self.host.finished.wait(9) or self.host.failure is not None:
+            self.fail(self.failure_report())
         frames = [
             line
             for line in self.host.transport.splitlines()
