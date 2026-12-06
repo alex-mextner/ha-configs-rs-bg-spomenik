@@ -38,6 +38,9 @@ jobs:
           trap task_finished EXIT
           printf '%s starting log=%s\n' "$(date -Is)" "$task_log"
           git submodule update --init --recursive submodules/home-generative-agent
+          # Verify the inactive Haier status helper entirely with mocked sockets.
+          git submodule update --init submodules/haier-local
+          python3 -m unittest discover -s tests/haier_wifi -p test_haier_wifi_status.py
           python3 -m pip install uv
           make test-regressions PYTHON_BIN=python3.14
           # Match the standalone bridge image without launching a browser.
