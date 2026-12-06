@@ -83,3 +83,6 @@
 	path = submodules/lovelace-xiaomi-vacuum-map-card
 	url = https://github.com/PiotrMachowski/lovelace-xiaomi-vacuum-map-card.git
 	branch = master
+[submodule "submodules/haier-local"]
+	path = submodules/haier-local
+	url = https://github.com/us3r/haier_local.git
