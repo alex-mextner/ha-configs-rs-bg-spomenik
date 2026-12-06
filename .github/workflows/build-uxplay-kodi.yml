@@ -70,7 +70,7 @@ jobs:
           printf '{"status":"started","deployable":false}\n' > "$UXPLAY_OUTPUT/receipt.json"
           apt-get update -qq
           apt-get install -y --no-install-recommends \
-            ca-certificates python3 build-essential cmake ninja-build pkg-config \
+            ca-certificates glib-networking python3 build-essential cmake ninja-build pkg-config \
             libssl-dev libplist-dev libglib2.0-dev libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev libavahi-compat-libdnssd-dev \
             libdbus-1-dev binutils util-linux dbus avahi-daemon patch ffmpeg \
@@ -258,7 +258,9 @@ jobs:
           value.update(status="native-callback-contract-verified", deployable=False,
                        runtime_integration_implemented=True, native_callback_contract_verified=True,
                        aac_eld_decode_verified=True, native_to_http_verified=True,
-                       relay_process_contract_verified=True, actual_phone_ui_verified=False)
+                       relay_process_contract_verified=True, mirror_live_first_frame_verified=True,
+                       hls_lifecycle_verified=True,
+                       hls_native_to_http_verified=True, actual_phone_ui_verified=False)
           receipt.write_text(json.dumps(value, indent=2) + "\n")
           PY
       - name: Assemble complete native source and verification artifact
