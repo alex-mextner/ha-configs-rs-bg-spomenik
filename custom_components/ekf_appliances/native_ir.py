@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Odroid's kernel-decoded IR input; observing never changes kernel keymaps."""
 
 from __future__ import annotations
@@ -117,6 +118,7 @@ class NativeIrReceiver:
         self.validated = False
         self.last_received = self.last_error = self.last_frame = None
         self.last_press_id = None
+        self.last_received_monotonic: float | None = None
         self.status = "stopped"
         self.capture_count = self.event_count = self.suppressed_echo_count = 0
         self.kernel_key_conflicts = self.stale_capture_count = 0
@@ -285,13 +287,16 @@ class NativeIrReceiver:
         self._last_identity = identity
         return frame
 
-    def _publish_names(self, names: list[str], captured_wall: float) -> None:
+    def _publish_names(
+        self, names: list[str], captured_wall: float, captured_monotonic: float
+    ) -> None:
         if not names:
             return
         self.validated = True
         self.last_error = None
         self.status = "capture_received"
         self.last_received = captured_wall
+        self.last_received_monotonic = captured_monotonic
         if self.enabled:
             self.event_count += len(names)
             for name in names:
@@ -380,7 +385,7 @@ class NativeIrReceiver:
             timestamp_ns,
             continued_mode=continued_mode,
         )
-        self._publish_names(names, captured_wall)
+        self._publish_names(names, captured_wall, timestamp_ns / 1e9)
 
     async def async_start(self, _hass: HomeAssistant | None = None) -> None:
         """Start observing native IR after Home Assistant starts."""

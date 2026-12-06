@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Kernel-native IR reception: no Tuya learning cycles, no duplicate dispatch."""
 
 from __future__ import annotations
@@ -108,6 +109,7 @@ class NativeReception(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.events, [])
         self.feed(0xBF18, cutoff / 1e9 + 0.01)
         self.assertEqual(self.events, ["right"])
+        self.assertAlmostEqual(self.reader.last_received_monotonic, cutoff / 1e9 + 0.01)
 
     async def test_kernel_timestamps_preserve_rapid_clicks_t9_and_hold_delete(
         self,
@@ -247,6 +249,7 @@ class FakeBackend:
         self.enabled = enabled
         self.validated = True
         self.last_error = self.last_received = self.last_press_id = None
+        self.last_received_monotonic = None
         self.connected = True
         self.remote_id = "remote.ekf"
         self.callbacks = []
@@ -378,9 +381,10 @@ class ReceiverSelection(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         observed = []
         self.runtime.remote_controller = SimpleNamespace(
+            navigation_hold=SimpleNamespace(cancel=Mock()),
             physical_press=lambda name, at, **kwargs: observed.append(
                 ("capture", name, at, kwargs.get("press_id"))
-            )
+            ),
         )
         self.router.add_callback(
             lambda name: observed.append(("event", name)) if name else None
@@ -397,6 +401,41 @@ class ReceiverSelection(unittest.IsolatedAsyncioTestCase):
                 ("event", "input"),
             ],
         )
+
+    async def test_consumed_navigation_repeat_is_not_published_to_yaml_again(
+        self,
+    ) -> None:
+        controller = SimpleNamespace(
+            physical_press=Mock(return_value=False),
+            navigation_hold=SimpleNamespace(cancel=Mock()),
+        )
+        self.runtime.remote_controller = controller
+        await self.router.async_set_source("Odroid")
+        self.native.last_received = 1001.0
+        self.native.last_received_monotonic = 10.0
+        self.native.last_press_id = "down:9.7"
+        self.native.emit("down")
+        self.assertEqual(self.events, [])
+        controller.physical_press.assert_called_once_with(
+            "down", 1001.0, press_id="Odroid:down:9.7", captured_monotonic=10.0
+        )
+        controller.physical_press.return_value = True
+        self.native.emit("left")
+        self.assertEqual(self.events, ["left"])
+
+    async def test_source_switch_and_disabling_cancel_navigation_before_await(
+        self,
+    ) -> None:
+        cancel = Mock()
+        self.runtime.remote_controller = SimpleNamespace(
+            physical_press=Mock(return_value=True),
+            navigation_hold=SimpleNamespace(cancel=cancel),
+        )
+        await self.router.async_set_source("Odroid")
+        self.assertTrue(cancel.called)
+        cancel.reset_mock()
+        await self.router.async_set_enabled(enabled=False)
+        cancel.assert_called_once_with()
 
     async def test_switch_is_exclusive_resets_t9_and_is_reversible(self) -> None:
         self.ekf.mapper.feed(

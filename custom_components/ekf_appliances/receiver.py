@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """One semantic input stream, with an optional native Odroid diagnostic observer."""
 
 from __future__ import annotations
@@ -110,15 +111,26 @@ class ReceiverRouter:
             and not self._closing
         )
         controller = getattr(self.runtime, "remote_controller", None)
+        if source == self.source and self.active.last_error is not None:
+            self._cancel_navigation()
         if dispatch and controller is not None:
             press_id = self.active.last_press_id
-            controller.physical_press(
+            forwarded = controller.physical_press(
                 name,
                 self.last_received,
                 press_id=f"{source}:{press_id}" if press_id else None,
+                captured_monotonic=(
+                    self.native.last_received_monotonic if source == "Odroid" else None
+                ),
             )
+            dispatch = forwarded is not False
         for listener in tuple(self.callbacks):
             listener(name if dispatch else None)
+
+    def _cancel_navigation(self) -> None:
+        controller = getattr(self.runtime, "remote_controller", None)
+        if controller is not None:
+            controller.navigation_hold.cancel()
 
     def drain_pending(self) -> None:
         """Drain ready native captures before mode deadlines are evaluated."""
@@ -177,6 +189,7 @@ class ReceiverRouter:
                 raise HomeAssistantError(error_message)
             previous = self.source
             self._switching = True
+            self._cancel_navigation()
             self.native.set_dispatch_enabled(enabled=False)
             self.ekf.mapper = RemoteMapper()
             try:
@@ -232,6 +245,7 @@ class ReceiverRouter:
                 error_message = "Universal remote receiver is unloading"
                 raise HomeAssistantError(error_message)
             enabled = bool(enabled)
+            self._cancel_navigation()
             if self.source == "EKF":
                 await self.ekf.async_set_enabled(enabled=enabled)
                 self.ekf.mapper = RemoteMapper()
@@ -367,6 +381,7 @@ class ReceiverRouter:
         if self._closing:
             return
         self._closing = True
+        self._cancel_navigation()
         self.enabled = False
         self._unsub_services()
         checks = tuple(self._intent_checks)
