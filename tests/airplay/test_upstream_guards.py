@@ -538,6 +538,47 @@ int main() {
             cxx=True,
         )
 
+    def test_fcup_prefix_and_playlist_rewrite_guards(self) -> None:
+        source_guard = _between(
+            self.headers,
+            "static bool\nhttp_video_fcup_source(",
+            "static void\nhttp_video_fcup_clear(",
+        )
+        helpers = "".join(
+            _between(self.video, signature, "\n}\n") + "\n}\n"
+            for signature in (
+                "int create_media_uri_table(",
+                "char *adjust_master_playlist (",
+            )
+        )
+        self.run_code(
+            _C_HEADERS
+            + source_guard
+            + helpers
+            + r"""
+int main(void) {
+    char playlist[] = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nmlhls://fixture/video.m3u8\n";
+    char local[] = "http://localhost:7000";
+    assert(http_video_fcup_source("mlhls://fixture/master.m3u8"));
+    assert(!http_video_fcup_source(NULL));
+    assert(!http_video_fcup_source(""));
+    char **table = NULL;
+    int count = 0;
+    assert(create_media_uri_table("", playlist, (int) strlen(playlist), &table, &count) < 0);
+    assert(!table && !count);
+    assert(!adjust_master_playlist(playlist, (int) strlen(playlist), "", local));
+    assert(!create_media_uri_table("mlhls://fixture", playlist, (int) strlen(playlist), &table, &count));
+    assert(count == 1 && !strcmp(table[0], "mlhls://fixture/video.m3u8"));
+    free(table[0]);
+    free(table);
+    char *rewritten = adjust_master_playlist(playlist, (int) strlen(playlist), "mlhls://fixture", local);
+    assert(rewritten && strstr(rewritten, "http://localhost:7000/video.m3u8"));
+    free(rewritten);
+    return 0;
+}
+""",
+        )
+
     def test_fcup_pending_request_tracks_accepted_play_generation(self) -> None:
         source = (self.source / "lib/raop.c").read_text()
         state = _between(
@@ -563,25 +604,25 @@ int main(void) {
     http_video_fcup_advance(&state);
     int first = http_video_fcup_expect(&state, 1, master);
     assert(first > 0);
-    assert(http_video_fcup_take(&state, 1, (uint64_t) first, master, true));
+    assert(http_video_fcup_take(&state, 1, (uint64_t) first, master, "mlhls://fixture"));
     assert(!state.pending_url);
-    assert(!http_video_fcup_take(&state, 1, (uint64_t) first, master, true));
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) first, master, "mlhls://fixture"));
     int second = http_video_fcup_expect(&state, 1, media);
     assert(second > first);
-    assert(http_video_fcup_take(&state, 1, (uint64_t) second, media, true));
+    assert(http_video_fcup_take(&state, 1, (uint64_t) second, media, "mlhls://fixture"));
 
     http_video_fcup_advance(&state);
     int cached_play = http_video_fcup_expect(&state, 1, master);
     assert(cached_play > second && state.generation == 2);
     http_video_fcup_advance(&state);
     assert(!state.pending_url && state.generation == 3);
-    assert(!http_video_fcup_take(&state, 1, (uint64_t) cached_play, master, false));
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) cached_play, master, NULL));
 
     http_video_fcup_advance(&state);
     int next_play = http_video_fcup_expect(&state, 3, master);
     assert(next_play > cached_play);
-    assert(!http_video_fcup_take(&state, 1, (uint64_t) next_play, master, true));
-    assert(http_video_fcup_take(&state, 3, (uint64_t) next_play, master, true));
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) next_play, master, "mlhls://fixture"));
+    assert(http_video_fcup_take(&state, 3, (uint64_t) next_play, master, "mlhls://fixture"));
     http_video_fcup_clear(&state);
     assert(!state.pending_url && !state.pending_request_id);
     state.next_request_id = INT_MAX;
@@ -602,7 +643,7 @@ int main(void) {
             action.index("http_video_fcup_take("),
             action.index("select_master_playlist_language("),
         )
-        self.assertIn("get_uri_prefix(airplay_video) != NULL", action)
+        self.assertIn("fcup_response_url, get_uri_prefix(airplay_video)", action)
         self.assertNotIn("get_next_FCUP_RequestID(", self.headers)
         owner = _between(
             self.headers,
