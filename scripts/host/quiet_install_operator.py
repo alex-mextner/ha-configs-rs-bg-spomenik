@@ -137,7 +137,7 @@ def unit(name: str, *, deadline: float | None = None) -> dict[str, str]:
 class NoRedirect(HTTPRedirectHandler):
     """Keep existing credentials on their configured local API origin."""
 
-    def redirect_request(  # noqa: PLR0913, PLR0917 - stdlib override signature.
+    def redirect_request(  # noqa: PLR0913 - stdlib override signature.
         self, req: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> None:
         """Decline redirect handling for both authenticated local APIs."""
