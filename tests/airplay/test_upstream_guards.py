@@ -635,6 +635,100 @@ int main(void) {
         self.assertIn("raop_destroy_airplay_video(raop, id);", incomplete)
         self.assertIn("id = -1;", incomplete)
 
+    def test_fcup_reverse_channel_follows_the_admitted_sender(self) -> None:
+        source = (self.source / "lib/fcup_request.h").read_text()
+        helpers = _between(
+            source,
+            "static bool\nfcup_peer_equal(",
+            "int fcup_request(",
+        )
+        self.run_code(
+            _C_HEADERS
+            + r"""
+#define CONNECTION_TYPE_PTTH 1
+typedef struct {
+    void *httpd;
+    char airplay_control_session[128];
+    unsigned char airplay_control_remote[16];
+    int airplay_control_remotelen;
+    unsigned int airplay_control_zone_id;
+} raop_t;
+typedef struct {
+    raop_t *raop;
+    const char *client_session_id;
+    unsigned char *remote;
+    int remotelen;
+    unsigned int zone_id;
+    bool http_admitted;
+    bool reverse_ready;
+} raop_conn_t;
+static raop_conn_t *connections[3];
+static int connection_count;
+static int httpd_count_connection_type(void *httpd, int type) {
+    (void) httpd; assert(type == CONNECTION_TYPE_PTTH); return connection_count;
+}
+static void *httpd_get_connection_by_type(void *httpd, int type, int index) {
+    (void) httpd; assert(type == CONNECTION_TYPE_PTTH);
+    return index > 0 && index <= connection_count ? connections[index - 1] : NULL;
+}
+static void select_owner(raop_t *raop, const raop_conn_t *sender) {
+    snprintf(raop->airplay_control_session, sizeof(raop->airplay_control_session),
+             "%s", sender->client_session_id);
+    memcpy(raop->airplay_control_remote, sender->remote, (size_t) sender->remotelen);
+    raop->airplay_control_remotelen = sender->remotelen;
+    raop->airplay_control_zone_id = sender->zone_id;
+}
+"""
+            + helpers
+            + r"""
+int main(void) {
+    raop_t raop = {0};
+    unsigned char peer_a[4] = {192, 0, 2, 1};
+    unsigned char peer_b[4] = {192, 0, 2, 2};
+    raop_conn_t sender_a = {.raop = &raop, .client_session_id = "sender-A",
+                            .remote = peer_a, .remotelen = 4, .http_admitted = true};
+    raop_conn_t sender_b = {.raop = &raop, .client_session_id = "sender-B",
+                            .remote = peer_b, .remotelen = 4, .http_admitted = true};
+    raop_conn_t reverse_a = sender_a, reverse_b = sender_b, replacement = sender_b;
+    reverse_a.reverse_ready = true;
+    reverse_b.reverse_ready = true;
+    connections[0] = &reverse_a;
+    connections[1] = &reverse_b;
+    connection_count = 2;
+    select_owner(&raop, &sender_b);
+    assert(fcup_reverse_for_sender(&sender_b) == &reverse_b);
+    assert(!fcup_reverse_for_sender(&sender_a));
+    reverse_b.http_admitted = false;
+    assert(!fcup_reverse_for_sender(&sender_b));
+    reverse_b.http_admitted = true;
+
+    connections[2] = &replacement;
+    connection_count = 3;
+    fcup_retire_sender_channels(&replacement);
+    replacement.reverse_ready = true;
+    assert(!reverse_b.reverse_ready && reverse_a.reverse_ready);
+    assert(fcup_reverse_for_sender(&sender_b) == &replacement);
+    select_owner(&raop, &sender_a);
+    assert(fcup_reverse_for_sender(&sender_a) == &reverse_a);
+
+    sender_b.remote = peer_a;
+    replacement.remote = peer_a;
+    select_owner(&raop, &sender_b);
+    assert(fcup_reverse_for_sender(&sender_b) == &replacement);
+    assert(!fcup_reverse_for_sender(&sender_a));
+    unsigned char mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1};
+    assert(fcup_peer_equal(peer_a, 4, 0, mapped, 16, 0));
+    unsigned char peer6[16] = {0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    assert(fcup_peer_equal(peer6, 16, 2, peer6, 16, 2));
+    assert(!fcup_peer_equal(peer6, 16, 2, peer6, 16, 3));
+    return 0;
+}
+""",
+        )
+        dispatch = source[source.index("int fcup_request(") :]
+        self.assertIn("fcup_reverse_for_sender(conn)", dispatch)
+        self.assertNotIn("httpd_get_connection_socket_by_type", dispatch)
+
     def test_fcup_pending_request_tracks_accepted_play_generation(self) -> None:
         source = (self.source / "lib/raop.c").read_text()
         state = _between(
