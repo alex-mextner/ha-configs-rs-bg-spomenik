@@ -115,7 +115,10 @@ def pipeline_error_events(mode: str) -> list[tuple[int, int, bytes]]:
         (ANCHOR + second * 1_000_000_000 + 350_000_000, 6, b"") for second in seconds
     ]
     if mode == "consecutive_mirrors":
-        events.append((ANCHOR + 2_600_000_000, 9, b""))
+        # The replacement connection negotiates audio before its callbacks resume.
+        events.extend(
+            [(ANCHOR + 2_600_000_000, 9, b""), (ANCHOR + 2_600_000_000, 7, b"")]
+        )
     return events
 
 
