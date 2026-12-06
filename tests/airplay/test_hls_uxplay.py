@@ -179,3 +179,84 @@ class UriAdmissionTests(HlsHarness):
                 return
             time.sleep(0.03)
         self.fail("Explicit stop after native EOF did not cancel its host owner")
+
+    def test_stale_airplay_session_cannot_control_a_new_video_owner(self) -> None:
+        """An older phone session cannot pause, seek or stop a replacement URI."""
+        source = make_uri_fixture(self.folder)
+        old_session = self.session
+        self.play(source.name)
+        self.capture()
+        self.session = str(uuid.uuid4()).upper()
+        current_session = self.session
+        self.play(source.name)
+        current_url, capture = self.capture(1)
+        self.session = old_session
+        for path in ("/rate?value=0", "/scrub?position=1", "/stop"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("POST", path)[0], 409)
+        self.session = current_session
+        self.host.release.set()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if self.info().get("rate") == 1:
+                break
+            time.sleep(0.03)
+        else:
+            self.fail("Stale control changed the current source playback state")
+        self.assertFalse(capture.done.is_set())
+        self.assertEqual(
+            len([a for a in self.host.actions if a["operation"] == "start"]), 2
+        )
+        self.assertFalse(
+            any(
+                a["operation"] == "stop" and a["session_id"] in current_url
+                for a in self.host.actions
+            )
+        )
+        self.assertEqual(self.request("POST", "/stop")[0], 200)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if any(
+                a["operation"] == "stop" and a["session_id"] in current_url
+                for a in self.host.actions
+            ):
+                return
+            time.sleep(0.03)
+        self.fail("The current AirPlay session could not cancel its own stream")
+
+    def test_rate_zero_before_preroll_reaches_host_after_first_media(self) -> None:
+        """An initial pause must not disappear before the relay admits its first TS."""
+        source = make_uri_fixture(self.folder)
+        source_bytes = threading.Event()
+        self.addCleanup(source_bytes.set)
+        handler = self.assets.RequestHandlerClass
+
+        def gated(
+            *args: object, **kwargs: object
+        ) -> http.server.BaseHTTPRequestHandler:
+            if not source_bytes.wait(5):
+                message = "Fixture source was not released after initial pause"
+                raise TimeoutError(message)
+            return handler(*args, **kwargs)
+
+        self.assets.RequestHandlerClass = gated
+        self.play(source.name)
+        self.assertEqual(self.request("POST", "/rate?value=0")[0], 200)
+        self.assertEqual(self.host.actions, [])
+        source_bytes.set()
+        url, _ = self.capture()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if any(
+                a["operation"] == "pause" and a["session_id"] in url
+                for a in self.host.actions
+            ):
+                break
+            time.sleep(0.03)
+        else:
+            self.fail("The initial pause was lost before native TS admission")
+        self.host.release.set()
+        time.sleep(0.25)
+        self.assertEqual(self.info()["rate"], 0)
+        self.assertAlmostEqual(self.info()["position"], 0.0, delta=0.05)
+        self.assertEqual(self.request("POST", "/stop")[0], 200)
