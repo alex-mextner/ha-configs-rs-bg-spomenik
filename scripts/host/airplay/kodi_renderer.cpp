@@ -512,9 +512,9 @@ bool create_pipeline(uint64_t timestamp) {
     media.audio = gst_bin_get_by_name(GST_BIN(pipeline), "audio_src");
     media.sink = gst_bin_get_by_name(GST_BIN(pipeline), "output");
     media.bus = gst_element_get_bus(pipeline);
-    GstElement *mux = gst_bin_get_by_name(GST_BIN(pipeline), "mux");
-    gst_aggregator_set_ignore_inactive_pads(GST_AGGREGATOR(mux), TRUE);
-    gst_object_unref(mux);
+    // GstBaseTsMux (1.26) only skips empty pads on an aggregate timeout.
+    // Keep its normal live-clock path: GstAggregator's inactive-pad fast path
+    // passes timeout=false while the mux still waits for the unused audio pad.
     set_caps(media.video, "video/x-h264,stream-format=byte-stream,alignment=au");
     set_audio_caps(true);
     GstElement *parser = gst_bin_get_by_name(GST_BIN(pipeline), "parser");
