@@ -69,7 +69,20 @@
      switch (reason) {
      case 1:
          LOGI("*** ERROR lost connection with client (network problem?)");
-@@ -2293,6 +2313,10 @@
+@@ -2272,6 +2292,12 @@
+ }
+ 
+ extern "C" void report_client_request(void *cls, char *deviceid, char * model, char *name, bool * admit) {
++    (void) cls;
++    if (!deviceid || !*deviceid) {
++        *admit = !restrict_clients && blocked_clients.empty();
++        if (!*admit) LOGI("client device identity is required by the configured access policy");
++        return;
++    }
+     LOGI("connection request from %s (%s) with deviceID = %s\n", name, model, deviceid);
+     if (restrict_clients) {
+         *admit = check_client(deviceid);
+@@ -2293,6 +2319,10 @@
  }
  
  extern "C" void audio_process (void *cls, raop_ntp_t *ntp, audio_decode_struct *data) {
@@ -80,7 +93,7 @@
      if (dump_audio) {
          dump_audio_to_file(data->data, data->data_len, (data->data)[0] & 0xf0);
      }
-@@ -2328,6 +2352,10 @@
+@@ -2328,6 +2358,10 @@
  }
  
  extern "C" void video_process (void *cls, raop_ntp_t *ntp, video_decode_struct *data) {
@@ -91,7 +104,7 @@
      if (dump_video) {
          dump_video_to_file(data->data, data->data_len);
      }
-@@ -2363,12 +2391,20 @@
+@@ -2363,12 +2397,20 @@
  #endif
  
  extern "C" void video_pause (void *cls) {
@@ -112,7 +125,7 @@
      if (use_video) {
          video_renderer_resume();
      }
-@@ -2382,6 +2418,10 @@
+@@ -2382,6 +2424,10 @@
  }
  
  extern "C" void video_flush (void *cls) {
@@ -123,7 +136,7 @@
      if (use_video) {
          video_renderer_flush();
      }
-@@ -2438,6 +2478,10 @@
+@@ -2438,6 +2484,10 @@
  }
  
  extern "C" void audio_get_format (void *cls, unsigned char *ct, unsigned short *spf, bool *usingScreen, bool *isMedia, uint64_t *audioFormat) {
@@ -134,7 +147,7 @@
      unsigned char type;
      LOGI("ct=%d spf=%d usingScreen=%d isMedia=%d  audioFormat=0x%lx",*ct, *spf, *usingScreen, *isMedia, (unsigned long) *audioFormat);
      switch (*ct) {
-@@ -2589,6 +2633,11 @@
+@@ -2589,6 +2639,11 @@
  /* control  callbacks for video player (unimplemented) */
  
  extern "C" void on_video_play(void *cls, const char* location, const float start_position) {
@@ -146,7 +159,7 @@
      /* start_position needs to be implemented */
      video_renderer_set_start(start_position);
      url.erase();
-@@ -2600,11 +2649,19 @@
+@@ -2600,11 +2655,19 @@
  }
  
  extern "C" void on_video_scrub(void *cls, const float position) {
@@ -166,7 +179,7 @@
      LOGI("on_video_rate = %7.5f\n", rate);
      if (rate == 1.0f) {
          video_renderer_resume();
-@@ -2618,6 +2675,10 @@
+@@ -2618,6 +2681,10 @@
  
  
  extern "C" float on_video_playlist_remove (void *cls) {
@@ -177,7 +190,7 @@
      double duration, position, seek_start, seek_end;
      float rate;
      bool buffer_empty, buffer_full;
-@@ -2628,11 +2689,29 @@
+@@ -2628,11 +2695,29 @@
  }
  
   extern "C" void on_video_stop(void *cls) {
@@ -207,7 +220,7 @@
      int buffering_level;
      bool still_playing = video_get_playback_info(&playback_info->duration, &playback_info->position,
                                                   &playback_info->seek_start, &playback_info->seek_duration,
-@@ -2876,6 +2955,8 @@
+@@ -2876,6 +2961,8 @@
  #else
  int main (int argc, char *argv[]) {
  #endif
@@ -216,7 +229,7 @@
      std::vector<char> server_hw_addr;
      std::string config_file = "";
  
-@@ -3126,7 +3207,21 @@
+@@ -3126,7 +3213,21 @@
          append_hostname(server_name);
      }
  
@@ -239,7 +252,7 @@
          LOGE ("stopping");
          exit (1);
      }
-@@ -3271,6 +3366,7 @@
+@@ -3271,6 +3372,7 @@
  }
   
  static void cleanup() {
@@ -260,13 +273,196 @@
        target_link_libraries( uxplay ${DBUS_LIBRARY})
 --- a/lib/http_handlers.h
 +++ b/lib/http_handlers.h
-@@ -19,6 +19,25 @@
+@@ -19,6 +19,208 @@
  #include "airplay_video.h"
  #include "fcup_request.h"
  
++/* HTTP video connections perform the same configured admission checks as
++ * RTSP media. Authorization is connection-local, never inferred from a peer
++ * address or from the client-supplied playback session identifier. */
++static bool
++http_video_reject(http_response_t *response, int status, const char *reason) {
++    http_response_init(response, "HTTP/1.1", status, reason);
++    http_response_add_header(response, "Content-Length", "0");
++    return false;
++}
++
++static bool
++http_video_device_id(const char *source, char result[18]) {
++    if (!source) return false;
++    size_t length = strlen(source);
++    bool compact = (length == 14 && source[0] == '0' &&
++                    (source[1] == 'x' || source[1] == 'X'));
++    if (!compact && length != 17) return false;
++    const char *digits = compact ? source + 2 : source;
++    const char *hex = "0123456789ABCDEF";
++    for (size_t i = 0; i < 6; i++) {
++        for (size_t j = 0; j < 2; j++) {
++            char c = digits[(compact ? 2 : 3) * i + j];
++            if (c >= 'a' && c <= 'f') c = (char) (c - 'a' + 'A');
++            if (!strchr(hex, c) || !c) return false;
++            result[3 * i + j] = c;
++        }
++        if (!compact && i < 5 && digits[3 * i + 2] != ':') return false;
++        result[3 * i + 2] = i == 5 ? '\0' : ':';
++    }
++    return true;
++}
++
++static bool
++http_video_capture_device(raop_conn_t *conn, http_request_t *request,
++                          http_response_t *response) {
++    const char *source = http_request_get_header(request, "X-Apple-Device-ID");
++    if (!source) return true;
++    char device[18] = {0};
++    if (!http_video_device_id(source, device)) {
++        return http_video_reject(response, 400, "Bad Request");
++    }
++    if (conn->http_device_id[0] && strcmp(device, conn->http_device_id)) {
++        return http_video_reject(response, 403, "Forbidden");
++    }
++    memcpy(conn->http_device_id, device, sizeof(device));
++    return true;
++}
++
++/* Normalize only the quoted Digest fields we advertise. The existing digest
++ * verifier receives a complete, bounded header in its required field order. */
++static bool
++http_video_digest_field(const char *header, const char *key, char *value, size_t capacity) {
++    if (!header || strncmp(header, "Digest ", 7)) return false;
++    const char *cursor = header + 7;
++    size_t key_len = strlen(key);
++    while ((cursor = strstr(cursor, key))) {
++        bool boundary = cursor == header + 7 || cursor[-1] == ' ' || cursor[-1] == ',';
++        if (boundary && cursor[key_len] == '=' && cursor[key_len + 1] == '"') break;
++        cursor += key_len;
++    }
++    if (!cursor) return false;
++    const char *start = cursor + key_len + 2;
++    const char *end = strchr(start, '"');
++    if (!end || end == start || (size_t) (end - start) >= capacity) return false;
++    memcpy(value, start, (size_t) (end - start));
++    value[end - start] = '\0';
++    return true;
++}
++
++static bool
++http_video_digest_valid(raop_conn_t *conn, http_request_t *request, const char *password) {
++    const char *authorization = http_request_get_header(request, "Authorization");
++    const char *url = http_request_get_url(request);
++    char username[128] = {0}, realm[32] = {0}, nonce[33] = {0};
++    char uri[1025] = {0}, digest[33] = {0};
++    if (!password || !conn->http_nonce[0] || !url) return false;
++    if (!http_video_digest_field(authorization, "username", username, sizeof(username)) ||
++        !http_video_digest_field(authorization, "realm", realm, sizeof(realm)) ||
++        !http_video_digest_field(authorization, "nonce", nonce, sizeof(nonce)) ||
++        !http_video_digest_field(authorization, "uri", uri, sizeof(uri)) ||
++        !http_video_digest_field(authorization, "response", digest, sizeof(digest))) return false;
++    if (strcmp(realm, "AirPlay") || strcmp(nonce, conn->http_nonce) || strcmp(uri, url)) return false;
++    if (strlen(digest) != 32 || strspn(digest, "0123456789abcdef") != 32) return false;
++    char canonical[1400];
++    int length = snprintf(canonical, sizeof(canonical),
++                          "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", response=\"%s\"",
++                          username, realm, nonce, uri, digest);
++    if (length < 0 || (size_t) length >= sizeof(canonical)) return false;
++    return pairing_digest_verify(http_request_get_method(request), canonical, password);
++}
++
++static bool
++http_video_digest_challenge(raop_conn_t *conn, http_request_t *request,
++                            http_response_t *response) {
++    if (!conn->http_nonce[0]) {
++        unsigned char nonce[16] = {0};
++        uint64_t now = raop_ntp_get_local_time();
++        if (pairing_session_make_nonce(conn->session, &now, http_request_get_url(request),
++                                       nonce, sizeof(nonce))) {
++            return http_video_reject(response, 503, "Service Unavailable");
++        }
++        char *text = utils_hex_to_string(nonce, sizeof(nonce));
++        if (!text) return http_video_reject(response, 503, "Service Unavailable");
++        memcpy(conn->http_nonce, text, sizeof(conn->http_nonce) - 1);
++        free(text);
++    }
++    char challenge[80];
++    snprintf(challenge, sizeof(challenge), "Digest realm=\"AirPlay\", nonce=\"%s\"", conn->http_nonce);
++    http_video_reject(response, 401, "Unauthorized");
++    http_response_add_header(response, "WWW-Authenticate", challenge);
++    return false;
++}
++
++static bool
++http_video_password_admitted(raop_conn_t *conn, http_request_t *request,
++                             http_response_t *response) {
++    raop_t *raop = conn->raop;
++    int length = 0;
++    const char *password = raop->callbacks.passwd ?
++                           raop->callbacks.passwd(raop->callbacks.cls, &length) : NULL;
++    if (!length || conn->http_authenticated) return true;
++    if (length == -1) {
++        if (!conn->http_password[0]) {
++            int pin = random_pin();
++            if (pin < 0) return http_video_reject(response, 503, "Service Unavailable");
++            snprintf(conn->http_password, sizeof(conn->http_password), "%04u", (unsigned int) pin % 10000);
++            if (raop->callbacks.display_pin) {
++                raop->callbacks.display_pin(raop->callbacks.cls, conn->http_password);
++            }
++        }
++        password = conn->http_password;
++    }
++    if (http_video_digest_valid(conn, request, password)) {
++        conn->http_authenticated = true;
++        memset(conn->http_password, 0, sizeof(conn->http_password));
++        memset(conn->http_nonce, 0, sizeof(conn->http_nonce));
++        return true;
++    }
++    if (http_request_get_header(request, "Authorization") &&
++        ++conn->http_auth_failures >= MAX_PW_ATTEMPTS) {
++        http_response_set_disconnect(response, 1);
++    }
++    return http_video_digest_challenge(conn, request, response);
++}
++
++static bool
++http_video_request_public(const char *method, const char *url) {
++    if (!strcmp(method, "GET") && !strcmp(url, "/server-info")) return true;
++    if (strcmp(method, "POST")) return false;
++    return !strcmp(url, "/pair-pin-start") || !strcmp(url, "/pair-setup-pin") ||
++           !strcmp(url, "/pair-setup") || !strcmp(url, "/pair-verify");
++}
++
++static bool
++http_video_request_admitted(raop_conn_t *conn, http_request_t *request,
++                            http_response_t *response) {
++    if (conn->http_admitted) return true;
++    raop_t *raop = conn->raop;
++    bool admit = true;
++    if (raop->callbacks.report_client_request) {
++        char model[] = "HTTP video";
++        char name[] = "AirPlay client";
++        raop->callbacks.report_client_request(raop->callbacks.cls, conn->http_device_id,
++                                             model, name, &admit);
++    }
++    if (!admit || (raop->use_pin && !conn->pair_verified)) {
++        return http_video_reject(response, 403, "Forbidden");
++    }
++    if (!http_video_password_admitted(conn, request, response)) return false;
++    conn->http_admitted = true;
++    return true;
++}
++
++static void
++http_video_stop_mirror(raop_t *raop) {
++    raop_conn_t *mirror = httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_RAOP, 1);
++    if (!mirror) return;
++    if (mirror->raop_rtp_mirror) raop_rtp_mirror_stop(mirror->raop_rtp_mirror);
++    if (mirror->raop_rtp) raop_rtp_stop(mirror->raop_rtp);
++    if (mirror->raop_ntp) raop_ntp_stop(mirror->raop_ntp);
++}
++
 +/* Retain the last accepted owner across playlist cleanup at EOF. */
 +static void
 +http_video_session_set(raop_t *raop, const char *session) {
++    http_video_stop_mirror(raop);
 +    memset(raop->airplay_control_session, 0, sizeof(raop->airplay_control_session));
 +    memcpy(raop->airplay_control_session, session, strlen(session));
 +}
@@ -286,7 +482,7 @@
  static void
  *hls_get_current_video(raop_t *raop) {
      if (raop->current_video < 0) {
-@@ -102,57 +121,70 @@
+@@ -102,57 +304,70 @@
      free(hw_addr);
  }    
  
@@ -390,7 +586,7 @@
  }
  
  /* handles PUT /setProperty http requests from Client to Server */
-@@ -161,6 +193,7 @@
+@@ -161,6 +376,7 @@
  http_handler_set_property(raop_conn_t *conn,
                            http_request_t *request, http_response_t *response,
                            char **response_data, int *response_datalen) {
@@ -398,7 +594,7 @@
  
      raop_t *raop = conn->raop;
      const char *url = http_request_get_url(request);
-@@ -179,7 +212,10 @@
+@@ -179,7 +395,10 @@
      */
  
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -410,7 +606,7 @@
      if (!strcmp(property, "selectedMediaArray")) {
          /* verify that this request contains a binary plist*/
          char *header_str = NULL;
-@@ -378,6 +414,7 @@
+@@ -378,6 +597,7 @@
  http_handler_playback_info(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                             char **response_data, int *response_datalen)
  {
@@ -418,7 +614,7 @@
      raop_t *raop = conn->raop;
      //const char *session_id = http_request_get_header(request, "X-Apple-Session-ID");
      playback_info_t playback_info;
-@@ -465,10 +502,14 @@
+@@ -465,10 +685,14 @@
  static void
  http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                      char **response_data, int *response_datalen) {
@@ -434,7 +630,7 @@
      bool data_is_plist = false;
      plist_t req_root_node = NULL;
      uint64_t uint_val = 0;
-@@ -740,8 +781,9 @@
+@@ -740,8 +964,9 @@
      logger_log(raop->logger, LOGGER_DEBUG, "http_handler_play");
  
      const char* apple_session_id = http_request_get_header(request, "X-Apple-Session-ID");
@@ -446,7 +642,7 @@
          goto play_error;
      }
  
-@@ -763,12 +805,14 @@
+@@ -763,12 +988,14 @@
  
      plist_from_bin(request_data, request_datalen, &req_root_node);
  
@@ -461,7 +657,7 @@
  
  #if 0
      for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
-@@ -783,18 +827,28 @@
+@@ -783,18 +1010,28 @@
      int id = -1;
      id = get_playlist_by_uuid(raop, playback_uuid);
  
@@ -491,7 +687,7 @@
          raop->callbacks.on_video_play(raop->callbacks.cls,
                                        get_playback_location(airplay_video),
                                        resume_pos > start_pos ? resume_pos : start_pos);
-@@ -833,7 +887,10 @@
+@@ -833,7 +1070,10 @@
      raop->current_video = id;
      raop->airplay_video[id] = airplay_video_init(raop, raop->port, raop->lang);
      airplay_video = hls_get_current_video(raop);
@@ -503,7 +699,7 @@
      set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
      set_playback_uuid(airplay_video, playback_uuid, strlen(playback_uuid));
      plist_mem_free (playback_uuid);
-@@ -864,19 +921,10 @@
+@@ -864,19 +1104,10 @@
      } else {
          plist_get_string_val(req_content_location_node, &playback_location);
      }
@@ -527,7 +723,7 @@
      plist_t req_start_position_seconds_node = plist_dict_get_item(req_root_node, "Start-Position-Seconds");
      if (!req_start_position_seconds_node) {
          logger_log(raop->logger, LOGGER_INFO, "No Start-Position-Seconds in Play request");	    
-@@ -885,14 +933,28 @@
+@@ -885,14 +1116,28 @@
           plist_get_real_val(req_start_position_seconds_node, &start_position);
           start_position_seconds = (float) start_position;
      }
@@ -562,7 +758,7 @@
          size_t len = strlen(get_uri_local_prefix(airplay_video)) + strlen(uri_suffix);
          char *location = (char *) calloc(len + 1, sizeof(char));
          if (!location) {
-@@ -904,18 +966,22 @@
+@@ -904,18 +1149,22 @@
          set_playback_location(airplay_video, location, strlen(location));
          free(location);
          char *uri_prefix = (char *) calloc(strlen(playback_location) + 1, sizeof(char));
@@ -591,7 +787,7 @@
  
      plist_mem_free(playback_location);
  
-@@ -966,7 +1032,10 @@
+@@ -966,7 +1215,10 @@
          return;
      }
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -614,6 +810,167 @@
    
      /* activate support for HLS live streaming */
      bool hls_support;
+@@ -119,6 +121,13 @@
+     char *client_session_id;
+     bool authenticated;
+     bool have_active_remote;
++    bool pair_verified;
++    bool http_authenticated;
++    bool http_admitted;
++    unsigned char http_auth_failures;
++    char http_device_id[18];
++    char http_nonce[33];
++    char http_password[5];
+ };
+ typedef struct raop_conn_s raop_conn_t;
+ 
+@@ -265,10 +274,39 @@
+ 
+     const char *client_session_id = http_request_get_header(request, "X-Apple-Session-ID");
+     const char *host = http_request_get_header(request, "Host");
+-    hls_request =  (host && !cseq && !client_session_id);
++    hls_request = (host && !cseq && !client_session_id &&
++                   !http_video_request_public(method, url));
++
++    /* Reject protected HTTP work before changing a media owner or transport. */
++    *response = http_response_create();
++    http_response_init(*response, protocol, 200, "OK");
++    if (!strcmp(protocol, "HTTP/1.1") && !hls_request) {
++        if (client_session_id) {
++            size_t session_len = strlen(client_session_id);
++            if (!session_len || session_len >= sizeof(raop->airplay_control_session)) {
++                http_video_reject(*response, 400, "Bad Request");
++                goto finish;
++            }
++            if (conn->client_session_id && strcmp(client_session_id, conn->client_session_id)) {
++                http_video_reject(*response, 409, "Conflict");
++                goto finish;
++            }
++            if (!conn->client_session_id) {
++                conn->client_session_id = calloc(session_len + 1, sizeof(char));
++                if (!conn->client_session_id) {
++                    http_video_reject(*response, 503, "Service Unavailable");
++                    goto finish;
++                }
++                memcpy(conn->client_session_id, client_session_id, session_len);
++            }
++        }
++        if (!http_video_capture_device(conn, request, *response)) goto finish;
++        if (!http_video_request_public(method, url) &&
++            !http_video_request_admitted(conn, request, *response)) goto finish;
++    }
+ 
+     if (conn->connection_type == CONNECTION_TYPE_UNKNOWN) {
+-        if (cseq || ble) {
++        if (!strcmp(protocol, "RTSP/1.0") && (cseq || ble)) {
+             if (httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_RAOP)) {
+                 char ipaddr[40] = { '\0' };
+                 utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, ipaddr, (int) (sizeof(ipaddr)));
+@@ -280,7 +318,6 @@
+                     }
+                 } else {
+                     logger_log(raop->logger, LOGGER_WARNING, "rejecting new connection request from %s", ipaddr);
+-                    *response = http_response_create();
+                     http_response_init(*response, protocol, 409, "Conflict: Server is connected to another client");
+                     goto finish;
+                 }
+@@ -288,37 +325,10 @@
+             logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type RAOP", ptr);
+             httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_RAOP);
+             conn->connection_type = CONNECTION_TYPE_RAOP;
+-        } else if (client_session_id) {
+-            logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type AirPlay", ptr);            
++        } else if (client_session_id || http_video_request_public(method, url)) {
++            logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type AirPlay", ptr);
+             httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_AIRPLAY);
+             conn->connection_type = CONNECTION_TYPE_AIRPLAY;
+-            conn->client_session_id = (char *) calloc(strlen(client_session_id) + 1, sizeof(char));
+-            assert(conn->client_session_id);
+-            memcpy(conn->client_session_id, client_session_id, strlen(client_session_id));
+-            /* airplay video has been requested: shut down any running RAOP udp services */
+-            raop_conn_t *raop_conn = (raop_conn_t *) httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_RAOP, 1);
+-            if (raop_conn) {
+-                raop_rtp_mirror_t *raop_rtp_mirror = raop_conn->raop_rtp_mirror;
+-                if (raop_rtp_mirror) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP mirror"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_rtp_mirror_stop(raop_rtp_mirror);
+-                }
+-
+-                raop_rtp_t *raop_rtp = raop_conn->raop_rtp;
+-                if (raop_rtp) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP audio"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_rtp_stop(raop_rtp);
+-                }
+-
+-                raop_ntp_t *raop_ntp = raop_conn->raop_ntp;
+-                if (raop_rtp) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping NTP time"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_ntp_stop(raop_ntp);
+-                }
+-            }
+         } else if (host) {
+             logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type HLS", ptr);            
+             httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_HLS);
+@@ -327,10 +337,6 @@
+             logger_log(raop->logger, LOGGER_WARNING, "connection from unknown connection type");
+         }	  
+     }
+-
+-    /* this response code and message  will be modified by the handler if necessary */
+-    *response = http_response_create();
+-    http_response_init(*response, protocol, 200, "OK");
+ 
+     /* is this really necessary? or is it obsolete? (added for all RTSP requests EXCEPT "RECORD") */
+     if (cseq && strcmp(method, "RECORD")) {
+@@ -395,10 +401,6 @@
+         free(header_str);
+     }
+     
+-    if (client_session_id) {
+-        assert(!strcmp(client_session_id, conn->client_session_id));
+-    }
+-
+     logger_log(raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
+     raop_handler_t handler = NULL;
+     if (!hls_request && !strcmp(protocol, "RTSP/1.0")) {
+@@ -442,7 +444,15 @@
+         }
+     } else if (!hls_request && !strcmp(protocol, "HTTP/1.1")) {
+         if (!strcmp(method, "POST")) {
+-            if (!strcmp(url, "/reverse")) {
++            if (!strcmp(url, "/pair-pin-start")) {
++                handler = &raop_handler_pairpinstart;
++            } else if (!strcmp(url, "/pair-setup-pin")) {
++                handler = &raop_handler_pairsetup_pin;
++            } else if (!strcmp(url, "/pair-setup")) {
++                handler = &raop_handler_pairsetup;
++            } else if (!strcmp(url, "/pair-verify")) {
++                handler = &raop_handler_pairverify;
++            } else if (!strcmp(url, "/reverse")) {
+                 handler = &http_handler_reverse;
+             } else if (!strcmp(url, "/play")) {
+                 handler = &http_handler_play;
+@@ -565,7 +575,7 @@
+         raop_ntp_destroy(conn->raop_ntp);
+     }
+ 
+-    if (raop->callbacks.video_flush) {
++    if (conn->raop_rtp_mirror && raop->callbacks.video_flush) {
+         raop->callbacks.video_flush(raop->callbacks.cls);
+     }
+ 
+@@ -577,6 +587,8 @@
+         free(conn->client_session_id);
+     }
+ 
++    memset(conn->http_password, 0, sizeof(conn->http_password));
++    memset(conn->http_nonce, 0, sizeof(conn->http_nonce));
+     free(conn);
+ }
+ 
 --- a/lib/airplay_video.c
 +++ b/lib/airplay_video.c
 @@ -308,108 +308,110 @@
@@ -871,3 +1228,22 @@
      free (master_playlist);
      
      return new_master_playlist;
+--- a/lib/raop_handlers.h
++++ b/lib/raop_handlers.h
+@@ -470,6 +470,8 @@
+                         char **response_data, int *response_datalen)
+ {
+     raop_t *raop = conn->raop;
++    conn->pair_verified = false;
++    conn->http_admitted = false;
+     bool register_check = false;  
+     if (pairing_session_check_handshake_status(conn->session)) {
+         if (raop->use_pin) {
+@@ -539,6 +541,7 @@
+             http_response_set_disconnect(response, 1);
+             return;
+         }
++        conn->pair_verified = true;
+         logger_log(raop->logger, LOGGER_DEBUG, "pair-verify: signature is verified");	    
+         http_response_add_header(response, "Content-Type", "application/octet-stream");
+         break;

@@ -1,0 +1,418 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 alex-mextner
+"""Bounded upstream parsing and admission cases without network traffic."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+_PIN = "df67c212a433cf6dda3676dd40c097900d24e645"
+_C_HEADERS = """
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+"""
+_AUTH_STUBS = r"""
+#define MAX_PW_ATTEMPTS 3
+typedef struct {
+    const char *method;
+    const char *url;
+    const char *authorization;
+    const char *device;
+} http_request_t;
+typedef struct {
+    int status;
+    bool disconnect;
+    char challenge[100];
+} http_response_t;
+typedef struct {
+    void *cls;
+    const char *(*passwd)(void *, int *);
+    void (*display_pin)(void *, const char *);
+    void (*report_client_request)(void *, char *, char *, char *, bool *);
+} callbacks_t;
+typedef struct {
+    callbacks_t callbacks;
+    bool use_pin;
+} raop_t;
+typedef struct {
+    raop_t *raop;
+    void *session;
+    bool pair_verified;
+    bool http_authenticated;
+    bool http_admitted;
+    unsigned char http_auth_failures;
+    char http_device_id[18];
+    char http_nonce[33];
+    char http_password[5];
+} raop_conn_t;
+
+static int password_length;
+static bool policy_admit = true;
+static bool verify_digest;
+static int digest_calls;
+static int pin_displays;
+static char verified_header[1400];
+
+static const char *http_request_get_header(http_request_t *request, const char *key) {
+    if (!strcmp(key, "Authorization")) return request->authorization;
+    if (!strcmp(key, "X-Apple-Device-ID")) return request->device;
+    return NULL;
+}
+static const char *http_request_get_url(http_request_t *request) { return request->url; }
+static const char *http_request_get_method(http_request_t *request) { return request->method; }
+static void http_response_init(http_response_t *response, const char *protocol,
+                               int status, const char *reason) {
+    (void) protocol; (void) reason; response->status = status;
+}
+static void http_response_add_header(http_response_t *response, const char *key,
+                                     const char *value) {
+    if (!strcmp(key, "WWW-Authenticate")) {
+        snprintf(response->challenge, sizeof(response->challenge), "%s", value);
+    }
+}
+static void http_response_set_disconnect(http_response_t *response, int value) {
+    response->disconnect = value != 0;
+}
+static uint64_t raop_ntp_get_local_time(void) { return 1; }
+static int pairing_session_make_nonce(void *session, uint64_t *now, const char *url,
+                                      unsigned char *nonce, int size) {
+    (void) session; (void) now; (void) url;
+    memset(nonce, 0x5a, (size_t) size);
+    return 0;
+}
+static char *utils_hex_to_string(unsigned char *data, int size) {
+    char *value = calloc(2 * (size_t) size + 1, 1);
+    assert(value);
+    for (int i = 0; i < size; i++) snprintf(value + 2 * i, 3, "%02x", data[i]);
+    return value;
+}
+static bool pairing_digest_verify(const char *method, const char *header,
+                                   const char *password) {
+    assert(!strcmp(method, "POST"));
+    assert(password && *password);
+    digest_calls++;
+    snprintf(verified_header, sizeof(verified_header), "%s", header);
+    return verify_digest;
+}
+static int random_pin(void) { return 1234; }
+static const char *password_callback(void *opaque, int *length) {
+    (void) opaque; *length = password_length;
+    return password_length > 0 ? "test-password" : NULL;
+}
+static void display_pin_callback(void *opaque, const char *pin) {
+    (void) opaque; assert(strlen(pin) == 4); pin_displays++;
+}
+static void admission_callback(void *opaque, char *device, char *model, char *name,
+                                bool *admit) {
+    (void) opaque; (void) device; (void) model; (void) name; *admit = policy_admit;
+}
+static raop_t make_receiver(void) {
+    raop_t raop = {0};
+    raop.callbacks.passwd = password_callback;
+    raop.callbacks.display_pin = display_pin_callback;
+    raop.callbacks.report_client_request = admission_callback;
+    return raop;
+}
+"""
+
+
+def _between(source: str, start: str, end: str) -> str:
+    first = source.index(start)
+    return source[first : source.index(end, first)]
+
+
+class TestUpstreamGuards(unittest.TestCase):
+    """Exercise applied upstream helpers with ordinary inputs and policy states."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        explicit = os.environ.get("UXPLAY_GUARD_SOURCE")
+        output = os.environ.get("UXPLAY_OUTPUT")
+        if explicit:
+            cls.source = Path(explicit)
+        elif output:
+            cls.source = Path(output) / "source" / f"UxPlay-{_PIN}"
+        else:
+            message = "requires the applied pinned upstream source"
+            raise unittest.SkipTest(message)
+        cls.headers = (cls.source / "lib/http_handlers.h").read_text()
+        cls.video = (cls.source / "lib/airplay_video.c").read_text()
+
+    def run_code(self, code: str, *, cxx: bool = False) -> None:
+        compiler = shutil.which("c++" if cxx else "cc")
+        if not compiler:
+            self.skipTest("requires the native CI compiler")
+        with tempfile.TemporaryDirectory(prefix="airplay-upstream-unit-") as directory:
+            root = Path(directory)
+            source = root / ("case.cpp" if cxx else "case.c")
+            binary = root / "case"
+            source.write_text(code)
+            command = [
+                compiler,
+                "-std=c++11" if cxx else "-std=c99",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wno-unused-function",
+                str(source),
+                "-o",
+                str(binary),
+            ]
+            compiled = subprocess.run(  # noqa: S603
+                command, check=False, capture_output=True, text=True, timeout=15
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            executed = subprocess.run(  # noqa: S603
+                [str(binary)], check=False, capture_output=True, text=True, timeout=5
+            )
+            self.assertEqual(executed.returncode, 0, executed.stderr)
+
+    def auth_code(self, body: str) -> str:
+        helpers = _between(
+            self.headers,
+            "static bool\nhttp_video_reject(",
+            "static void\nhttp_video_stop_mirror(",
+        )
+        return (
+            _C_HEADERS
+            + _AUTH_STUBS
+            + helpers
+            + "int main(void) {\n"
+            + body
+            + "\nreturn 0;\n}\n"
+        )
+
+    def test_decimal_controls_and_supported_ranges(self) -> None:
+        helper = _between(
+            self.headers,
+            "static bool\nhttp_video_query_value(",
+            "static void\nhttp_video_bad_control(",
+        )
+        self.run_code(
+            _C_HEADERS
+            + helper
+            + r"""
+int main(void) {
+    double value = -1.0;
+    assert(http_video_query_value("/scrub?position=0", "/scrub?position=", 604800.0, &value));
+    assert(value == 0.0);
+    assert(http_video_query_value("/scrub?position=12.5", "/scrub?position=", 604800.0, &value));
+    assert(value == 12.5);
+    assert(http_video_query_value("/scrub?position=604800", "/scrub?position=", 604800.0, &value));
+    assert(value == 604800.0);
+    assert(!http_video_query_value("/scrub?position=604801", "/scrub?position=", 604800.0, &value));
+    assert(value == 604800.0);
+    assert(http_video_query_value("/rate?value=0.000000", "/rate?value=", 1.0, &value));
+    assert(value == 0.0);
+    assert(http_video_query_value("/rate?value=1.000000", "/rate?value=", 1.0, &value));
+    assert(value == 1.0);
+    assert(!http_video_query_value("/rate?value=2.0", "/rate?value=", 1.0, &value));
+    return 0;
+}
+""",
+        )
+
+    def test_ordinary_language_metadata_and_safe_fallback(self) -> None:
+        helper = _between(
+            self.video,
+            "typedef struct language_s",
+            "char * select_master_playlist_language(",
+        )
+        self.run_code(
+            _C_HEADERS
+            + helper
+            + r"""
+int main(void) {
+    const char *english = "#EXTM3U\n#EXT-X-MEDIA:URI=\"en.m3u8\",DEFAULT=YES,NAME=\"English\",LANGUAGE=\"en\",YT-EXT-AUDIO-CONTENT-ID=\"original\"\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nvideo.m3u8\n";
+    const char *regional = "#EXTM3U\n#EXT-X-MEDIA:URI=\"pt.m3u8\",DEFAULT=YES,NAME=\"Portuguese\",LANGUAGE=\"pt-BR\",YT-EXT-AUDIO-CONTENT-ID=\"original\"\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nvideo.m3u8\n";
+    const char *extended = "#EXTM3U\n#EXT-X-MEDIA:URI=\"es.m3u8\",DEFAULT=YES,NAME=\"Spanish\",LANGUAGE=\"es-419\",YT-EXT-AUDIO-CONTENT-ID=\"original\"\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nvideo.m3u8\n";
+    const char *dual = "#EXTM3U\n#EXT-X-MEDIA:URI=\"en.m3u8\",DEFAULT=YES,NAME=\"English\",LANGUAGE=\"en\",YT-EXT-AUDIO-CONTENT-ID=\"original\"\n#EXT-X-MEDIA:URI=\"sr.m3u8\",DEFAULT=NO,NAME=\"Serbian\",LANGUAGE=\"sr\",YT-EXT-AUDIO-CONTENT-ID=\"dubbed\"\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nvideo.m3u8\n";
+    int slices = -1, count = -1;
+    language_t *items = master_playlist_process_language(english, &slices, &count);
+    assert(items && slices == 3 && count == 1 && !strcmp(items[1].code, "en"));
+    master_playlist_free_languages(items, slices - 2);
+    items = master_playlist_process_language(regional, &slices, &count);
+    assert(items && !strcmp(items[1].code, "pt-BR"));
+    master_playlist_free_languages(items, slices - 2);
+    items = master_playlist_process_language(extended, &slices, &count);
+    assert(!items && slices == 0 && count == 0);
+    items = master_playlist_process_language(dual, &slices, &count);
+    assert(items && slices == 4 && count == 2 && !strcmp(items[2].code, "sr"));
+    master_playlist_free_languages(items, slices - 2);
+    return 0;
+}
+""",
+        )
+
+    def test_default_access_and_configured_pin_policy(self) -> None:
+        self.run_code(
+            self.auth_code(
+                r"""
+    raop_t raop = make_receiver();
+    raop_conn_t open = {.raop = &raop};
+    http_request_t request = {.method = "POST", .url = "/play"};
+    http_response_t response = {.status = 200};
+    assert(http_video_request_admitted(&open, &request, &response));
+    assert(open.http_admitted && !open.pair_verified && digest_calls == 0);
+
+    raop.use_pin = true;
+    raop_conn_t protected = {.raop = &raop};
+    assert(!http_video_request_admitted(&protected, &request, &response));
+    assert(response.status == 403 && !protected.http_admitted);
+    protected.pair_verified = true;
+    assert(http_video_request_admitted(&protected, &request, &response));
+
+    policy_admit = false;
+    raop_conn_t denied = {.raop = &raop, .pair_verified = true};
+    assert(!http_video_request_admitted(&denied, &request, &response));
+    assert(response.status == 403 && !denied.http_admitted);
+""",
+            ),
+        )
+
+    def test_password_challenge_and_connection_local_verification(self) -> None:
+        self.run_code(
+            self.auth_code(
+                r"""
+    raop_t raop = make_receiver();
+    password_length = 13;
+    raop_conn_t connection = {.raop = &raop};
+    http_request_t request = {.method = "POST", .url = "/play"};
+    http_response_t response = {.status = 200};
+    assert(!http_video_request_admitted(&connection, &request, &response));
+    assert(response.status == 401 && strstr(response.challenge, "Digest realm=\"AirPlay\""));
+    assert(!connection.http_admitted && digest_calls == 0);
+    char authorization[256];
+    snprintf(authorization, sizeof(authorization),
+             "Digest username=\"AirPlay\", realm=\"AirPlay\", nonce=\"%s\", uri=\"/play\", response=\"00000000000000000000000000000000\"",
+             connection.http_nonce);
+    request.authorization = authorization;
+    assert(!http_video_request_admitted(&connection, &request, &response));
+    assert(response.status == 401 && !connection.http_authenticated && digest_calls == 1);
+    verify_digest = true;
+    assert(http_video_request_admitted(&connection, &request, &response));
+    assert(connection.http_authenticated && connection.http_admitted && digest_calls == 2);
+    assert(strstr(verified_header, "uri=\"/play\""));
+    assert(!connection.http_nonce[0] && !connection.http_password[0]);
+
+    raop_conn_t another = {.raop = &raop};
+    assert(!http_video_request_admitted(&another, &request, &response));
+    assert(response.status == 401 && !another.http_authenticated && digest_calls == 2);
+
+    password_length = -1;
+    request.authorization = NULL;
+    raop_conn_t random = {.raop = &raop};
+    assert(!http_video_request_admitted(&random, &request, &response));
+    assert(response.status == 401 && pin_displays == 1);
+    assert(strlen(random.http_password) == 4);
+""",
+            ),
+        )
+
+    def test_device_identity_and_public_discovery(self) -> None:
+        self.run_code(
+            self.auth_code(
+                r"""
+    raop_t raop = make_receiver();
+    raop_conn_t connection = {.raop = &raop};
+    http_response_t response = {.status = 200};
+    http_request_t request = {.method = "GET", .url = "/server-info", .device = "0x020000000001"};
+    assert(http_video_capture_device(&connection, &request, &response));
+    assert(!strcmp(connection.http_device_id, "02:00:00:00:00:01"));
+    request.device = "02:00:00:00:00:01";
+    assert(http_video_capture_device(&connection, &request, &response));
+    request.device = NULL;
+    assert(http_video_capture_device(&connection, &request, &response));
+    assert(http_video_request_public("GET", "/server-info"));
+    assert(http_video_request_public("POST", "/pair-verify"));
+    assert(!http_video_request_public("POST", "/play"));
+    assert(!http_video_request_public("POST", "/stop"));
+    assert(!http_video_request_public("GET", "/playback-info"));
+""",
+            ),
+        )
+
+    def test_configured_device_lists_require_identity(self) -> None:
+        source = (self.source / "uxplay.cpp").read_text()
+        callback = _between(
+            source,
+            'extern "C" void report_client_request(',
+            'extern "C" void audio_process',
+        )
+        self.run_code(
+            r"""
+#include <vector>
+#include <string>
+#include <cstring>
+#include <cassert>
+#define LOGI(...) ((void) 0)
+static bool restrict_clients;
+static bool use_video;
+static std::vector<std::string> blocked_clients;
+static bool check_client(char *id) { return !std::strcmp(id, "02:00:00:00:00:01"); }
+static bool check_blocked_client(char *id) {
+    for (const auto &blocked : blocked_clients) if (blocked == id) return true;
+    return false;
+}
+static void video_renderer_set_device_model(char *model, char *name) {
+    (void) model; (void) name;
+}
+"""
+            + callback
+            + r"""
+int main() {
+    bool admitted = false;
+    char identity[] = "02:00:00:00:00:01";
+    char unknown[] = "";
+    char model[] = "test";
+    char name[] = "test";
+    report_client_request(nullptr, unknown, model, name, &admitted);
+    assert(admitted);
+    restrict_clients = true;
+    report_client_request(nullptr, unknown, model, name, &admitted);
+    assert(!admitted);
+    report_client_request(nullptr, identity, model, name, &admitted);
+    assert(admitted);
+    restrict_clients = false;
+    blocked_clients.push_back(identity);
+    report_client_request(nullptr, unknown, model, name, &admitted);
+    assert(!admitted);
+    report_client_request(nullptr, identity, model, name, &admitted);
+    assert(!admitted);
+    return 0;
+}
+""",
+            cxx=True,
+        )
+
+    def test_admission_precedes_dispatch_and_pairing_records_success(self) -> None:
+        source = (self.source / "lib/raop.c").read_text()
+        dispatcher = _between(source, "conn_request(void", "static void\nconn_destroy(")
+        self.assertLess(
+            dispatcher.index("http_video_request_admitted"),
+            dispatcher.index("if (conn->connection_type == CONNECTION_TYPE_UNKNOWN)"),
+        )
+        self.assertNotIn("raop_rtp_mirror_stop(", dispatcher)
+        handlers = (self.source / "lib/raop_handlers.h").read_text()
+        verification = _between(
+            handlers,
+            "raop_handler_pairverify(",
+            "static void\nraop_handler_fpsetup(",
+        )
+        self.assertLess(
+            verification.index("pairing_session_finish("),
+            verification.index("conn->pair_verified = true;"),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
