@@ -538,6 +538,86 @@ int main() {
             cxx=True,
         )
 
+    def test_fcup_pending_request_tracks_accepted_play_generation(self) -> None:
+        source = (self.source / "lib/raop.c").read_text()
+        state = _between(
+            source,
+            "/* One pending reverse request belongs to one accepted playback generation. */",
+            "struct raop_s {",
+        )
+        helpers = _between(
+            self.headers,
+            "static void\nhttp_video_fcup_clear(",
+            "static bool\nhttp_video_fcup_send(",
+        )
+        self.run_code(
+            _C_HEADERS
+            + "#include <limits.h>\n"
+            + state
+            + helpers
+            + r"""
+int main(void) {
+    const char *master = "https://media.example/master.m3u8";
+    const char *media = "https://media.example/video.m3u8";
+    airplay_fcup_state_t state = {0};
+    http_video_fcup_advance(&state);
+    int first = http_video_fcup_expect(&state, 1, master);
+    assert(first > 0);
+    assert(http_video_fcup_take(&state, 1, (uint64_t) first, master, true));
+    assert(!state.pending_url);
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) first, master, true));
+    int second = http_video_fcup_expect(&state, 1, media);
+    assert(second > first);
+    assert(http_video_fcup_take(&state, 1, (uint64_t) second, media, true));
+
+    http_video_fcup_advance(&state);
+    int cached_play = http_video_fcup_expect(&state, 1, master);
+    assert(cached_play > second && state.generation == 2);
+    http_video_fcup_advance(&state);
+    assert(!state.pending_url && state.generation == 3);
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) cached_play, master, false));
+
+    http_video_fcup_advance(&state);
+    int next_play = http_video_fcup_expect(&state, 3, master);
+    assert(next_play > cached_play);
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) next_play, master, true));
+    assert(http_video_fcup_take(&state, 3, (uint64_t) next_play, master, true));
+    http_video_fcup_clear(&state);
+    assert(!state.pending_url && !state.pending_request_id);
+    state.next_request_id = INT_MAX;
+    assert(!http_video_fcup_expect(&state, 3, master));
+    assert(!state.pending_url);
+    return 0;
+}
+""",
+        )
+
+    def test_fcup_dispatch_consumes_identity_before_playlist_helpers(self) -> None:
+        action = _between(
+            self.headers,
+            "static void\nhttp_handler_action(",
+            "static void\nhttp_handler_play(",
+        )
+        self.assertLess(
+            action.index("http_video_fcup_take("),
+            action.index("select_master_playlist_language("),
+        )
+        self.assertIn("get_uri_prefix(airplay_video) != NULL", action)
+        self.assertNotIn("get_next_FCUP_RequestID(", self.headers)
+        owner = _between(
+            self.headers,
+            "http_video_session_set(",
+            "static bool\nhttp_video_session_current(",
+        )
+        self.assertIn("http_video_fcup_advance(&raop->airplay_fcup);", owner)
+        source = (self.source / "lib/raop.c").read_text()
+        cleanup = _between(
+            source,
+            "void raop_destroy_airplay_video(",
+            "void raop_handle_eos(",
+        )
+        self.assertIn("http_video_fcup_clear(&raop->airplay_fcup);", cleanup)
+
     def test_admission_precedes_dispatch_and_pairing_records_success(self) -> None:
         source = (self.source / "lib/raop.c").read_text()
         dispatcher = _between(source, "conn_request(void", "static void\nconn_destroy(")
