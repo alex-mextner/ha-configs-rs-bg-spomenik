@@ -32,7 +32,7 @@ Python 3.12 or later and Git are sufficient; Home Assistant is not imported.
 ```sh
 python3 scripts/haier_wifi_status.py --help
 python3 scripts/haier_wifi_status.py check
-python3 -m unittest discover -s tests -p test_haier_wifi_status.py
+python3 -m unittest discover -s tests/haier_wifi -p test_haier_wifi_status.py
 ```
 
 With no arguments, the helper also runs `check`. Help and check never open a
