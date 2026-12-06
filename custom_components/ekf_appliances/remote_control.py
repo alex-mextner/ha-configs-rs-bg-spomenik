@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 import asyncio
 import logging
 import time
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from uuid import uuid4
 
 import voluptuous as vol
@@ -43,6 +43,7 @@ PROJECTOR = "media_player.projector"
 TARGET = "sensor.universal_remote_target"
 _ON = {"on", "playing", "paused", "idle", "buffering"}
 _SERVICE_CONTEXT = ContextVar("universal_remote_service_context", default=None)
+_NAVIGATION_REPEAT = ContextVar("universal_remote_navigation_repeat", default=None)
 
 
 _LIGHT_COLORS = {
@@ -165,8 +166,12 @@ class RemoteController:
         self._unsubscribe = None
         self.navigation_hold = NavigationHold(
             clock=time.monotonic,
-            schedule=self.hass.loop.call_later,
-            spawn=lambda task: self.hass.async_create_task(task, eager_start=False),
+            schedule=lambda delay, action: self.hass.loop.call_later(
+                delay, action, context=Context()
+            ),
+            spawn=lambda task: Context().run(
+                self.hass.async_create_task, task, eager_start=False
+            ),
             send=self._async_navigation_repeat,
         )
         self.mode = RemoteMode(
@@ -435,6 +440,7 @@ class RemoteController:
         # A service may drain an already-ready receiver frame. That physical
         # action belongs to the receiver, not to the unrelated service caller.
         token = _SERVICE_CONTEXT.set(None)
+        navigation_token = _NAVIGATION_REPEAT.set(None)
         try:
             button = (
                 name.split("_", 3)[2]
@@ -473,6 +479,7 @@ class RemoteController:
                 button, press_id, captured_monotonic, target
             )
         finally:
+            _NAVIGATION_REPEAT.reset(navigation_token)
             _SERVICE_CONTEXT.reset(token)
 
     async def _async_navigation_repeat(
@@ -499,12 +506,21 @@ class RemoteController:
             )
         ):
             return False
-        await self.hass.services.async_call(
-            "script",
-            "remote_nav",
-            {"direction": direction, "pair": pair, "native": native},
-            blocking=True,
-        )
+        identity = self.navigation_hold.identity
+        if identity is None:
+            return False
+        # HA shields its script runner. Keep this generation and physical press
+        # through nested services so the final dispatch can reject a stale run.
+        token = _NAVIGATION_REPEAT.set((current, identity[0]))
+        try:
+            await self.hass.services.async_call(
+                "script",
+                "remote_nav",
+                {"direction": direction, "pair": pair, "native": native},
+                blocking=True,
+            )
+        finally:
+            _NAVIGATION_REPEAT.reset(token)
         return True
 
     async def async_prepare(
@@ -672,7 +688,13 @@ class RemoteController:
         """Signal one rejected logical command without forwarding its device action."""
         context = _SERVICE_CONTEXT.get()
         context_id = getattr(context, "id", None)
-        identity = press_id or self._context_press_ids.get(context_id) or context_id
+        repeat = _NAVIGATION_REPEAT.get()
+        identity = (
+            press_id
+            or (repeat[1] if repeat is not None else None)
+            or self._context_press_ids.get(context_id)
+            or context_id
+        )
         if self.hass.services.has_service("remote_announcements", "reject"):
             try:
                 await self.hass.services.async_call(
@@ -962,6 +984,9 @@ class RemoteController:
         for entity in entities:
             await self._async_check_control(entity)
         self.refresh()
+        repeat = _NAVIGATION_REPEAT.get()
+        if repeat is not None and not repeat[0]():
+            return {"sent": False}
         # Android TV accepts an app activity through remote.turn_on. It is an
         # ordinary app command and may run only while the display is confirmed on.
         power_action = (

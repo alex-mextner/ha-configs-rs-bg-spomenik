@@ -197,6 +197,84 @@ class NavigationHoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.capture())
         self.assertAlmostEqual(self.hold.started, self.clock.now)
 
+    async def test_late_tick_recovers_on_fresh_buffered_heartbeats(self) -> None:
+        await self.start_hold()
+        pending_tick = self.hold._next
+        captured_at = self.clock.now + 0.108
+        # The loop stalls before its tick and expiry callbacks can run. A fresh
+        # buffered capture arrives after the overdue tick but before expiry.
+        self.clock.now += 0.250
+        pending_tick.action()
+        self.assertFalse(self.hold.active)
+        self.assertFalse(
+            self.hold.capture("down", "Odroid:down:10", captured_at, ("tv", False))
+        )
+        self.clock.now += 0.010
+        self.assertTrue(self.capture())
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(self.hold.active)
+
+    async def test_delayed_task_start_does_not_leave_active_without_worker(
+        self,
+    ) -> None:
+        self.assertFalse(self.capture())
+        self.clock.now += 0.216
+        self.assertTrue(self.capture())
+        self.clock.now += 0.250
+        await asyncio.sleep(0)
+        self.assertFalse(self.hold.active)
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.capture())
+        self.clock.now += 0.108
+        self.assertTrue(self.capture())
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_expired_completion_allows_fresh_buffered_input_to_restart(
+        self,
+    ) -> None:
+        release = asyncio.Event()
+
+        async def slow(_direction, _target, _current) -> bool:
+            await release.wait()
+            return True
+
+        original = self.hold.send
+        self.hold.send = slow
+        await self.start_hold()
+        self.clock.now += 0.250
+        release.set()
+        await asyncio.sleep(0)
+        self.assertFalse(self.hold.active)
+        self.hold.send = original
+        self.assertFalse(self.capture())
+        self.clock.now += 0.108
+        self.assertTrue(self.capture())
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_downstream_cancellation_allows_same_press_to_recover(self) -> None:
+        entered = asyncio.Event()
+
+        async def cancelled(_direction, _target, _current) -> bool:
+            entered.set()
+            raise asyncio.CancelledError
+
+        original = self.hold.send
+        self.hold.send = cancelled
+        await self.start_hold()
+        await entered.wait()
+        self.assertFalse(self.hold.active)
+        self.assertIsNone(self.hold._task)
+        self.hold.send = original
+        self.assertFalse(self.capture())
+        await self.clock.advance(0.108)
+        self.assertTrue(self.capture())
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.hold.active)
+
     async def test_old_completion_cannot_restart_after_new_generation(self) -> None:
         release = asyncio.Event()
 

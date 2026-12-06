@@ -127,6 +127,8 @@ class NavigationHold:
 
     def _tick(self, generation: int) -> None:
         if not self._current(generation):
+            if generation == self._generation:
+                self.cancel()
             return
         self._next = None
         self._task = self.spawn(self._send(generation))
@@ -134,6 +136,8 @@ class NavigationHold:
     async def _send(self, generation: int) -> None:
         identity = self.identity
         if identity is None or not self._current(generation):
+            if generation == self._generation:
+                self.cancel()
             return
         started = self.clock()
         try:
@@ -145,6 +149,8 @@ class NavigationHold:
                     self.cancel()
                 return
         except asyncio.CancelledError:
+            if generation == self._generation:
+                self.cancel()
             raise
         except Exception:
             if generation == self._generation:
@@ -161,3 +167,5 @@ class NavigationHold:
                 repeat_interval(self.clock() - self.started) - (self.clock() - started),
             )
             self._next = self.schedule(delay, lambda: self._tick(generation))
+        elif generation == self._generation:
+            self.cancel()

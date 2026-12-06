@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 import asyncio
 import math
 from contextlib import suppress
+from contextvars import Context
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.core import callback
@@ -103,6 +104,11 @@ class ReceiverRouter:
         )
 
     def _received(self, source: str, name: str | None) -> None:
+        # Draining inside a script must not attach its execution context to a
+        # new physical event, including the listeners which publish that event.
+        Context().run(self._dispatch_received, source, name)
+
+    def _dispatch_received(self, source: str, name: str | None) -> None:
         dispatch = (
             name is not None
             and source == self.source
