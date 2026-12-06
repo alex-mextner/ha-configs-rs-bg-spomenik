@@ -260,7 +260,72 @@
        target_link_libraries( uxplay ${DBUS_LIBRARY})
 --- a/lib/http_handlers.h
 +++ b/lib/http_handlers.h
-@@ -179,7 +179,10 @@
+@@ -19,6 +19,25 @@
+ #include "airplay_video.h"
+ #include "fcup_request.h"
+ 
++/* Retain the last accepted owner across playlist cleanup at EOF. */
++static void
++http_video_session_set(raop_t *raop, const char *session) {
++    memset(raop->airplay_control_session, 0, sizeof(raop->airplay_control_session));
++    memcpy(raop->airplay_control_session, session, strlen(session));
++}
++
++static bool
++http_video_session_current(raop_conn_t *conn, http_request_t *request,
++                           http_response_t *response, bool allow_unowned) {
++    const char *owner = conn->raop->airplay_control_session;
++    const char *session = http_request_get_header(request, "X-Apple-Session-ID");
++    if (!owner[0] && allow_unowned) return true;
++    if (owner[0] && session && !strcmp(owner, session)) return true;
++    http_response_init(response, "HTTP/1.1", 409, "Conflict");
++    http_response_add_header(response, "Content-Length", "0");
++    return false;
++}
++
+ static void
+ *hls_get_current_video(raop_t *raop) {
+     if (raop->current_video < 0) {
+@@ -105,6 +124,7 @@
+ static void
+ http_handler_scrub(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                    char **response_data, int *response_datalen) {
++    if (!http_video_session_current(conn, request, response, false)) return;
+     raop_t *raop = conn->raop;
+     const char *url = http_request_get_url(request);
+     const char *data = strstr(url, "?");
+@@ -127,6 +147,7 @@
+ static void
+ http_handler_rate(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                   char **response_data, int *response_datalen) {
++    if (!http_video_session_current(conn, request, response, false)) return;
+ 
+     raop_t *raop = conn->raop;
+     const char *url = http_request_get_url(request);
+@@ -148,11 +169,14 @@
+ static void
+ http_handler_stop(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                   char **response_data, int *response_datalen) {
++    if (!http_video_session_current(conn, request, response, false)) return;
+ 
+     raop_t *raop = conn->raop;
+     logger_log(raop->logger, LOGGER_INFO, "client HTTP request POST stop");
+ 
+     raop->callbacks.on_video_stop(raop->callbacks.cls);
++    /* Late playlist replies must not restart playback after explicit stop. */
++    raop_destroy_airplay_video(raop, -1);
+ }
+ 
+ /* handles PUT /setProperty http requests from Client to Server */
+@@ -161,6 +185,7 @@
+ http_handler_set_property(raop_conn_t *conn,
+                           http_request_t *request, http_response_t *response,
+                           char **response_data, int *response_datalen) {
++    if (!http_video_session_current(conn, request, response, false)) return;
+ 
+     raop_t *raop = conn->raop;
+     const char *url = http_request_get_url(request);
+@@ -179,7 +204,10 @@
      */
  
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -272,7 +337,19 @@
      if (!strcmp(property, "selectedMediaArray")) {
          /* verify that this request contains a binary plist*/
          char *header_str = NULL;
-@@ -468,7 +471,10 @@
+@@ -378,6 +406,7 @@
+ http_handler_playback_info(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                            char **response_data, int *response_datalen)
+ {
++    if (!http_video_session_current(conn, request, response, true)) return;
+     raop_t *raop = conn->raop;
+     //const char *session_id = http_request_get_header(request, "X-Apple-Session-ID");
+     playback_info_t playback_info;
+@@ -465,10 +494,14 @@
+ static void
+ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                     char **response_data, int *response_datalen) {
++    if (!http_video_session_current(conn, request, response, false)) return;
  
      raop_t *raop = conn->raop;
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -284,7 +361,19 @@
      bool data_is_plist = false;
      plist_t req_root_node = NULL;
      uint64_t uint_val = 0;
-@@ -763,12 +769,14 @@
+@@ -740,8 +773,9 @@
+     logger_log(raop->logger, LOGGER_DEBUG, "http_handler_play");
+ 
+     const char* apple_session_id = http_request_get_header(request, "X-Apple-Session-ID");
+-    if (!apple_session_id) {
+-        logger_log(raop->logger, LOGGER_ERR, "Play request had no X-Apple-Session-ID");
++    if (!apple_session_id || !apple_session_id[0] ||
++            strlen(apple_session_id) >= sizeof(raop->airplay_control_session)) {
++        logger_log(raop->logger, LOGGER_ERR, "Play request has invalid X-Apple-Session-ID");
+         goto play_error;
+     }
+ 
+@@ -763,12 +797,14 @@
  
      plist_from_bin(request_data, request_datalen, &req_root_node);
  
@@ -299,7 +388,7 @@
  
  #if 0
      for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
-@@ -783,14 +791,23 @@
+@@ -783,18 +819,28 @@
      int id = -1;
      id = get_playlist_by_uuid(raop, playback_uuid);
  
@@ -324,7 +413,12 @@
          set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
          float resume_pos = get_resume_position_seconds(airplay_video);
          float start_pos = get_start_position_seconds(airplay_video);
-@@ -833,7 +850,10 @@
+ 	//printf("========= %f ============call on_video_play===== %f ==========\n", start_pos, resume_pos);
++        http_video_session_set(raop, apple_session_id);
+         raop->callbacks.on_video_play(raop->callbacks.cls,
+                                       get_playback_location(airplay_video),
+                                       resume_pos > start_pos ? resume_pos : start_pos);
+@@ -833,7 +879,10 @@
      raop->current_video = id;
      raop->airplay_video[id] = airplay_video_init(raop, raop->port, raop->lang);
      airplay_video = hls_get_current_video(raop);
@@ -336,7 +430,7 @@
      set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
      set_playback_uuid(airplay_video, playback_uuid, strlen(playback_uuid));
      plist_mem_free (playback_uuid);
-@@ -864,19 +884,10 @@
+@@ -864,19 +913,10 @@
      } else {
          plist_get_string_val(req_content_location_node, &playback_location);
      }
@@ -360,8 +454,12 @@
      plist_t req_start_position_seconds_node = plist_dict_get_item(req_root_node, "Start-Position-Seconds");
      if (!req_start_position_seconds_node) {
          logger_log(raop->logger, LOGGER_INFO, "No Start-Position-Seconds in Play request");	    
-@@ -887,12 +898,23 @@
+@@ -885,14 +925,28 @@
+          plist_get_real_val(req_start_position_seconds_node, &start_position);
+          start_position_seconds = (float) start_position;
      }
++    if (!(start_position_seconds >= 0.0f && start_position_seconds <= 7 * 86400))
++        goto play_error;
      set_start_position_seconds(airplay_video, (float) start_position_seconds);
  
 -    /* we only support HLS if the playback location is terminated by "/master.m3u8" */
@@ -374,6 +472,7 @@
 +    if (!strncmp(playback_location, "http://", strlen("http://")) ||
 +        !strncmp(playback_location, "https://", strlen("https://"))) {
 +        set_playback_location(airplay_video, playback_location, strlen(playback_location));
++        http_video_session_set(raop, apple_session_id);
 +        raop->callbacks.on_video_play(raop->callbacks.cls,
 +                                      get_playback_location(airplay_video),
 +                                      start_position_seconds);
@@ -390,7 +489,7 @@
          size_t len = strlen(get_uri_local_prefix(airplay_video)) + strlen(uri_suffix);
          char *location = (char *) calloc(len + 1, sizeof(char));
          if (!location) {
-@@ -904,18 +926,21 @@
+@@ -904,18 +958,22 @@
          set_playback_location(airplay_video, location, strlen(location));
          free(location);
          char *uri_prefix = (char *) calloc(strlen(playback_location) + 1, sizeof(char));
@@ -410,6 +509,7 @@
 -    set_next_media_uri_id(airplay_video, 0);
 -    fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
 +        set_next_media_uri_id(airplay_video, 0);
++        http_video_session_set(raop, apple_session_id);
 +        fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
 +    } else {
 +        logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form");
@@ -418,7 +518,7 @@
  
      plist_mem_free(playback_location);
  
-@@ -966,7 +991,10 @@
+@@ -966,7 +1024,10 @@
          return;
      }
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -430,3 +530,14 @@
      if (!strcmp(url, "/master.m3u8")){
          char * master_playlist  = get_master_playlist(airplay_video);
          if (master_playlist) {
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -84,6 +84,8 @@
+     /* place to store media_data_store */
+     airplay_video_t *airplay_video[MAX_AIRPLAY_VIDEO];
+     int current_video;
++    /* Last accepted HTTP video owner survives metadata cleanup at EOF. */
++    char airplay_control_session[128];
+   
+     /* activate support for HLS live streaming */
+     bool hls_support;

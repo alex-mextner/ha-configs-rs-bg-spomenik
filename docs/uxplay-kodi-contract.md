@@ -146,6 +146,13 @@ codec negotiation, pause/resume/flush, teardown, audio setup and connection
 cleanup cannot cancel an active URI. A genuine new mirror follows explicit
 URI stop or terminal URI state.
 
+HTTP video controls belong to the last accepted X-Apple-Session-ID. A new
+valid play request replaces that owner; late rate, scrub, stop, playback-info
+and playlist-property/action requests from another session return 409 without
+calling the renderer. The bounded owner field survives EOF playlist cleanup,
+so the current client can still stop a draining output. Explicit stop also
+removes pending playlist state before a delayed FCUP reply can restart it.
+
 Native errors report only a controlled stage, GStreamer error domain/code
 and factory name. The Kodi callback bypasses upstream's ordinary full-location
 log, and stdout is line-buffered so lifecycle timings are visible immediately.
