@@ -250,7 +250,10 @@ class ReceiverProcessTests(unittest.TestCase):
         self.send("fixture-feedback")
         raw = b""
         while not raw.endswith(b"\n"):
-            raw += self.control.recv(1024)
+            chunk = self.control.recv(1024)
+            if not chunk:
+                self.fail("Native fixture closed before returning feedback")
+            raw += chunk
         return bytes.fromhex(json.loads(raw)["feedback"])
 
     def operations(self, operation: str) -> list[dict[str, object]]:
@@ -348,6 +351,23 @@ class ReceiverProcessTests(unittest.TestCase):
         ) as stream:
             self.assertEqual(stream.read(len(TS)), TS)
         self.assertEqual(self.feedback(), b"")
+
+    def test_first_application_subscription_preserves_mux_prefix_before_random_access(
+        self,
+    ) -> None:
+        """Leading mux packets survive even when the RAP arrives in a later IPC packet."""
+        self.start(await_subscriber=True)
+        leading = bytes.fromhex("47410210") + bytes(184)
+        prefix = PAT_PACKET + PMT_PACKET + leading
+        tail = RAP_PACKET + TS_PACKET * 4
+        self.data(prefix)
+        self.data(tail)
+        self.send("eof")
+        wait_until(lambda: self._health()["state"] == "draining")
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(), prefix + tail)
 
     def test_mirroring_subscriber_does_not_enqueue_native_feedback(self) -> None:
         """Legacy mirroring peers never receive packets they do not read."""

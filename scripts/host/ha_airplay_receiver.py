@@ -350,6 +350,12 @@ class StreamSession:
                     self.size,
                 )
                 return None
+            if self.await_subscriber and not self.subscribed:
+                sequence, payload = self.chunks[0]
+                if sequence:
+                    _LOG.warning("stage=stream_join_unavailable reason=prefix_evicted")
+                    return None
+                return sequence + 1, payload
             sequence, offset, headers = self.index.points[-1]
             _, payload = self.chunks[sequence - self.chunks[0][0]]
             return sequence + 1, headers + payload[offset:]
