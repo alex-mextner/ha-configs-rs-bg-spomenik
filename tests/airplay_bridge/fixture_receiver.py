@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 alex-mextner
 """A real IPC peer for relay boundary tests; it does not emulate media decoding."""
 
 import argparse
@@ -29,6 +30,17 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
                     nonce = bytes.fromhex(message["session"])
                     payload = bytes.fromhex(message["hex"])
                     peer.sendall(b"T" + nonce + payload)
+                elif message.get("event") == "fixture-feedback":
+                    peer.settimeout(0.2)
+                    try:
+                        feedback = peer.recv(1024)
+                    except TimeoutError:
+                        feedback = b""
+                    finally:
+                        peer.settimeout(None)
+                    client.sendall(
+                        json.dumps({"feedback": feedback.hex()}).encode() + b"\n"
+                    )
                 elif message.get("event") == "fixture-credentials":
                     client.sendall(struct.pack("!I", os.getpid()))
                 else:

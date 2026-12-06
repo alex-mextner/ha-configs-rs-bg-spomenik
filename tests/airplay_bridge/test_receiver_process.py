@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Exercise the isolated relay process, private IPC, actual HTTP and intent boundary."""
 
 import contextlib
@@ -242,6 +243,126 @@ class ReceiverProcessTests(unittest.TestCase):
 
     def operations(self, operation: str) -> list[dict[str, object]]:
         return [a for a in self.host.actions if a["operation"] == operation]
+
+    def test_head_describes_stream_without_waiting_for_media_or_waking(self) -> None:
+        """Kodi metadata probes cannot consume streaming slots or trigger playback."""
+        self.start()
+        wait_until(lambda: self._health()["state"] == "pending")
+        request = urllib.request.Request(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", method="HEAD"
+        )
+        for _ in range(3):
+            with urllib.request.urlopen(request, timeout=1) as response:  # noqa: S310 - fixed loopback HTTP
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["Content-Type"], "video/mp2t")
+                self.assertEqual(response.headers["Accept-Ranges"], "none")
+                self.assertEqual(response.read(), b"")
+        self.assertEqual(self.host.actions, [])
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS)), TS)
+
+    def test_host_rejection_diagnostics_name_outcome_without_capabilities(self) -> None:
+        """A real host rejection must be distinguishable from a native codec error."""
+        self.host.failures[(NONCE, "start")] = "negative"
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("stop"))
+        output = (self.base / "process.log").read_text()
+        self.assertIn(
+            "stage=host_outcome operation=start status=playing ok=False", output
+        )
+        self.assertNotIn(NONCE, output)
+        self.assertNotIn("fixture-only-token", output)
+        self.assertNotIn("/airplay/", output)
+
+    def test_seek_handover_keeps_child_and_rejects_old_buffer(self) -> None:
+        """Seek replaces a native nonce while the old cancellation is still in flight."""
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        self.host.release_stop.clear()
+        self.host.failures[(NONCE, "stop")] = "delayed_stop"
+        self.send("end")
+        self.assertTrue(self.host.stop_entered.wait(3))
+        self.start(OTHER)
+        wait_until(lambda: self._health()["state"] == "pending")
+        self.data(session=NONCE)
+        self.assertEqual(self._health()["buffer_bytes"], 0)
+        self.data(session=OTHER)
+        self.host.release_stop.set()
+        wait_until(lambda: len(self.operations("start")) == 2)
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+        with self.assertRaises(urllib.error.HTTPError) as retired:
+            urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+                self.url + "/airplay/" + NONCE + ".ts", timeout=2
+            )
+        self.assertEqual(retired.exception.code, 404)
+        retired.exception.close()
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + OTHER + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS)), TS)
+        self.assertNotIn(OTHER, {x["session_id"] for x in self.operations("stop")})
+
+    def test_native_readiness_requires_real_get_and_matches_current_session(
+        self,
+    ) -> None:
+        """A paused HLS source is released by its real subscriber, never by probes."""
+
+        def feedback() -> bytes:
+            self.send("fixture-feedback")
+            raw = b""
+            while not raw.endswith(b"\n"):
+                raw += self.control.recv(1024)
+            return bytes.fromhex(json.loads(raw)["feedback"])
+
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        self.assertEqual(feedback(), b"")
+        request = urllib.request.Request(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", method="HEAD"
+        )
+        with urllib.request.urlopen(request, timeout=1):  # noqa: S310 - fixed loopback HTTP
+            pass
+        self.assertEqual(feedback(), b"")
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS)), TS)
+        packet = feedback()
+        self.assertEqual(
+            packet,
+            b'J{"protocol":1,"event":"subscribed","session":"' + NONCE.encode() + b'"}',
+        )
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS)), TS)
+        self.assertEqual(feedback(), b"")
+
+    def test_natural_eof_drains_the_final_transport_without_stopping_kodi(self) -> None:
+        """A short clip reaches HTTP EOF after its last bytes instead of being cleared."""
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.send("eof")
+            self.assertEqual(stream.read(len(TS) + 1), TS)
+        self.assertEqual(self.operations("stop"), [])
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+        self.assertEqual(self._health()["state"], "draining")
+        self.data(TS_PACKET * 7)
+        self.assertEqual(self._health()["buffer_bytes"], len(TS))
+        self.host.status = "stopped"
+        wait_until(lambda: self.operations("stop"), timeout=5)
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
 
     def test_discovery_and_start_metadata_do_not_wake_the_projector(self) -> None:
         self.start()

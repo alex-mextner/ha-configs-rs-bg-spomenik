@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 alex-mextner
 """Own one UxPlay child and relay its real H.264/AAC transport stream into Kodi."""
 
 from __future__ import annotations
@@ -281,14 +282,17 @@ class StreamSession:
         self.size = 0
         self.sequence = 0
         self.closed = False
+        self.finished = False
         self.requested = False
         self.dispatched = False
+        self.subscribed = False
         self.failures = 0
+        self.last_host_outcome: tuple[bool, str] | None = None
 
     def append(self, payload: bytes) -> bool:
         """Return true once, when actual TS makes this session ready for playback."""
         with self.condition:
-            if self.closed:
+            if self.closed or self.finished:
                 return False
             self.index.append(self.sequence, payload)
             self.chunks.append((self.sequence, payload))
@@ -296,7 +300,12 @@ class StreamSession:
             self.size += len(payload)
             while self.size > self.limit and self.chunks:
                 self.size -= len(self.chunks.popleft()[1])
+            had_join = bool(self.index.points)
             self.index.prune(self.chunks[0][0] if self.chunks else self.sequence)
+            if had_join and not self.index.points:
+                _LOG.warning(
+                    "stage=stream_keyframe_evicted buffered_bytes=%d", self.size
+                )
             first = not self.requested
             self.requested = True
             self.condition.notify_all()
@@ -309,6 +318,12 @@ class StreamSession:
                 return False
             self.dispatched = True
             return True
+
+    def finish(self) -> None:
+        """Keep final transport bytes readable until their consumer reaches EOF."""
+        with self.condition:
+            self.finished = True
+            self.condition.notify_all()
 
     def close(self) -> bool:
         """Release all media immediately and report whether a host stop is necessary."""
@@ -326,6 +341,11 @@ class StreamSession:
         with self.condition:
             self.condition.wait_for(lambda: self.closed or self.index.points, timeout=4)
             if self.closed or not self.index.points or not self.chunks:
+                _LOG.warning(
+                    "stage=stream_join_unavailable reason=%s buffered_bytes=%d",
+                    "closed" if self.closed else "missing_random_access",
+                    self.size,
+                )
                 return None
             sequence, offset, headers = self.index.points[-1]
             _, payload = self.chunks[sequence - self.chunks[0][0]]
@@ -335,9 +355,10 @@ class StreamSession:
         """Disconnect a lagging client before transport packets are skipped."""
         with self.condition:
             self.condition.wait_for(
-                lambda: self.closed or self.sequence > cursor, timeout=4
+                lambda: self.closed or self.finished or self.sequence > cursor,
+                timeout=4,
             )
-            if self.closed:
+            if self.closed or (self.finished and cursor >= self.sequence):
                 return None
             if not self.chunks:
                 return cursor, b""
@@ -563,6 +584,15 @@ class HostActions:
             return
         try:
             result = self._request(operation, session)
+            outcome = (result["ok"], result["status"])
+            if operation != "status" or session.last_host_outcome != outcome:
+                _LOG.info(
+                    "stage=host_outcome operation=%s status=%s ok=%s",
+                    operation,
+                    result["status"],
+                    result["ok"],
+                )
+            session.last_host_outcome = outcome
             if operation == "stop":
                 self._stop_outcome(
                     session,
@@ -629,6 +659,7 @@ class AirPlayRelay:
         self.config, self.terminate_child = config, terminate_child
         self.lock = threading.RLock()
         self.active: StreamSession | None = None
+        self.subscribe_callback: Callable[[StreamSession], bool] | None = None
         self.retired: OrderedDict[str, float] = OrderedDict()
         self.actions = HostActions(self, config)
 
@@ -640,6 +671,18 @@ class AirPlayRelay:
         """Check stream identity so old responses cannot reacquire playback."""
         with self.lock:
             return self.active is session and not session.closed
+
+    def subscribed(self, session: StreamSession) -> None:
+        """Release native preroll once, only after an active subscriber receives TS."""
+        with self.lock:
+            if not self.owns(session) or self.subscribe_callback is None:
+                return
+            with session.condition:
+                if session.subscribed or not session.requested:
+                    return
+                if self.subscribe_callback(session):
+                    session.subscribed = True
+                    _LOG.info("stage=receiver_subscribed")
 
     def active_dispatched(self) -> StreamSession | None:
         """Keep host polling completely inactive until a real media start was sent."""
@@ -683,7 +726,10 @@ class AirPlayRelay:
         active = self.session(nonce)
         if active is None or active.pid != pid:
             return
-        if operation in {"end", "error"}:
+        if operation == "eof":
+            active.finish()
+            _LOG.info("stage=stream_eof")
+        elif operation in {"end", "error"}:
             self.end(active)
         elif operation in {"pause", "resume"} and active.requested:
             self.actions.submit(operation, active)
@@ -736,7 +782,8 @@ class AirPlayRelay:
                 return
             needs_stop = self._retire(session)
             try:
-                self.terminate_child(session.pid)
+                if not session.finished:
+                    self.terminate_child(session.pid)
             except Exception as error:  # noqa: BLE001 - preserve revocation and worker liveness.
                 _LOG.warning(
                     "stage=receiver_cancel_failed error_class=%s", type(error).__name__
@@ -748,19 +795,26 @@ class AirPlayRelay:
         """Release playback when the owning native IPC connection disappears."""
         with self.lock:
             active = self.active
-        if active is not None and active.pid == pid:
+        if active is not None and active.pid == pid and not active.finished:
             self.end(active)
 
     def health(self) -> dict[str, object]:
         """Expose state and bounded counts without credentials or stream nonces."""
         with self.lock:
             active = self.active
-            result: dict[str, object] = {"state": "idle", "buffer_bytes": 0}
+            result: dict[str, object] = {
+                "state": "idle",
+                "buffer_bytes": 0,
+                "join_ready": False,
+            }
             if active is not None:
                 with active.condition:
                     result = {
-                        "state": "streaming" if active.requested else "pending",
+                        "state": "draining"
+                        if active.finished
+                        else ("streaming" if active.requested else "pending"),
                         "buffer_bytes": active.size,
+                        "join_ready": bool(active.index.points),
                     }
         return result | self.actions.diagnostics()
 
@@ -825,6 +879,21 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args: object) -> None:
         """Keep session URLs and private details out of access logs."""
 
+    def do_HEAD(self) -> None:
+        """Answer Kodi metadata probes without joining, buffering, or waking media."""
+        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            self.send_error(400)
+            return
+        if self.path == "/health":
+            self._health(head_only=True)
+            return
+        match = _STREAM_PATH.fullmatch(self.path)
+        active = self.server.relay.session(match[1]) if match else None
+        if active is None:
+            self.send_error(404)
+            return
+        self._stream_headers()
+
     def do_GET(self) -> None:
         """Serve readiness diagnostics or an active transport stream."""
         if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
@@ -850,32 +919,49 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         finally:
             self.server.stream_slots.release()
 
-    def _health(self) -> None:
+    def _health(self, *, head_only: bool = False) -> None:
         raw = json.dumps(self.server.relay.health()).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        if not head_only:
+            self.wfile.write(raw)
 
-    def _stream(self, active: StreamSession, initial: tuple[int, bytes]) -> None:
+    def _stream_headers(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "video/mp2t")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Accept-Ranges", "none")
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
+
+    def _stream(self, active: StreamSession, initial: tuple[int, bytes]) -> None:
+        self._stream_headers()
+        _LOG.info("stage=stream_joined")
+        started = time.monotonic()
+        transferred = 0
         try:
             cursor, initial_payload = initial
             self.wfile.write(initial_payload)
             self.wfile.flush()
+            transferred += len(initial_payload)
+            self.server.relay.subscribed(active)
             while (chunk := active.read(cursor)) is not None:
                 cursor, payload = chunk
                 if payload:
                     self.wfile.write(payload)
                     self.wfile.flush()
+                    transferred += len(payload)
         except (OSError, TimeoutError):
             return
+        finally:
+            _LOG.info(
+                "stage=stream_finished bytes=%d elapsed=%.3fs",
+                transferred,
+                time.monotonic() - started,
+            )
 
 
 class NativeSocket:
@@ -887,6 +973,9 @@ class NativeSocket:
         """Initialize the owned lifecycle state and its bounded resources."""
         self.path, self.relay, self.child_pid = path, relay, child_pid
         self.stopping = threading.Event()
+        self.peer_lock = threading.Lock()
+        self.connection: tuple[int, socket.socket] | None = None
+        self.relay.subscribe_callback = self.subscribed
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         if path.exists():
             info = path.lstat()
@@ -901,6 +990,27 @@ class NativeSocket:
             target=self._listen, name="airplay-native-ipc", daemon=True
         )
         self.thread.start()
+
+    def subscribed(self, session: StreamSession) -> bool:
+        """Send one bounded readiness receipt to the authenticated matching child."""
+        packet = (
+            b"J"
+            + json.dumps(
+                {"protocol": 1, "event": "subscribed", "session": session.nonce},
+                separators=(",", ":"),
+            ).encode()
+        )
+        with self.peer_lock:
+            current = self.connection
+            if current is None or current[0] != session.pid:
+                return False
+            try:
+                return current[1].send(
+                    packet, socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL
+                ) == len(packet)
+            except OSError:
+                _LOG.warning("stage=receiver_subscription_unavailable")
+                return False
 
     def _listen(self) -> None:
         while not self.stopping.is_set():
@@ -928,6 +1038,9 @@ class NativeSocket:
         except OSError:
             pass
         finally:
+            with self.peer_lock:
+                if self.connection == (pid, connection):
+                    self.connection = None
             self.relay.disconnected(pid)
             self.relay.terminate_child(pid)
 
@@ -950,6 +1063,8 @@ class NativeSocket:
                 hello = self._hello(packet)
                 if not hello:
                     return
+                with self.peer_lock:
+                    self.connection = (pid, connection)
             elif packet[:1] == b"J":
                 self.relay.event(packet[1:], pid)
             elif packet[:1] == b"T":
