@@ -38,8 +38,8 @@ input_text:
     initial: "0"
     icon: mdi:gesture-double-tap
   ac_last_mode:
-    # Restore the real retained mode; startup must not manufacture cooling.
-    name: AC last used mode
+    # Retained selection for the next power-on; not proof of a transmitted mode.
+    name: AC retained power-on mode
     max: 10
     icon: mdi:air-conditioner
 input_boolean:

@@ -684,11 +684,18 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
     async def test_unavailable_remote_blocks_send_and_exposes_availability(
         self,
     ) -> None:
+        self.hass.states.async_set(
+            "weather.forecast_home_assistant",
+            "cloudy",
+            {"temperature": -0.4, "temperature_unit": "°C"},
+        )
         await self.attach(self.climate, "climate.ekf_haier")
         self.hass.states.async_set("remote.ekf_connect_ir", "unavailable")
         await self.hass.async_block_till_done()
         self.assertFalse(self.climate.available)
-        with self.assertRaises(HomeAssistantError):
+        with self.assertRaisesRegex(
+            HomeAssistantError, r"IR transmitter .* is unavailable"
+        ):
             await self.climate.async_turn_on()
         self.assertEqual(self.commands, [])
 

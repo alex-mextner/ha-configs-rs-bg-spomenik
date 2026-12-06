@@ -34,7 +34,9 @@ class UniversalRemoteYamlContractTests(unittest.TestCase):
         self.doc = yaml.safe_load(PACKAGE.read_text())
 
     def test_ac_memory_restores_real_mode_without_default_cooling_or_ir(self) -> None:
-        self.assertNotIn("initial", self.doc["input_text"]["ac_last_mode"])
+        helper = self.doc["input_text"]["ac_last_mode"]
+        self.assertNotIn("initial", helper)
+        self.assertEqual(helper["name"], "AC retained power-on mode")
         automation = next(
             a for a in self.doc["automation"] if a["id"] == "ac_remember_last_mode"
         )
