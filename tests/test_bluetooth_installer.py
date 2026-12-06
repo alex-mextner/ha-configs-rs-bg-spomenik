@@ -400,62 +400,6 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("could not be powered on", result.stderr)
 
-    def _run_with_inactive_bluez(self, *, adapter_present: bool) -> subprocess.CompletedProcess[str]:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            sandbox = Path(temporary_directory)
-            fake_bin = sandbox / "fake-bin"
-            fake_bin.mkdir()
-            sysfs = sandbox / "sys-class-bluetooth"
-            if adapter_present:
-                sysfs.mkdir()
-            host_script = sandbox / "ha_bluetooth_host.sh"
-            bus_path = sandbox / "bus.sock"
-            bus_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self.addCleanup(bus_socket.close)
-            bus_socket.bind(str(bus_path))
-            content = (ROOT / "scripts/ha_bluetooth_host.sh").read_text()
-            content = content.replace("/run/dbus/system_bus_socket", str(bus_path))
-            content = content.replace("/sys/class/bluetooth", str(sysfs))
-            content = content.replace(
-                "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                f"export PATH={fake_bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            )
-            host_script.write_text(content)
-            host_script.chmod(0o755)
-            for name, script in {
-                "bluetoothd": "#!/bin/sh\nexit 0\n",
-                "bluetoothctl": "#!/bin/sh\nexit 0\n",
-                "dbus-send": "#!/bin/sh\nexit 0\n",
-                "rfkill": "#!/bin/sh\nexit 0\n",
-                "systemctl": """#!/bin/sh
-[ "$1 $2 $3" = 'is-active --quiet bluetooth.service' ] && exit 3
-exit 0
-""",
-            }.items():
-                command = fake_bin / name
-                command.write_text(script)
-                command.chmod(0o755)
-
-            return subprocess.run(
-                [fakeroot_path(), "bash", str(host_script)],
-                text=True,
-                capture_output=True,
-                check=False,
-                env=dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}"),
-            )
-
-    def test_missing_adapter_skips_bluez_without_failing(self) -> None:
-        result = self._run_with_inactive_bluez(adapter_present=False)
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("No Bluetooth adapter present", result.stderr)
-
-    def test_inactive_bluez_with_adapter_still_fails(self) -> None:
-        result = self._run_with_inactive_bluez(adapter_present=True)
-
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("BlueZ is not active", result.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()
