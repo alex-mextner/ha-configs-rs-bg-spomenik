@@ -2,6 +2,7 @@
 // Copyright (c) 2026 alex-mextner
 // A private, lazy H264-copy/AAC-LC transport. No display/audio sink or log control.
 #include "kodi_renderer.h"
+#include "kodi_uri_policy.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -126,6 +127,27 @@ bool send_packet(const void *data, size_t length) {
     return false;
 }
 
+
+bool send_bootstrap_packet(Output *out, const void *data, size_t length,
+                          std::chrono::steady_clock::time_point deadline) {
+    while (!out->cancelled && transport_fd >= 0) {
+        if (send(transport_fd, data, length, MSG_NOSIGNAL | MSG_DONTWAIT)
+                == static_cast<ssize_t>(length)) return true;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) break;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) break;
+        // Only startup's retained prefix may wait. The finite poll also bounds
+        // cancellation latency without consuming the URI worker's wake event.
+        pollfd writable {transport_fd, POLLOUT, 0};
+        const int ready = poll(&writable, 1, static_cast<int>(std::min<int64_t>(remaining, 100)));
+        if (ready < 0 && errno != EINTR) break;
+        if (writable.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+    }
+    if (!out->cancelled) close_transport();
+    return false;
+}
+
 bool send_event(Output *out, const char *event) {
     char message[256];
     int length;
@@ -240,7 +262,8 @@ bool uri_joinable(Output *out, const unsigned char *data, size_t size) {
     return rap && out->keyframe;
 }
 
-bool send_ts(Output *out, const unsigned char *data, size_t size) {
+bool send_ts(Output *out, const unsigned char *data, size_t size, bool bootstrap = false) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     std::vector<unsigned char> packet(9 + std::min(size, KODI_MAX_TS_PAYLOAD));
     packet[0] = 'T';
     for (size_t i = 0; i < 8; ++i)
@@ -248,7 +271,10 @@ bool send_ts(Output *out, const unsigned char *data, size_t size) {
     for (size_t offset = 0; offset < size; offset += KODI_MAX_TS_PAYLOAD) {
         const size_t count = std::min(size - offset, KODI_MAX_TS_PAYLOAD);
         memcpy(packet.data() + 9, data + offset, count);
-        if (!send_packet(packet.data(), count + 9)) return false;
+        const bool sent = bootstrap ?
+            send_bootstrap_packet(out, packet.data(), count + 9, deadline) :
+            send_packet(packet.data(), count + 9);
+        if (!sent) return false;
     }
     return true;
 }
@@ -285,7 +311,7 @@ bool output_ts(Output *out, const unsigned char *data, size_t size, bool preroll
     if (out->hls && initial && !bootstrap_ts(out, &data, &size, &prefix)) return false;
     if (!size || !out->keyframe) return true;
     if (!begin_output(out)) return false;
-    if (!send_ts(out, data, size)) return false;
+    if (!send_ts(out, data, size, initial && out->hls)) return false;
     // Admit first TS before applying controls to that session.
     return !initial || !out->hls || !out->paused || send_event(out, "pause");
 }
@@ -805,10 +831,22 @@ void uri_worker(Output *out, double start_position) {
     gst_element_set_state(out->pipeline, GST_STATE_NULL);
 }
 
+void uri_element_added(GstBin *, GstBin *, GstElement *element, gpointer opaque) {
+    if (kodi_uri_element_allowed(element)) return;
+    // The bin has just acquired this child and has not activated it. In
+    // particular, do not let legacy adaptive demuxers start a private fetcher.
+    gst_element_set_locked_state(element, TRUE);
+    fail_output(static_cast<Output *>(opaque), "uri_element_rejected");
+}
+
 bool create_uri_pipeline(const char *uri, double start_position) {
     GError *error = nullptr;
     if (!gst_init_check(nullptr, nullptr, &error)) {
         if (error) g_error_free(error);
+        return false;
+    }
+    if (!kodi_uri_policy_init()) {
+        g_printerr("stage=kodi_media_failure reason=uri_policy_unavailable\n");
         return false;
     }
     std::unique_ptr<Output> out(new Output());
@@ -835,6 +873,8 @@ bool create_uri_pipeline(const char *uri, double start_position) {
     media.output = std::move(out);
     media.sink = gst_bin_get_by_name(GST_BIN(pipeline), "output");
     media.bus = gst_element_get_bus(pipeline);
+    g_signal_connect(pipeline, "deep-element-added", G_CALLBACK(uri_element_added),
+                     media.output.get());
     gst_bin_add(GST_BIN(pipeline), source);
     media.uri_source = GST_ELEMENT(gst_object_ref(source));
     media.output->pipeline = pipeline;
@@ -1056,6 +1096,7 @@ void kodi_renderer_mirror_end() {
     // Late RTP teardown during the AirPlay handover belongs to the old mirror.
     if (media.output && media.output->hls) return;
     stop_media();
+    pipeline_failures = 0;
     video_allowed = false;
     paused = false;
 }
@@ -1171,6 +1212,20 @@ void kodi_renderer_destroy() {
 }
 
 #ifdef HA_KODI_FIXTURE
+
+int kodi_renderer_fixture_bootstrap() {
+    std::lock_guard<std::mutex> guard(transport_lock);
+    const int buffer_size = 32768;
+    if (setsockopt(transport_fd, SOL_SOCKET, SO_SNDBUF, &buffer_size,
+                   sizeof(buffer_size)) != 0) return 10;
+    Output out;
+    out.session = 42;
+    std::vector<unsigned char> prefix(188 * 3072, 0x55);
+    for (size_t i = 0; i < prefix.size(); i += 188) prefix[i] = 0x47;
+    if (!send_ts(&out, prefix.data(), prefix.size(), true)) return 11;
+    return 0;
+}
+
 // The test target posts a genuine bus error; this entry is absent from UxPlay.
 void kodi_renderer_fixture_pipeline_error() {
     std::lock_guard<std::mutex> guard(state_lock);

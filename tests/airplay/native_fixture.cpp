@@ -4,6 +4,7 @@
 #include "uxplay.cpp"
 #undef main
 #include <gst/gst.h>
+#include "kodi_uri_policy.h"
 #include <fstream>
 #include <vector>
 
@@ -51,6 +52,10 @@ static void fixture_push(unsigned char kind, uint64_t pts,
         uint64_t format = 0;
         audio_get_format(nullptr, &compression, &samples, &screen, &media, &format);
     } else if (kind == 8) {
+        video_set_codec(nullptr, VIDEO_CODEC_H264);
+    } else if (kind == 9) {
+        open_connections = 1;
+        conn_destroy(nullptr);
         video_set_codec(nullptr, VIDEO_CODEC_H264);
     }
 }
@@ -105,6 +110,17 @@ static bool fixture_initial_audio(const std::string &mode) {
         mode != "video_only" && mode != "video_only_live";
 }
 
+static int fixture_finish(const std::string &mode, bool only_audio, int argc, char **argv) {
+    if (mode == "hls_handover") return fixture_hls_handover(argc, argv);
+    if (mode == "video_only_live") g_usleep(12000000);
+    g_usleep(500000);
+    if (only_audio && gst_is_initialized()) return 7;
+    open_connections = 1;
+    conn_destroy(nullptr);
+    kodi_renderer_destroy();
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4 && argc != 5) return 2;
     kodi_socket = argv[1];
@@ -112,6 +128,8 @@ int main(int argc, char **argv) {
     use_video = false;
     if (kodi_renderer_init(argv[1]) != 0) return 3;
     const std::string mode(argv[3]);
+    if (mode == "bootstrap_backpressure") return kodi_renderer_fixture_bootstrap();
+    if (mode == "uri_policy") return kodi_uri_policy_fixture(argv[2]);
     fixture_audio_ct = (mode == "eld" || mode == "late_eld") ? 8 : 4;
     if (mode == "delayed_join") fixture_delay_us = 5000;
     unsigned char compression = fixture_audio_ct;
@@ -124,12 +142,5 @@ int main(int argc, char **argv) {
     if (!only_audio && video_set_codec(nullptr, VIDEO_CODEC_H264) != 0) return 4;
     const int replay = fixture_replay(argv[2], only_audio);
     if (replay) return replay;
-    if (mode == "hls_handover") return fixture_hls_handover(argc, argv);
-    if (mode == "video_only_live") g_usleep(12000000);
-    g_usleep(500000);
-    if (only_audio && gst_is_initialized()) return 7;
-    open_connections = 1;
-    conn_destroy(nullptr);
-    kodi_renderer_destroy();
-    return 0;
+    return fixture_finish(mode, only_audio, argc, argv);
 }

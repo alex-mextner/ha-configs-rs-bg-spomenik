@@ -93,6 +93,14 @@ locations work without clientProcName. An HTTP(S) URL ending in
 /master.m3u8 remains a normal network source; the special upstream FCUP
 playlist proxy is used only for the sender-mediated playlist form.
 
+HTTP playback and control apply the receiver's configured password, PIN and
+client-admission rules before fetching video or replacing the media owner.
+An unrestricted receiver keeps its existing setup behavior. Password challenges
+and successful pairing verification belong to the connection that completed
+them; another session identifier or shared source address does not inherit them.
+Discovery alone does not stop an existing mirror. Optional playlist-language
+metadata and control parameters are bounded and validated before callbacks.
+
 The HTTP handler changes are scoped backports from upstream
 [6f925041](https://github.com/FDH2/UxPlay/commit/6f9250414ee33a4e008b6a7638ac448ace0395c9),
 [2ece5790](https://github.com/FDH2/UxPlay/commit/2ece5790c0cd834291006f0ceb5b6b0e6a7abbee)
@@ -108,6 +116,27 @@ decoder or display/audio sink. Parsed H.265, unsupported audio, audio-only
 sources and sources without actual video cannot acquire a media lease.
 Network sources must use HTTP or HTTPS; file and other URI schemes do not
 reach the media loader. Protected/FairPlay video is outside this path.
+
+Nested HLS fetches use the reviewed adaptive demux2 downloader. Before starting
+that path, the child installs a process-local GIO URI policy: local-file spellings,
+resource URIs and configured non-HTTP(S) constructors return non-opening files.
+The ordinary path API remains available for TLS trust and plugin setup. A default
+VFS backend with semantics different from GLib's local VFS fails closed before
+source creation. Initialization is idempotent. Legacy adaptive demuxers and
+non-HTTP source factories are excluded before activation, including parsebin's
+autoplugging. The implementation follows the public
+[GIO registration API](https://docs.gtk.org/gio/method.Vfs.register_uri_scheme.html)
+and the pinned [adaptive downloader](https://github.com/GStreamer/gstreamer/blob/1.26.2/subprojects/gst-plugins-good/ext/adaptivedemux2/downloadhelper.c).
+The isolated guard fixture uses only its own generated file to verify all file
+scheme case variants, resource/custom schemes, repeated initialization and
+ordinary path reads; it sends no malformed network requests.
+
+The retained startup prefix has a single two-second IPC backpressure budget.
+A briefly descheduled healthy reader can resume without losing that prefix;
+a stalled reader cannot hold the sender indefinitely. Cancellation is checked
+within 100 milliseconds while waiting for a writable socket. Normal live mirror
+packets still use nonblocking delivery. Consecutive physical mirror connections
+receive independent finite pipeline-recovery budgets.
 
 A URI output starts PAUSED. Its bootstrap retains at most two MiB until PAT,
 PMT and an H.264 random-access PES are present and the H.264 parser has

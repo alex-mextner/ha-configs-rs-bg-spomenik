@@ -158,7 +158,8 @@ jobs:
               if hashlib.sha256((tree / relative).read_bytes()).hexdigest() != expected:
                   raise ValueError("Inspected source digest mismatch: " + relative)
           patch_dir = Path("scripts/host/airplay")
-          for name in ("kodi_renderer.h", "kodi_renderer.cpp"):
+          for name in ("kodi_renderer.h", "kodi_renderer.cpp",
+                       "kodi_uri_policy.h", "kodi_uri_policy.cpp"):
               shutil.copy2(patch_dir / name, tree / name)
               shutil.copy2(patch_dir / name, output / name)
           patch_path = patch_dir / "uxplay-kodi.patch"
@@ -166,9 +167,9 @@ jobs:
           shutil.copy2(patch_path, output / patch_path.name)
           fixture = Path("tests/airplay/native_fixture.cpp").resolve()
           with (tree / "CMakeLists.txt").open("a") as fixture_build:
-              fixture_build.write('\nadd_executable(uxplay-kodi-fixture "' + str(fixture) + '" kodi_renderer.cpp)\n')
+              fixture_build.write('\nadd_executable(uxplay-kodi-fixture "' + str(fixture) + '" kodi_renderer.cpp kodi_uri_policy.cpp)\n')
               fixture_build.write('target_include_directories(uxplay-kodi-fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")\n')
-              fixture_build.write('target_link_libraries(uxplay-kodi-fixture renderers airplay)\n')
+              fixture_build.write('target_link_libraries(uxplay-kodi-fixture renderers airplay PkgConfig::GIO)\n')
               fixture_build.write('target_compile_definitions(uxplay-kodi-fixture PRIVATE HA_KODI_FIXTURE=1)\n')
               fixture_build.write('if(DBUS_FOUND)\n  target_link_libraries(uxplay-kodi-fixture ${DBUS_LIBRARY})\nendif()\n')
           (output / "source-manifest.json").write_bytes(manifest_path.read_bytes())
