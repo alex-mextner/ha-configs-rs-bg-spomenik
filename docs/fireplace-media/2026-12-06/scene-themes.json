@@ -1,0 +1,115 @@
+{
+  "schema": "fireplace-scene-review/v1",
+  "reviewed_on": "2026-12-06",
+  "reviewers": [
+    "acceptance_prepare",
+    "root independent visual readback"
+  ],
+  "sources": {
+    "WEwmnDa2s9k": {
+      "source_url": "https://www.youtube.com/watch?v=WEwmnDa2s9k",
+      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/WEwmnDa2s9k.png",
+      "image_sha256": "c9cee3b07b1720342835b0724196d120ac8ab072f6796c49fb41531e72377533",
+      "image_bytes": 3914818,
+      "evidence_kind": "actual_native_playback_frame",
+      "observations": [
+        "stone fireplace",
+        "pumpkins",
+        "autumn garland"
+      ],
+      "themes": [
+        "halloween"
+      ],
+      "limits": "One native playback frame; historical 82.15-second video repetition remains rejected under strict verification. Explicit owner choice is retained."
+    },
+    "q87NJ-696WM": {
+      "source_url": "https://www.youtube.com/watch?v=q87NJ-696WM",
+      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/q87NJ-696WM.jpg",
+      "image_sha256": "905e63b9f8eea2c5add751ae956dd257e83be554a417f44b339d270e866d6355",
+      "image_bytes": 19457,
+      "evidence_kind": "publisher_thumbnail",
+      "observations": [
+        "stone fireplace in a wider room",
+        "pumpkins",
+        "autumn foliage",
+        "sofa and windows"
+      ],
+      "themes": [
+        "halloween"
+      ],
+      "limits": "Thumbnail represents the published composition, not a captured playback frame. A real Yandex Next played this ID at 22:34 UTC, but its frame was not captured. Historical altered/generated sound OR visuals disclosure remains recorded; no new authenticity approval."
+    },
+    "nHLrPFCkhN4": {
+      "source_url": "https://www.youtube.com/watch?v=nHLrPFCkhN4",
+      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/nHLrPFCkhN4.jpg",
+      "image_sha256": "fb1339a9f6831c6b614f14d03e272cec420dbbee3799167a7b44a70803066d8e",
+      "image_bytes": 166503,
+      "evidence_kind": "actual_frames_from_partial_ci_media",
+      "observed_span_seconds": [
+        0,
+        210
+      ],
+      "available_prefix_seconds": 228.089615,
+      "ci_run": "https://github.com/alex-mextner/ha-androidtv-remote/actions/runs/46240977120",
+      "confirmation_receipt_sha256": "e85a0af741b875d23ab726fe9b5aebdd1f414c41c5d625033f7f731775b243c1",
+      "observations": [
+        "wooden A-frame room",
+        "large stone fireplace",
+        "sofa",
+        "blue winter windows",
+        "no visible holiday tree, wrapped gifts or pumpkins in inspected frames"
+      ],
+      "themes": [],
+      "limits": "The filename whole-timeline describes only the supplied partial input. Frames cover 00:00–03:30, not the complete 52:34 recording. Real capture and full audio/video recurrence remain unverified; no live playback was claimed."
+    },
+    "t6HTrdGZFlk": {
+      "source_url": "https://www.youtube.com/watch?v=t6HTrdGZFlk",
+      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/t6HTrdGZFlk.png",
+      "image_sha256": "a32d27e351c399426cc39a5b03b2e9542c38c9f55f5ead04bf864874c73d54a1",
+      "image_bytes": 2644470,
+      "evidence_kind": "actual_native_playback_frame",
+      "observations": [
+        "Christmas tree",
+        "stockings",
+        "wrapped gifts"
+      ],
+      "themes": [
+        "christmas"
+      ],
+      "limits": "Actual approved private household derivative; original uploaded repeating soundtrack is excluded. Video redistribution/open licence is not asserted."
+    },
+    "UyVYTVktY90": {
+      "source_url": "https://www.youtube.com/watch?v=UyVYTVktY90",
+      "image_path": "/run/media/ultra/backups/home-ultra/work/ha-catalog-growth-20261206/evidence/native-reference-visuals/UyVYTVktY90.png",
+      "image_sha256": "2d74b65eb3e9d0bd4ce21af792ede104808570bae206d9659e5e7c0db7ed0b68",
+      "image_bytes": 3137183,
+      "evidence_kind": "actual_native_playback_frame",
+      "observations": [
+        "wooden A-frame room",
+        "winter windows",
+        "wrapped gifts",
+        "wreaths"
+      ],
+      "themes": [
+        "christmas"
+      ],
+      "limits": "Christmas decoration is visible: this is not an evergreen fallback. Actual approved private household derivative; video redistribution/open licence is not asserted."
+    }
+  },
+  "perceived_scene_families": {
+    "autumn-stone-hearth-pumpkins": {
+      "members": [
+        "recording-WEwmnDa2s9k",
+        "recording-q87NJ-696WM"
+      ],
+      "scope": "perceived_similar_scene",
+      "reason": "The owner identified the two pumpkin-decorated stone-hearth autumn scenes as near-identical impressions. The wide/close compositions and geometry differ; this is a diversity group, not a claim of identical footage or a recording alias.",
+      "evidence": [
+        "WEwmnDa2s9k",
+        "q87NJ-696WM"
+      ]
+    }
+  },
+  "quality_policy_unchanged": true,
+  "new_verified_recordings": 0
+}

@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "candidates": [
+    {
+      "id": "uC0PQg8SxRY",
+      "url": "https://www.youtube.com/watch?v=uC0PQg8SxRY",
+      "title": "OKMEDIA — abandoned ocean-view fireplace",
+      "duration_seconds": 5508,
+      "fire_roi": [
+        0.56,
+        0.34,
+        0.38,
+        0.61
+      ],
+      "provenance_status": "candidate",
+      "capture_evidence": [
+        "https://www.youtube.com/watch?v=uC0PQg8SxRY"
+      ],
+      "themes": [],
+      "tags": [
+        "coast",
+        "stone",
+        "ruined_room"
+      ],
+      "scene_family": "okmedia-ocean-view-room",
+      "notes": "Publisher identifies Palamutbuku, Datca, and original real-time capture with no loops or AI. The public thumbnail shows a fireplace and two sea-facing windows. Full AV and complete room review are still required; these claims do not approve the source."
+    },
+    {
+      "id": "-vhFO4zcaWw",
+      "url": "https://www.youtube.com/watch?v=-vhFO4zcaWw",
+      "title": "OKMEDIA — Christmas living-room fireplace",
+      "duration_seconds": 9808,
+      "fire_roi": [
+        0.47,
+        0.52,
+        0.19,
+        0.44
+      ],
+      "provenance_status": "candidate",
+      "capture_evidence": [
+        "https://www.youtube.com/watch?v=-vhFO4zcaWw"
+      ],
+      "themes": [
+        "christmas"
+      ],
+      "tags": [
+        "living_room",
+        "tree",
+        "white_hearth"
+      ],
+      "scene_family": "okmedia-christmas-white-hearth",
+      "notes": "Publisher states a real living-room fireplace and natural crackle. Thumbnail visibly shows a Christmas tree, stockings and a wreath. Full AV, real capture and room review remain unverified."
+    },
+    {
+      "id": "eNT5GJbujZg",
+      "url": "https://www.youtube.com/watch?v=eNT5GJbujZg",
+      "title": "Norwegian Fireplace and Campfire — birch fire in wooden shelter",
+      "duration_seconds": 4850,
+      "fire_roi": [
+        0.3,
+        0.08,
+        0.42,
+        0.82
+      ],
+      "provenance_status": "candidate",
+      "capture_evidence": [
+        "https://www.youtube.com/watch?v=eNT5GJbujZg"
+      ],
+      "themes": [],
+      "tags": [
+        "wooden_shelter",
+        "nordic",
+        "birch",
+        "campfire"
+      ],
+      "scene_family": "norwegian-birch-shelter",
+      "notes": "Publisher describes real-time dual-microphone recording in a Norwegian wooden gapahuk with refills and final extinguishing, no AI, edits or loops. The thumbnail shows wooden walls and an open fire pit. Room/framing suitability and full AV still require review."
+    }
+  ],
+  "exclusions": [
+    {
+      "id": "IoNE2dycFkA",
+      "reason": "Inspected public thumbnail is a tight fire close-up; surrounding room/wall framing is not established."
+    },
+    {
+      "id": "JPLIFfltJcM",
+      "reason": "Actual public watch metadata contains an altered/generated disclosure. It remains excluded under the strict new-admission policy."
+    }
+  ]
+}

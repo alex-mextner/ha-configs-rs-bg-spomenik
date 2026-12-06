@@ -1,0 +1,111 @@
+name: Audit fireplace catalog intake
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_one:
+        description: Reviewed intake ID; public watch URL only
+        default: uC0PQg8SxRY
+        required: true
+        type: string
+      candidate_two:
+        description: Second reviewed intake ID
+        default: -vhFO4zcaWw
+        required: true
+        type: string
+  workflow_run:
+    workflows: ["Discover fireplace candidates"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fireplace-catalog-audit
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.choose.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: choose
+        env:
+          FIRST: ${{ inputs.candidate_one }}
+          SECOND: ${{ inputs.candidate_two }}
+        run: |
+          python3 - <<'PY'
+          import datetime, importlib.util, json, os, pathlib
+          path = pathlib.Path("scripts/ci/run_fireplace_catalog_audit.py")
+          spec = importlib.util.spec_from_file_location("pipeline", path)
+          module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+          intake = json.loads(pathlib.Path("scripts/ci/fireplace-audit-intake.json").read_text())
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              ids = list(dict.fromkeys([os.environ["FIRST"], os.environ["SECOND"]]))
+          else:
+              ids = [x["id"] for x in intake["candidates"]]
+              offset = (datetime.date.today().toordinal() // 7) % len(ids)
+              ids = (ids[offset:] + ids[:offset])[:2]
+          assert 0 < len(ids) <= 2
+          for ident in ids:
+              module.selected_candidate(intake, ident)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+              stream.write("matrix=" + json.dumps({"id": ids}) + "\n")
+          PY
+
+  audit:
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    env:
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python3 -m venv "$RUNNER_TEMP/catalog-audit-venv"
+          "$RUNNER_TEMP/catalog-audit-venv/bin/pip" install --disable-pip-version-check numpy scipy pillow yt-dlp pyyaml
+      - name: Exercise encoded controls before real media
+        run: |
+          "$RUNNER_TEMP/catalog-audit-venv/bin/python" -m unittest discover -s tests/fireplace_media -p 'test_*.py' -v
+      - name: Download once and run full coarse, native and union checks
+        env:
+          CANDIDATE: ${{ matrix.id }}
+        run: |
+          "$RUNNER_TEMP/catalog-audit-venv/bin/python" scripts/ci/run_fireplace_catalog_audit.py \
+            --manifest scripts/ci/fireplace-audit-intake.json --candidate="$CANDIDATE" \
+            --output "$RUNNER_TEMP/catalog-audit"
+      - name: Preserve actual evidence, excluding complete recordings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fireplace-catalog-audit-${{ matrix.id }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/catalog-audit/pipeline-receipt.json
+            ${{ runner.temp }}/catalog-audit/input-manifest.json
+            ${{ runner.temp }}/catalog-audit/complete-coverage.json
+            ${{ runner.temp }}/catalog-audit/page-*/*.log
+            ${{ runner.temp }}/catalog-audit/page-*/audit/*.json
+            ${{ runner.temp }}/catalog-audit/page-*/audit/review/
+            ${{ runner.temp }}/catalog-audit/page-*/native/*.json
+            ${{ runner.temp }}/catalog-audit/page-*/native/review/
+            /tmp/fireplace-catalog-audit-*.log
+          retention-days: 30
+          if-no-files-found: warn
+          compression-level: 0
