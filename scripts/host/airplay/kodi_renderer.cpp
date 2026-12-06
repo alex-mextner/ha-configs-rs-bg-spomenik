@@ -1056,6 +1056,7 @@ void kodi_renderer_mirror_end() {
     // Late RTP teardown during the AirPlay handover belongs to the old mirror.
     if (media.output && media.output->hls) return;
     stop_media();
+    pipeline_failures = 0;
     video_allowed = false;
     paused = false;
 }

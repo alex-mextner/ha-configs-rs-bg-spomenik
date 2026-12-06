@@ -1,3 +1,4 @@
+# Copyright (c) 2026 alex-mextner
 """Require real H264/AAC output from UxPlay callbacks, and no audio-only wake."""
 
 from __future__ import annotations
@@ -109,10 +110,13 @@ def without_idr(access_unit: bytes) -> bytes:
 def pipeline_error_events(mode: str) -> list[tuple[int, int, bytes]]:
     """Post real bus errors after distinct periodic source keyframes."""
     count = 5 if mode == "repeated_pipeline_error" else 1
-    return [
-        (ANCHOR + second * 1_000_000_000 + 350_000_000, 6, b"")
-        for second in range(count)
+    seconds = [0, 1, 3, 4] if mode == "consecutive_mirrors" else range(count)
+    events = [
+        (ANCHOR + second * 1_000_000_000 + 350_000_000, 6, b"") for second in seconds
     ]
+    if mode == "consecutive_mirrors":
+        events.append((ANCHOR + 2_600_000_000, 9, b""))
+    return events
 
 
 def fixture_events(
@@ -128,7 +132,7 @@ def fixture_events(
         events.append((ANCHOR + 349_000_000, 7, b""))
     elif mode == "repeat_codec":
         events.append((ANCHOR + 350_000_000, 8, b""))
-    elif mode in {"pipeline_error", "repeated_pipeline_error"}:
+    elif mode in {"pipeline_error", "repeated_pipeline_error", "consecutive_mirrors"}:
         events.extend(pipeline_error_events(mode))
     elif mode == "video_only":
         events = [event for event in events if event[1] != 2]
@@ -199,7 +203,11 @@ def video_random_access(packet: bytes) -> bool:
 
 def make_fixture(folder: Path, mode: str = "mirror") -> Path:
     """Generate our own moving video and audible tone for the actual codecs."""
-    duration = "6" if mode in {"delayed_join", "repeated_pipeline_error"} else "2"
+    duration = (
+        "6"
+        if mode in {"delayed_join", "repeated_pipeline_error", "consecutive_mirrors"}
+        else "2"
+    )
     video = checked(
         [
             "ffmpeg",
@@ -419,6 +427,19 @@ class CallbackMediaTests(unittest.TestCase):
         self.assertEqual(len(ends), 2, events)
         self.assertNotEqual(starts[0]["session"], starts[1]["session"])
         recovered = b"".join(self.session_chunks[str(starts[1]["session"])])
+        streams = self.probe_transport(recovered)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 25)
+        self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 30)
+
+    def test_new_mirror_connection_gets_its_own_recovery_budget(self) -> None:
+        """Two sender connections each recover twice without recycling the child."""
+        events, _ = self.capture("consecutive_mirrors")
+        starts = [event for event in events if event["event"] == "start"]
+        ends = [event for event in events if event["event"] == "end"]
+        self.assertEqual(len(starts), 6, events)
+        self.assertEqual(len(ends), 6, events)
+        self.assertEqual(len({event["session"] for event in starts}), 6)
+        recovered = b"".join(self.session_chunks[str(starts[-1]["session"])])
         streams = self.probe_transport(recovered)
         self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 25)
         self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 30)
