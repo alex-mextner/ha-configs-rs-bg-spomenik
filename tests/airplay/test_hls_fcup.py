@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from test_hls_native import HlsHarness, make_uri_fixture
+from test_hls_native import HlsHarness, make_uri_fixture, video_hashes
 
 
 @dataclass(frozen=True)
@@ -117,6 +117,19 @@ class ReverseChannel:
         self.case.assertEqual(self.buffer, b"")
         readable, _, _ = select.select([self.socket], [], [], 0.2)
         self.case.assertEqual(readable, [], "A FCUP event reached the other sender")
+
+    def assert_closed(self) -> None:
+        """Require the receiver to close its superseded channel without client EOF."""
+        self.case.assertEqual(self.buffer, b"")
+        self.socket.settimeout(4)
+        try:
+            terminal = self.socket.recv(1)
+        except TimeoutError:
+            self.case.fail(
+                "Superseded reverse channel remained open:\n"
+                + self.case.log_path.read_text()[-8192:]
+            )
+        self.case.assertEqual(terminal, b"", "Superseded channel did not close orderly")
 
 
 class FcupNativeTests(HlsHarness):
@@ -259,3 +272,76 @@ class FcupNativeTests(HlsHarness):
         self.assertEqual(
             [r.url for r in second.requests], [self.master_url, self.media_url]
         )
+
+    def test_same_sender_reverse_renewal_closes_its_predecessor(self) -> None:
+        """One normal channel renewal releases its old socket and stays usable."""
+        original = ReverseChannel(self, self.session)
+        renewed = ReverseChannel(self, self.session)
+        original.assert_closed()
+        self.play_fcup(renewed)
+        self.complete_acquisition(renewed, renewed.next_request(self.master_url))
+        self.assertEqual(
+            [request.url for request in renewed.requests],
+            [self.master_url, self.media_url],
+        )
+
+    def test_completed_shared_media_cache_preserves_resume_on_same_uuid(self) -> None:
+        """Retain a completed aliased playlist and its saved position on replay."""
+        # Pinned upstream stores the second identical URI as .num=0 with a
+        # null local playlist pointer; the canonical entry owns the shared playlist.
+        variant = self.master.split(b"\n", 1)[1]
+        self.master += variant.replace(b"BANDWIDTH=800000", b"BANDWIDTH=1200000")
+        channel = ReverseChannel(self, self.session)
+        self.play_fcup(channel)
+        self.reply(channel, channel.next_request(self.master_url), self.master)
+        for _ in range(2):
+            self.assertEqual(self.host.actions, [])
+            self.reply(channel, channel.next_request(self.media_url), self.media)
+        original_url, _ = self.capture()
+        self.assertEqual(self.request("POST", "/scrub?position=1")[0], 200)
+        seek_url, _ = self.capture(1)
+        self.assertNotEqual(original_url, seek_url)
+        saved = self.info()
+        self.assertEqual(saved["rate"], 0)
+        self.assertAlmostEqual(saved["position"], 1.0, delta=0.05)
+        # playlistRemove is the ordinary AirPlay action that saves the native
+        # position while retaining the upstream playlist cache for later replay.
+        removal = plistlib.dumps(
+            {
+                "type": "playlistRemove",
+                "params": {
+                    "item": {"uuid": self.playback_id},
+                },
+            },
+            fmt=plistlib.FMT_BINARY,
+        )
+        self.assertEqual(self.request("POST", "/action", removal)[0], 200)
+        self.play_fcup(channel)  # Same UUID, still requesting start position zero.
+        channel.assert_quiet()
+        resumed_url, capture = self.capture(2)
+        self.assertNotEqual(seek_url, resumed_url)
+        resumed = self.info()
+        self.assertEqual(resumed["rate"], 0)
+        self.assertAlmostEqual(resumed["position"], saved["position"], delta=0.05)
+        channel.assert_quiet()
+        self.host.release.set()
+        self.assertTrue(capture.done.wait(10), self.log_path.read_text())
+        self.assertIsNone(capture.error, self.log_path.read_text())
+        output = self.folder / "cached-resume.ts"
+        output.write_bytes(capture.data)
+        self.assertEqual(video_hashes(output), video_hashes(self.source)[30:])
+        self.assertEqual(
+            [request.url for request in channel.requests],
+            [self.master_url, self.media_url, self.media_url],
+        )
+        self.assertEqual(
+            len(
+                [
+                    action
+                    for action in self.host.actions
+                    if action["operation"] == "start"
+                ]
+            ),
+            3,
+        )
+        self.assertIsNone(self.process.poll())
