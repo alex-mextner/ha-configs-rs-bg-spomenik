@@ -4,12 +4,30 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import logging
 import time
 import urllib.parse
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from typing import Any
+
+
+class HostHTTPServer(ThreadingHTTPServer):
+    """Bind numeric addresses without synchronous reverse DNS during startup."""
+
+    def server_bind(self) -> None:
+        """Retain the bound address and port as the numeric listener identity."""
+        try:
+            ipaddress.ip_address(self.server_address[0])
+        except ValueError:
+            # Retain stdlib hostname handling for an explicitly configured name.
+            super().server_bind()
+            return
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
 
 CAST_BODY_ROUTES = {
     ("POST", "/kodi/cast"),

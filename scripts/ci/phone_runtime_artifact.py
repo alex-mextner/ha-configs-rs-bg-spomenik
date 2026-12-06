@@ -94,6 +94,7 @@ EXTRA_SOURCE = {
     "scripts/ha/morskie_svinki_na_proektore.json",
     "tests/fireplace_media/fixtures/guinea-pig-playback-before.json",
     "scripts/host/guinea_pig_discover.py",
+    "scripts/host/quiet_install_operator.py",
     "docs/kodi-phone-casting.md",
     "docs/kodi-phone-favourite.json",
     "scripts/ci/phone_runtime_artifact.py",
