@@ -579,6 +579,62 @@ int main(void) {
 """,
         )
 
+    def test_fcup_cache_waits_for_every_playlist(self) -> None:
+        helper = (
+            _between(
+                self.video,
+                "bool airplay_video_cache_complete(",
+                "\n}\n",
+            )
+            + "\n}\n"
+        )
+        self.run_code(
+            _C_HEADERS
+            + r"""
+typedef struct { const char *playlist; } media_item_t;
+typedef struct {
+    const char *playback_location;
+    const char *uri_prefix;
+    const char *master_playlist;
+    media_item_t *media_data_store;
+    int num_uri;
+} airplay_video_t;
+"""
+            + helper
+            + r"""
+int main(void) {
+    airplay_video_t video = {.playback_location = "http://media.example/video.mp4"};
+    assert(airplay_video_cache_complete(&video));
+    video.uri_prefix = "mlhls://fixture";
+    assert(!airplay_video_cache_complete(&video));
+    media_item_t media[2] = {{.playlist = "#EXTM3U\n"}, {.playlist = NULL}};
+    video.master_playlist = "#EXTM3U\n";
+    video.media_data_store = media;
+    video.num_uri = 2;
+    assert(!airplay_video_cache_complete(&video));
+    media[1].playlist = "#EXTM3U\n";
+    assert(airplay_video_cache_complete(&video));
+    return 0;
+}
+""",
+        )
+        play = _between(
+            self.headers,
+            "static void\nhttp_handler_play(",
+            "static void\nhttp_handler_hls(",
+        )
+        self.assertLess(
+            play.index("airplay_video_cache_complete("),
+            play.index("http_video_session_set("),
+        )
+        incomplete = _between(
+            play,
+            "if (id >= 0 && !airplay_video_cache_complete(",
+            "/* check if playlist is already downloaded",
+        )
+        self.assertIn("raop_destroy_airplay_video(raop, id);", incomplete)
+        self.assertIn("id = -1;", incomplete)
+
     def test_fcup_pending_request_tracks_accepted_play_generation(self) -> None:
         source = (self.source / "lib/raop.c").read_text()
         state = _between(

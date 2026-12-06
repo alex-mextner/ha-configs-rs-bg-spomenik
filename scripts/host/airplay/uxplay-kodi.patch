@@ -866,11 +866,13 @@
  
  #if 0
      for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
-@@ -783,18 +1111,28 @@
+@@ -783,18 +1111,30 @@
      int id = -1;
      id = get_playlist_by_uuid(raop, playback_uuid);
  
-+    if (id >= 0 && !get_playback_location(raop->airplay_video[id])) {
++    /* A local playback URL exists before the sender has supplied every playlist.
++     * Reissue incomplete acquisition instead of treating it as a completed cache. */
++    if (id >= 0 && !airplay_video_cache_complete(raop->airplay_video[id])) {
 +        raop_destroy_airplay_video(raop, id);
 +        id = -1;
 +    }
@@ -896,7 +898,7 @@
          raop->callbacks.on_video_play(raop->callbacks.cls,
                                        get_playback_location(airplay_video),
                                        resume_pos > start_pos ? resume_pos : start_pos);
-@@ -833,7 +1171,10 @@
+@@ -833,7 +1173,10 @@
      raop->current_video = id;
      raop->airplay_video[id] = airplay_video_init(raop, raop->port, raop->lang);
      airplay_video = hls_get_current_video(raop);
@@ -908,7 +910,7 @@
      set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
      set_playback_uuid(airplay_video, playback_uuid, strlen(playback_uuid));
      plist_mem_free (playback_uuid);
-@@ -864,19 +1205,10 @@
+@@ -864,19 +1207,10 @@
      } else {
          plist_get_string_val(req_content_location_node, &playback_location);
      }
@@ -932,7 +934,7 @@
      plist_t req_start_position_seconds_node = plist_dict_get_item(req_root_node, "Start-Position-Seconds");
      if (!req_start_position_seconds_node) {
          logger_log(raop->logger, LOGGER_INFO, "No Start-Position-Seconds in Play request");	    
-@@ -885,14 +1217,28 @@
+@@ -885,14 +1219,28 @@
           plist_get_real_val(req_start_position_seconds_node, &start_position);
           start_position_seconds = (float) start_position;
      }
@@ -967,7 +969,7 @@
          size_t len = strlen(get_uri_local_prefix(airplay_video)) + strlen(uri_suffix);
          char *location = (char *) calloc(len + 1, sizeof(char));
          if (!location) {
-@@ -904,18 +1250,22 @@
+@@ -904,18 +1252,22 @@
          set_playback_location(airplay_video, location, strlen(location));
          free(location);
          char *uri_prefix = (char *) calloc(strlen(playback_location) + 1, sizeof(char));
@@ -996,7 +998,7 @@
  
      plist_mem_free(playback_location);
  
-@@ -966,7 +1316,10 @@
+@@ -966,7 +1318,10 @@
          return;
      }
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -1229,7 +1231,28 @@
              continue;
 --- a/lib/airplay_video.c
 +++ b/lib/airplay_video.c
-@@ -308,108 +308,110 @@
+@@ -281,6 +281,20 @@
+     return airplay_video->local_uri_prefix;
+ }
+ 
++bool airplay_video_cache_complete(const airplay_video_t *airplay_video) {
++    if (!airplay_video || !airplay_video->playback_location ||
++        !airplay_video->playback_location[0]) return false;
++    if (!airplay_video->uri_prefix) return true;  /* Direct HTTP media. */
++    if (!airplay_video->uri_prefix[0] || !airplay_video->master_playlist ||
++        !airplay_video->master_playlist[0] || !airplay_video->media_data_store ||
++        airplay_video->num_uri <= 0) return false;
++    for (int i = 0; i < airplay_video->num_uri; ++i) {
++        const char *playlist = airplay_video->media_data_store[i].playlist;
++        if (!playlist || !playlist[0]) return false;
++    }
++    return true;
++}
++
+ int get_next_FCUP_RequestID(airplay_video_t *airplay_video) {    
+     return ++(airplay_video->FCUP_RequestID);
+ }
+@@ -308,108 +322,110 @@
      char *name;
  } language_t;
  
@@ -1433,7 +1456,7 @@
  }
  
  char * select_master_playlist_language(airplay_video_t *airplay_video, char *master_playlist) {
-@@ -442,7 +444,10 @@
+@@ -442,7 +458,10 @@
          printf("%2d %-5.5s \"%s\" %s\n",i, languages[i].code, languages[i].name, (languages[i].is_default ? "(DEFAULT)" : ""));
      }
      printf("\n");
@@ -1445,7 +1468,7 @@
  
      const char *ptrc = airplay_video->lang;;
      code = NULL;
-@@ -486,10 +491,12 @@
+@@ -486,10 +505,12 @@
      if (name != language_name) {   /* compare addresses */
          size_t len = strlen(name);
          char *new_language_name = (char *) calloc(len + 1, sizeof(char));
@@ -1461,7 +1484,7 @@
          }
          memcpy(new_language_name, name, len);
          set_language_name(airplay_video, new_language_name, len);
-@@ -505,6 +512,10 @@
+@@ -505,6 +526,10 @@
          }
      }
      char *new_master_playlist = (char *) calloc(len + 1, sizeof(char));
@@ -1472,7 +1495,7 @@
  
      char *ptr = new_master_playlist;
      for (int i = 0; i < slices; i++) {
-@@ -514,10 +525,7 @@
+@@ -514,10 +539,7 @@
          }
      }
  
@@ -1484,7 +1507,7 @@
      free (master_playlist);
      
      return new_master_playlist;
-@@ -692,6 +700,7 @@
+@@ -692,6 +714,7 @@
  /* parse Master Playlist, make table of Media Playlist uri's that it lists */
  int create_media_uri_table(const char *url_prefix, const char *master_playlist_data,
                             int datalen, char ***media_uri_table, int *num_uri) {
@@ -1492,7 +1515,7 @@
      const char *ptr = strstr(master_playlist_data, url_prefix);
      char ** table = NULL;
      if (ptr == NULL) {
-@@ -744,6 +753,9 @@
+@@ -744,6 +767,9 @@
  /* Adjust uri prefixes in the Master Playlist, for sending to the Media Player */
  char *adjust_master_playlist (char *fcup_response_data, int fcup_response_datalen,
                                const char *uri_prefix, char *uri_local_prefix) {
@@ -1815,3 +1838,13 @@
          http_response_add_header(response, "Content-Type", "application/octet-stream");
          break;
      }
+--- a/lib/airplay_video.h
++++ b/lib/airplay_video.h
+@@ -46,6 +46,7 @@
+ void set_language_name(airplay_video_t *airplay_video, const char *language_name, size_t len);
+ const char *get_language_name(airplay_video_t *airplay_video);
+ 
++bool airplay_video_cache_complete(const airplay_video_t *airplay_video);
+ int get_next_FCUP_RequestID(airplay_video_t *airplay_video);    
+ void set_next_media_uri_id(airplay_video_t *airplay_video, int id);
+ int get_next_media_uri_id(airplay_video_t *airplay_video);
