@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
-from test_hls_native import HlsHarness
+from test_hls_native import HlsHarness, make_uri_fixture
 from test_mux_callbacks import checked
 
 if TYPE_CHECKING:
@@ -142,3 +142,23 @@ class UriAdmissionTests(HlsHarness):
         self.assertEqual(self.host.captures, {})
         self.assertIsNone(self.process.poll())
         self.assertNotIn("private_source_marker", self.log_path.read_text())
+
+    def test_stop_after_eof_cancels_retained_host_owner(self) -> None:
+        """An explicit stop still fences Kodi after the native source reached EOS."""
+        source = make_uri_fixture(self.folder)
+        self.play(source.name)
+        url, capture = self.capture()
+        self.host.release.set()
+        self.assertTrue(capture.done.wait(8), self.log_path.read_text())
+        self.assertIsNone(capture.error, self.log_path.read_text())
+        self.assertTrue(capture.data)
+        self.assertEqual(self.request("POST", "/stop")[0], 200)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if any(
+                action["operation"] == "stop" and action["session_id"] in url
+                for action in self.host.actions
+            ):
+                return
+            time.sleep(0.03)
+        self.fail("Explicit stop after native EOF did not cancel its host owner")
