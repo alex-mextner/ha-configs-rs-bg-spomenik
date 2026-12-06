@@ -139,7 +139,11 @@ commit, completeness and whether native tests passed. `runtime-closure.json`
 records `ldd`, all required GStreamer plugin paths and exact Debian owners and
 versions. `native-tests.log` preserves the actual fixture results. The source
 archives, receiver, fixture binaries, source manifest, renderer, patch and
-receipt are mandatory components of a successful native artifact.
+receipt are mandatory components of a successful native artifact. The current
+distribution also requires `scripts/host/airplay/avahi-end0.conf.patch` and
+`avahi-config-check.json`, which binds its compatibility with the Debian conffile.
+The actual idle native test requires a graceful zero-status exit after SIGTERM;
+forced termination is failure cleanup and cannot satisfy that assertion.
 
 The follow-up controls also cover repeated H.264 negotiation with one IDR, late AAC-LC and AAC-ELD setup, video without audio, and recovery after an actual bus ERROR. Paired immediate and delayed HTTP subscriptions decode the same native mux independently, verifying a recent GOP and aligned audio/video after the late join. Process-boundary controls reject joins after keyframe eviction and invalid program-table CRCs. Further encoded open-GOP controls distinguish non-IDR I-frames from actual join points; five repeated real bus errors verify the finite recovery budget, and the isolated process proves that an exhausted cancellation is rechecked and removed only after a fresh acknowledgement.
 

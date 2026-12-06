@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Exercise the actual UxPlay entrypoint without a household display."""
 
 from __future__ import annotations
@@ -74,13 +75,12 @@ class NativeReceiverTests(unittest.TestCase):
                             self.assertIsNone(
                                 process.poll(), "Receiver exited while idle"
                             )
+                            process.terminate()
+                            self.assertEqual(process.wait(timeout=5), 0)
                     finally:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
+                        if process.poll() is None:
                             process.kill()
-                            process.wait(timeout=5)
+                        process.wait(timeout=5)
 
 
 if __name__ == "__main__":
