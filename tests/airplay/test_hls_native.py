@@ -218,6 +218,8 @@ class DelayedPlaybackServer(PlaybackServer):
 class HlsHarness(unittest.TestCase):
     """Drive actual UxPlay HTTP handlers and observe actual relay HTTP."""
 
+    UXPLAY_ARGS: tuple[str, ...] = ()
+
     def setUp(self) -> None:
         """Start isolated source/host servers and the relay's exact exec child."""
         temporary = tempfile.TemporaryDirectory(prefix="airplay-uri-native-")
@@ -248,6 +250,7 @@ class HlsHarness(unittest.TestCase):
             "0",
             "-vs",
             "0",
+            *self.UXPLAY_ARGS,
         ]
 
         wrapper = self.folder / "receiver"
