@@ -126,6 +126,27 @@ bool send_packet(const void *data, size_t length) {
     return false;
 }
 
+
+bool send_bootstrap_packet(Output *out, const void *data, size_t length,
+                          std::chrono::steady_clock::time_point deadline) {
+    while (!out->cancelled && transport_fd >= 0) {
+        if (send(transport_fd, data, length, MSG_NOSIGNAL | MSG_DONTWAIT)
+                == static_cast<ssize_t>(length)) return true;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) break;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) break;
+        // Only startup's retained prefix may wait. The finite poll also bounds
+        // cancellation latency without consuming the URI worker's wake event.
+        pollfd writable {transport_fd, POLLOUT, 0};
+        const int ready = poll(&writable, 1, static_cast<int>(std::min<int64_t>(remaining, 100)));
+        if (ready < 0 && errno != EINTR) break;
+        if (writable.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+    }
+    if (!out->cancelled) close_transport();
+    return false;
+}
+
 bool send_event(Output *out, const char *event) {
     char message[256];
     int length;
@@ -240,7 +261,8 @@ bool uri_joinable(Output *out, const unsigned char *data, size_t size) {
     return rap && out->keyframe;
 }
 
-bool send_ts(Output *out, const unsigned char *data, size_t size) {
+bool send_ts(Output *out, const unsigned char *data, size_t size, bool bootstrap = false) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     std::vector<unsigned char> packet(9 + std::min(size, KODI_MAX_TS_PAYLOAD));
     packet[0] = 'T';
     for (size_t i = 0; i < 8; ++i)
@@ -248,7 +270,10 @@ bool send_ts(Output *out, const unsigned char *data, size_t size) {
     for (size_t offset = 0; offset < size; offset += KODI_MAX_TS_PAYLOAD) {
         const size_t count = std::min(size - offset, KODI_MAX_TS_PAYLOAD);
         memcpy(packet.data() + 9, data + offset, count);
-        if (!send_packet(packet.data(), count + 9)) return false;
+        const bool sent = bootstrap ?
+            send_bootstrap_packet(out, packet.data(), count + 9, deadline) :
+            send_packet(packet.data(), count + 9);
+        if (!sent) return false;
     }
     return true;
 }
@@ -285,7 +310,7 @@ bool output_ts(Output *out, const unsigned char *data, size_t size, bool preroll
     if (out->hls && initial && !bootstrap_ts(out, &data, &size, &prefix)) return false;
     if (!size || !out->keyframe) return true;
     if (!begin_output(out)) return false;
-    if (!send_ts(out, data, size)) return false;
+    if (!send_ts(out, data, size, initial && out->hls)) return false;
     // Admit first TS before applying controls to that session.
     return !initial || !out->hls || !out->paused || send_event(out, "pause");
 }
@@ -1172,6 +1197,20 @@ void kodi_renderer_destroy() {
 }
 
 #ifdef HA_KODI_FIXTURE
+
+int kodi_renderer_fixture_bootstrap() {
+    std::lock_guard<std::mutex> guard(transport_lock);
+    const int buffer_size = 32768;
+    if (setsockopt(transport_fd, SOL_SOCKET, SO_SNDBUF, &buffer_size,
+                   sizeof(buffer_size)) != 0) return 10;
+    Output out;
+    out.session = 42;
+    std::vector<unsigned char> prefix(188 * 3072, 0x55);
+    for (size_t i = 0; i < prefix.size(); i += 188) prefix[i] = 0x47;
+    if (!send_ts(&out, prefix.data(), prefix.size(), true)) return 11;
+    return 0;
+}
+
 // The test target posts a genuine bus error; this entry is absent from UxPlay.
 void kodi_renderer_fixture_pipeline_error() {
     std::lock_guard<std::mutex> guard(state_lock);

@@ -56,6 +56,7 @@ SOURCE_FILES = (
     "tests/airplay/test_hls_native.py",
     "tests/airplay/test_hls_uxplay.py",
     "tests/airplay/test_mirror_live.py",
+    "tests/airplay/test_native_guards.py",
     "tests/airplay/test_uxplay_native.py",
     "tests/airplay/test_runtime_manifest.py",
     "tests/airplay_bridge/fixture_receiver.py",
