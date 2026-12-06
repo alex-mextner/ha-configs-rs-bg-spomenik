@@ -51,6 +51,7 @@ SOURCE_FILES = (
     "tests/airplay/test_relay_native.py",
     "tests/airplay/test_hls_native.py",
     "tests/airplay/test_hls_uxplay.py",
+    "tests/airplay/test_mirror_live.py",
     "tests/airplay/test_uxplay_native.py",
     "tests/airplay/test_runtime_manifest.py",
     "tests/airplay_bridge/fixture_receiver.py",
@@ -102,6 +103,9 @@ def package() -> None:
         "native_to_http_verified": receipt.get("native_to_http_verified", False),
         "relay_process_contract_verified": receipt.get(
             "relay_process_contract_verified", False
+        ),
+        "mirror_live_first_frame_verified": receipt.get(
+            "mirror_live_first_frame_verified", False
         ),
         "hls_lifecycle_verified": receipt.get("hls_lifecycle_verified", False),
         "hls_native_to_http_verified": receipt.get(
