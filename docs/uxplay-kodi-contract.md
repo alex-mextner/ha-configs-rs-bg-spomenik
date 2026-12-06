@@ -125,7 +125,7 @@ worker accepts only this bounded, exact, nonce-scoped reverse datagram:
 The relay sends it after a real GET has received the initial TS bytes.
 HEAD, discovery, pairing and mirror playback send no acknowledgement.
 Until that acknowledgement the source clock stays paused, so a short file
-cannot finish during projector warmup. The wait expires after 90 seconds
+cannot finish during projector warmup. The wait expires after 150 seconds, covering the host activation budget
 and is immediately cancellable; no URI worker polls while the receiver is
 idle. Invalid and stale acknowledgements cannot release a newer session.
 
