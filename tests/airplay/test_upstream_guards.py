@@ -38,6 +38,8 @@ typedef struct {
     const char *(*passwd)(void *, int *);
     void (*display_pin)(void *, const char *);
     void (*report_client_request)(void *, char *, char *, char *, bool *);
+    bool (*check_register)(void *, const char *);
+    void (*register_client)(void *, const char *, const char *, const char *);
 } callbacks_t;
 typedef struct {
     callbacks_t callbacks;
@@ -47,6 +49,12 @@ typedef struct {
     raop_t *raop;
     void *session;
     bool pair_verified;
+    bool pin_srp_started;
+    bool pin_srp_verified;
+    bool pin_setup_complete;
+    bool pin_key_admitted;
+    bool pin_authenticated;
+    char pin_challenge[5];
     bool http_authenticated;
     bool http_admitted;
     unsigned char http_auth_failures;
@@ -61,6 +69,27 @@ static bool verify_digest;
 static int digest_calls;
 static int pin_displays;
 static char verified_header[1400];
+static const char *paired_key_label;
+static bool registry_member;
+static char *copy_text(const char *value) {
+    char *copy = calloc(strlen(value) + 1, 1);
+    assert(copy);
+    memcpy(copy, value, strlen(value));
+    return copy;
+}
+static void ed25519_pk_to_base64(const unsigned char *key, char **encoded) {
+    *encoded = copy_text(key[0] == 1 ? "fixture-key-one" : "fixture-key-two");
+}
+static void get_pairing_session_client_data(void *session, char **device, char **key) {
+    (void) session;
+    static char identity[] = "02:00:00:00:00:01";
+    *device = identity;
+    *key = paired_key_label ? copy_text(paired_key_label) : NULL;
+}
+static bool registered_key_callback(void *opaque, const char *key) {
+    (void) opaque;
+    return registry_member && !strcmp(key, "fixture-key-one");
+}
 
 static const char *http_request_get_header(http_request_t *request, const char *key) {
     if (!strcmp(key, "Authorization")) return request->authorization;
@@ -120,6 +149,7 @@ static raop_t make_receiver(void) {
     raop.callbacks.passwd = password_callback;
     raop.callbacks.display_pin = display_pin_callback;
     raop.callbacks.report_client_request = admission_callback;
+    raop.callbacks.check_register = registered_key_callback;
     return raop;
 }
 """
@@ -269,14 +299,108 @@ int main(void) {
     assert(!http_video_request_admitted(&protected, &request, &response));
     assert(response.status == 403 && !protected.http_admitted);
     protected.pair_verified = true;
+    assert(!http_video_request_admitted(&protected, &request, &response));
+    assert(response.status == 403 && !protected.http_admitted);
+    protected.pin_authenticated = true;
     assert(http_video_request_admitted(&protected, &request, &response));
 
     policy_admit = false;
-    raop_conn_t denied = {.raop = &raop, .pair_verified = true};
+    raop_conn_t denied = {.raop = &raop, .pair_verified = true, .pin_authenticated = true};
     assert(!http_video_request_admitted(&denied, &request, &response));
     assert(response.status == 403 && !denied.http_admitted);
 """,
             ),
+        )
+
+    def test_pin_proof_key_binding_and_trusted_reconnect(self) -> None:
+        handlers = (self.source / "lib/raop_handlers.h").read_text()
+        helpers = _between(
+            handlers,
+            "static void\nraop_pairing_clear_proof(",
+            "static void\nraop_handler_pairpinstart(",
+        )
+        self.run_code(
+            _C_HEADERS
+            + _AUTH_STUBS
+            + helpers
+            + r"""
+int main(void) {
+    raop_t raop = make_receiver();
+    raop.use_pin = true;
+    raop_conn_t connection = {.raop = &raop};
+    unsigned char key_one[32] = {1};
+    unsigned char key_two[32] = {2};
+    assert(!raop_pairing_key_admitted(&connection, key_one));
+    raop_pairing_verify_complete(&connection);
+    assert(connection.pair_verified && !connection.pin_authenticated);
+
+    raop_pairing_clear_proof(&connection);
+    paired_key_label = "fixture-key-one";
+    connection.pin_setup_complete = true;
+    assert(raop_pairing_key_admitted(&connection, key_one));
+    assert(!raop_pairing_key_admitted(&connection, key_two));
+    connection.pin_key_admitted = raop_pairing_key_admitted(&connection, key_one);
+    assert(!connection.pin_authenticated);
+    raop_pairing_verify_complete(&connection);
+    assert(connection.pin_authenticated);
+    raop_pairing_clear_proof(&connection);
+    assert(!connection.pin_authenticated && !connection.pair_verified);
+
+    registry_member = true;
+    assert(raop_pairing_key_admitted(&connection, key_one));
+    assert(!raop_pairing_key_admitted(&connection, key_two));
+    connection.pin_key_admitted = raop_pairing_key_admitted(&connection, key_one);
+    assert(!connection.pin_authenticated);
+    raop_pairing_verify_complete(&connection);
+    assert(connection.pin_authenticated);
+    return 0;
+}
+""",
+        )
+
+    def test_configured_pin_registry_requires_actual_membership(self) -> None:
+        source = (self.source / "uxplay.cpp").read_text()
+        callbacks = _between(
+            source,
+            'extern "C" void register_client(',
+            "/* control  callbacks for video player",
+        )
+        self.run_code(
+            r"""
+#include <vector>
+#include <string>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <cassert>
+#define LOGI(...) ((void) 0)
+#define LOGD(...) ((void) 0)
+#define LOGE(...) ((void) 0)
+static bool registration_list;
+static unsigned char pin_pw;
+static std::vector<std::string> registered_keys;
+static std::string pairing_register;
+"""
+            + callbacks
+            + r"""
+int main() {
+    const char *known = "fixture-key-one";
+    const char *unknown = "fixture-key-two";
+    assert(check_register(nullptr, unknown));
+    pin_pw = 1;
+    assert(!check_register(nullptr, known));
+    register_client(nullptr, "02:00:00:00:00:01", known, "AirPlay client");
+    assert(check_register(nullptr, known));
+    assert(!check_register(nullptr, unknown));
+    register_client(nullptr, "02:00:00:00:00:01", known, "AirPlay client");
+    assert(registered_keys.size() == 1);
+    registration_list = true;
+    assert(check_register(nullptr, known));
+    assert(!check_register(nullptr, unknown));
+    return 0;
+}
+""",
+            cxx=True,
         )
 
     def test_password_challenge_and_connection_local_verification(self) -> None:
@@ -314,6 +438,26 @@ int main(void) {
     assert(!http_video_request_admitted(&random, &request, &response));
     assert(response.status == 401 && pin_displays == 1);
     assert(strlen(random.http_password) == 4);
+""",
+            ),
+        )
+
+    def test_internal_playlist_peer_addresses(self) -> None:
+        self.run_code(
+            self.auth_code(
+                r"""
+    unsigned char local4[4] = {127, 0, 0, 1};
+    unsigned char alias4[4] = {127, 42, 2, 3};
+    unsigned char documentation4[4] = {192, 0, 2, 1};
+    unsigned char local6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    unsigned char documentation6[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    unsigned char mapped4[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1};
+    assert(http_video_peer_loopback(local4, 4));
+    assert(http_video_peer_loopback(alias4, 4));
+    assert(http_video_peer_loopback(local6, 16));
+    assert(http_video_peer_loopback(mapped4, 16));
+    assert(!http_video_peer_loopback(documentation4, 4));
+    assert(!http_video_peer_loopback(documentation6, 16));
 """,
             ),
         )
@@ -410,7 +554,7 @@ int main() {
         )
         self.assertLess(
             verification.index("pairing_session_finish("),
-            verification.index("conn->pair_verified = true;"),
+            verification.index("raop_pairing_verify_complete(conn);"),
         )
 
 
