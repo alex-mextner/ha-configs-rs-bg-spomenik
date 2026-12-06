@@ -651,5 +651,6 @@
       ]
     }
   ],
-  "catalog_contract_version": 2
+  "catalog_contract_version": 2,
+  "catalog_generation": 1
 }

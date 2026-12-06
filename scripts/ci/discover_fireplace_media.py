@@ -302,7 +302,7 @@ result_items = ambient.result_items
 
 def index_sources() -> list[str]:
     """Use the shared fireplace profile's fixed feeds and comparable-room queries."""
-    return ambient.index_sources(ambient.FIREPLACES)
+    return ambient.index_sources(ambient.fireplace_profile(datetime.now(UTC).date()))
 
 
 scan_index = ambient.scan_index
@@ -367,7 +367,7 @@ def discover(
     indexed, errors, groups = {}, [], []
     for url in index_sources():
         try:
-            items = scan_index(client.get(url), url)
+            items = ambient.fireplace_index_items(scan_index(client.get(url), url))
             groups.append(items)
             for item in items:
                 indexed.setdefault(item["id"], item)

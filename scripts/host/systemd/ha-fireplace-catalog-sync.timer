@@ -1,0 +1,12 @@
+[Unit]
+Description=Check for a reviewed fireplace catalog every six hours
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=15min
+Persistent=true
+Unit=ha-fireplace-catalog-sync.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,49 @@
+name: Propose reviewed fireplace catalog
+on:
+  workflow_run:
+    workflows: ["Fireplace catalog"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: fireplace-catalog-proposal
+  cancel-in-progress: false
+jobs:
+  propose:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.repository.full_name == github.repository && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: fireplace-catalog-${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          path: ${{ runner.temp }}/catalog-artifact
+      - name: Recompute the reviewed proposal and create its draft PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIREPLACE_RUN: ${{ github.event.workflow_run.id }}
+          FIREPLACE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          python3 scripts/ci/publish_fireplace_catalog.py \
+            --artifact "$RUNNER_TEMP/catalog-artifact" \
+            --run-id "$FIREPLACE_RUN" --source-sha "$FIREPLACE_SHA"
+      - name: Preserve publication or deferral receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fireplace-catalog-publication-${{ github.run_id }}
+          path: /tmp/fireplace-catalog-publish-*.log
+          retention-days: 30
+          if-no-files-found: warn

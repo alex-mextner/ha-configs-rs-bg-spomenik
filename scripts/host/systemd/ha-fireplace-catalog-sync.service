@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the reviewed fireplace catalog without affecting playback
+ConditionPathExists=%h/.config/ha-host-actions/fireplace-catalog-baseline.json
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ha_kodi_fireplace_catalog_sync.py sync
+TimeoutStartSec=120
+NoNewPrivileges=true
+UMask=0077

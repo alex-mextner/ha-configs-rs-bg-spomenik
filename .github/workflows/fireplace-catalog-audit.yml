@@ -1,23 +1,15 @@
 name: Audit fireplace catalog intake
 
 on:
-  push:
-    branches: [feat/fireplace-catalog-growth]
-    paths:
-      - .github/workflows/fireplace-catalog-audit.yml
-      - scripts/ci/run_fireplace_catalog_audit.py
-      - scripts/ci/fireplace-audit-intake.json
   workflow_dispatch:
     inputs:
       candidate_one:
-        description: Reviewed intake ID; public watch URL only
-        default: uC0PQg8SxRY
-        required: true
+        description: Optional current discovery/intake ID
+        default: ""
         type: string
       candidate_two:
-        description: Second reviewed intake ID
-        default: -vhFO4zcaWw
-        required: true
+        description: Optional second discovery/intake ID
+        default: ""
         type: string
   workflow_run:
     workflows: ["Discover fireplace candidates"]
@@ -33,43 +25,83 @@ concurrency:
 
 jobs:
   select:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.choose.outputs.matrix }}
+      count: ${{ steps.choose.outputs.count }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - id: choose
+      - name: Read the immutable discovery branch snapshot
         env:
-          FIRST: ${{ inputs.candidate_one }}
-          SECOND: ${{ inputs.candidate_two }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import datetime, importlib.util, json, os, pathlib
+          import base64, hashlib, json, os, pathlib, subprocess
+          repo = "alex-mextner/ha-configs-rs-bg-spomenik"
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          def api(endpoint):
+              return json.loads(subprocess.check_output(["gh", "api", "repos/" + repo + "/" + endpoint], text=True))
+          head = api("git/ref/heads/automation/fireplace-candidates")["object"]["sha"]
+          metadata = api("contents/fireplace-candidates.json?ref=" + head)
+          assert type(metadata["size"]) is int and 0 <= metadata["size"] <= 2 * 1024**2
+          blob = api("git/blobs/" + metadata["sha"])
+          assert blob["sha"] == metadata["sha"] and blob["encoding"] == "base64"
+          raw = base64.b64decode("".join(blob["content"].split()), validate=True)
+          assert len(raw) == metadata["size"] and len(raw) <= 2 * 1024**2
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "catalog-intake"
+          root.mkdir(mode=0o700)
+          (root / "queue.json").write_bytes(raw)
+          (root / "queue.json").chmod(0o600)
+          (root / "queue-base.json").write_text(json.dumps({"head_sha": head, "blob_sha": metadata["sha"], "sha256": hashlib.sha256(raw).hexdigest()}))
+          PY
+      - name: Select actual discovered candidates and curated leads fairly
+        env:
+          FIREPLACE_FIRST: ${{ inputs.candidate_one }}
+          FIREPLACE_SECOND: ${{ inputs.candidate_two }}
+        run: |
+          extra=()
+          if [[ -n "$FIREPLACE_FIRST" ]]; then extra+=(--requested="$FIREPLACE_FIRST"); fi
+          if [[ -n "$FIREPLACE_SECOND" ]]; then extra+=(--requested="$FIREPLACE_SECOND"); fi
+          python3 scripts/ci/prepare_fireplace_audit.py \
+            --queue "$RUNNER_TEMP/catalog-intake/queue.json" \
+            --intake scripts/ci/fireplace-audit-intake.json \
+            --catalog scripts/host/kodi_fireplaces.json \
+            --output "$RUNNER_TEMP/catalog-intake/selected.json" "${extra[@]}"
+      - id: choose
+        run: |
+          python3 - <<'PY'
+          import importlib.util, json, os, pathlib
           path = pathlib.Path("scripts/ci/run_fireplace_catalog_audit.py")
           spec = importlib.util.spec_from_file_location("pipeline", path)
           module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-          intake = json.loads(pathlib.Path("scripts/ci/fireplace-audit-intake.json").read_text())
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-              ids = list(dict.fromkeys([os.environ["FIRST"], os.environ["SECOND"]]))
-          elif os.environ["GITHUB_EVENT_NAME"] == "push":
-              ids = [x["id"] for x in intake["candidates"][:2]]
-          else:
-              ids = [x["id"] for x in intake["candidates"]]
-              offset = (datetime.date.today().toordinal() // 7) % len(ids)
-              ids = (ids[offset:] + ids[:offset])[:2]
-          assert 0 < len(ids) <= 2
+          intake = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "catalog-intake/selected.json").read_text())
+          ids = [x["id"] for x in intake["candidates"]]
+          assert len(ids) <= 2
           for ident in ids:
               module.selected_candidate(intake, ident)
           with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
               stream.write("matrix=" + json.dumps({"id": ids}) + "\n")
+              stream.write("count=" + str(len(ids)) + "\n")
           PY
+      - name: Retain the queue-to-audit handoff
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fireplace-audit-intake-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/catalog-intake/selected.json
+            ${{ runner.temp }}/catalog-intake/queue-base.json
+            /tmp/fireplace-audit-selection-*.log
+          retention-days: 30
+          if-no-files-found: error
 
   audit:
     needs: select
+    if: needs.select.outputs.count != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -84,11 +116,30 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: fireplace-audit-intake-${{ github.run_id }}
+          path: ${{ runner.temp }}/catalog-intake
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "22"
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg
           python3 -m venv "$RUNNER_TEMP/catalog-audit-venv"
-          "$RUNNER_TEMP/catalog-audit-venv/bin/pip" install --disable-pip-version-check numpy scipy pillow yt-dlp pyyaml
+          "$RUNNER_TEMP/catalog-audit-venv/bin/pip" install --disable-pip-version-check numpy scipy pillow "yt-dlp[default]" pyyaml
+      - name: Record ordinary downloader dependencies
+        run: |
+          "$RUNNER_TEMP/catalog-audit-venv/bin/python" - <<'PYVERSIONS'
+          import importlib.metadata, json, os, pathlib, subprocess
+          versions = {name: importlib.metadata.version(name) for name in ("yt-dlp", "yt-dlp-ejs", "numpy", "scipy", "pillow")}
+          versions["node"] = subprocess.check_output(["node", "--version"], text=True).strip()
+          assert int(versions["node"].lstrip("v").split(".")[0]) >= 22
+          versions["js_runtime"] = "node (explicit --js-runtimes node in ordinary downloader)"
+          target = pathlib.Path(os.environ["RUNNER_TEMP"]) / "downloader-dependencies.json"
+          target.write_text(json.dumps(versions, sort_keys=True, indent=2) + "\n")
+          print(json.dumps(versions, sort_keys=True))
+          PYVERSIONS
       - name: Exercise encoded controls before real media
         run: |
           "$RUNNER_TEMP/catalog-audit-venv/bin/python" -m unittest discover -s tests/fireplace_media -p 'test_*.py' -v
@@ -97,9 +148,9 @@ jobs:
           CANDIDATE: ${{ matrix.id }}
         run: |
           "$RUNNER_TEMP/catalog-audit-venv/bin/python" scripts/ci/run_fireplace_catalog_audit.py \
-            --manifest scripts/ci/fireplace-audit-intake.json --candidate="$CANDIDATE" \
+            --manifest "$RUNNER_TEMP/catalog-intake/selected.json" --candidate="$CANDIDATE" \
             --output "$RUNNER_TEMP/catalog-audit"
-      - name: Preserve actual evidence, excluding complete recordings
+      - name: Preserve actual evidence, excluding complete media and provider URLs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -114,6 +165,7 @@ jobs:
             ${{ runner.temp }}/catalog-audit/page-*/native/*.json
             ${{ runner.temp }}/catalog-audit/page-*/native/review/
             /tmp/fireplace-catalog-audit-*.log
+            ${{ runner.temp }}/downloader-dependencies.json
           retention-days: 30
           if-no-files-found: warn
           compression-level: 0

@@ -1,0 +1,73 @@
+name: Fireplace catalog
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: fireplace-catalog-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify catalog, queue consumer and writer controls
+        run: |
+          python3 -m unittest discover -s tests/fireplace_media -p 'test_catalog*.py' -v
+      - name: Read the actual previous main release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIREPLACE_BEFORE: ${{ github.event.before }}
+          FIREPLACE_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess
+          repo = "alex-mextner/ha-configs-rs-bg-spomenik"
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          source = os.environ.get("FIREPLACE_BASE")
+          if not source and os.environ["GITHUB_REF"] == "refs/heads/main":
+              source = os.environ.get("FIREPLACE_BEFORE")
+          if not source or source == "0" * 40:
+              source = json.loads(subprocess.check_output(["gh", "api", "repos/" + repo + "/git/ref/heads/main"], text=True))["object"]["sha"]
+          assert re.fullmatch(r"[a-f0-9]{40}", source)
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "catalog-prior"
+          root.mkdir(mode=0o700)
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", source], check=True)
+          raw = subprocess.check_output(["git", "show", source + ":scripts/host/kodi_fireplaces.json"])
+          assert len(raw) <= 2 * 1024**2
+          (root / "catalog.json").write_bytes(raw)
+          (root / "sha").write_text(source)
+          PY
+      - name: Verify the exact catalog and prepare reviewed growth
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(cat "$RUNNER_TEMP/catalog-prior/sha")
+          python3 scripts/ci/admit_fireplace_catalog.py verify \
+            --previous-catalog "$RUNNER_TEMP/catalog-prior/catalog.json" --previous-sha "$previous" \
+            --output "$RUNNER_TEMP/catalog-release"
+          python3 scripts/ci/admit_fireplace_catalog.py propose \
+            --previous-catalog "$RUNNER_TEMP/catalog-prior/catalog.json" --previous-sha "$previous" \
+            --output "$RUNNER_TEMP/catalog-proposal"
+      - name: Preserve exact catalog and observable proposal
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fireplace-catalog-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/catalog-release/
+            ${{ runner.temp }}/catalog-proposal/
+            /tmp/fireplace-catalog-admission-*.log
+          retention-days: 30
+          if-no-files-found: error

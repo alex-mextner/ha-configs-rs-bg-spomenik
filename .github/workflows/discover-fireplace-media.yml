@@ -2,7 +2,7 @@ name: Discover fireplace candidates
 
 on:
   schedule:
-    - cron: "31 9 1 * *"
+    - cron: "31 9 * * 1"
   workflow_dispatch:
   push:
     branches: [main, research/fireplace-media-20261129, fix/fireplace-discovery-fixes-20261129]

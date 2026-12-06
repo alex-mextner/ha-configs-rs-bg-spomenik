@@ -39,6 +39,8 @@ class IntakeContractTests(unittest.TestCase):
             {"url": "http://127.0.0.1/private"},
             {"url": self.item["url"] + "&token=secret"},
             {"provenance_status": "approved"},
+            {"source_range_seconds": [0, 228]},
+            {"input_files": {"video": "prefix.mp4"}},
         ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.selected(**change)
@@ -57,8 +59,8 @@ class IntakeContractTests(unittest.TestCase):
     def test_catalog_preserves_real_source_identity_and_honest_seasons(self) -> None:
         catalog = json.loads((ROOT / "scripts/host/kodi_fireplaces.json").read_text())
         selected = {s["id"]: s for s in catalog["sources"] if s.get("selectable")}
-        self.assertEqual(len(selected), 5)
-        self.assertEqual(len({x["content_id"] for x in selected.values()}), 5)
+        self.assertGreaterEqual(len(selected), 5)
+        self.assertGreaterEqual(len({x["content_id"] for x in selected.values()}), 5)
         for ident in ("youtube-WEwmnDa2s9k", "youtube-q87NJ-696WM"):
             self.assertEqual(selected[ident]["themes"], ["halloween"])
             self.assertEqual(

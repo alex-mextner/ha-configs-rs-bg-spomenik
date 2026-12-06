@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
+    from datetime import date
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
@@ -87,6 +88,46 @@ FIREPLACES = DiscoveryProfile(
     channels=("UCZpe0xr8vHFKI7JgPH29xGg", "UCflxoE14C6zalJV8s4UXJJA"),
     seeds=("WEwmnDa2s9k", "nHLrPFCkhN4", "q87NJ-696WM"),
 )
+
+
+FIREPLACE_OFFTOPIC = re.compile(
+    r"\bwalk(?:ing)?(?: tour)?\b|\bdriving\b|\broad trip\b|"
+    r"\bocean waves\b|\bwaterfall\b|\bnature documentary\b",
+    re.IGNORECASE,
+)
+FIREPLACE_TOPIC = re.compile(
+    r"fireplace|hearth|wood.?stove|campfire|камин|chemin[ée]|kamin", re.IGNORECASE
+)
+FIREPLACE_ROOM_QUERIES = (
+    "real fireplace English pub room camera no music",
+    "real fireplace modern living room filmed no loop",
+    "real wood stove Scandinavian cabin room no loop",
+    "real fireplace seaside room filmed no loop",
+    "real fireplace stone cottage room camera no loop",
+    "real fireplace library room rain filmed no loop",
+)
+
+
+def fireplace_profile(day: date) -> DiscoveryProfile:
+    """Rotate room types and prepare seasonal sources without increasing requests."""
+    week = day.toordinal() // 7
+    evergreen = FIREPLACE_ROOM_QUERIES[week % len(FIREPLACE_ROOM_QUERIES)]
+    seasonal = FIREPLACE_ROOM_QUERIES[(week + 2) % len(FIREPLACE_ROOM_QUERIES)]
+    if day.month in (9, 10):
+        seasonal = "real filmed Halloween pumpkins fireplace living room no loop"
+    elif day.month in (11, 12, 1):
+        seasonal = "real filmed Christmas New Year fireplace living room no loop"
+    return FIREPLACES._replace(queries=(FIREPLACES.queries[0], evergreen, seasonal))
+
+
+def fireplace_index_items(items: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Skip obvious unrelated feed items without inferring quality from a title."""
+    return [
+        item
+        for item in items
+        if not FIREPLACE_OFFTOPIC.search(item.get("title", ""))
+        or FIREPLACE_TOPIC.search(item.get("title", ""))
+    ]
 
 
 def mapping(value: Any) -> dict[str, Any]:

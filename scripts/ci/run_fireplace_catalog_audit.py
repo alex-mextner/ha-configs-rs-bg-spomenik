@@ -67,6 +67,11 @@ def selected_candidate(manifest: dict, ident: str) -> dict:
         msg = "Candidate is missing or duplicated"
         raise ValueError(msg)
     item = matches[0]
+    if any(
+        key in item for key in ("input_files", "input_metadata", "source_range_seconds")
+    ):
+        message = "Public intake requires a complete original recording"
+        raise ValueError(message)
     if item.get("url") != "https://www.youtube.com/watch?v=" + ident:
         msg = "Only the fixed public watch URL is supported"
         raise ValueError(msg)
@@ -252,6 +257,8 @@ def main() -> int:
         def emit(value: dict) -> None:
             value["autolog"] = log_path
             line = json.dumps(value, ensure_ascii=False)
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
             stream.write(line + "\n")
             stream.flush()
 
