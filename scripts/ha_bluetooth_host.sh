@@ -20,7 +20,17 @@ systemctl start dbus.service
 systemctl enable --now bluetooth.service
 [[ -S /run/dbus/system_bus_socket ]] || { echo 'System D-Bus socket is missing.' >&2; exit 1; }
 systemctl is-active --quiet dbus.service || { echo 'System D-Bus is not active.' >&2; exit 1; }
-systemctl is-active --quiet bluetooth.service || { echo 'BlueZ is not active.' >&2; exit 1; }
+# bluetooth.service carries ConditionPathIsDirectory=/sys/class/bluetooth, so systemd silently
+# skips it while the host has no Bluetooth adapter. That is the "adapters are optional" case,
+# not a BlueZ failure: udev starts the service when an adapter appears.
+if ! systemctl is-active --quiet bluetooth.service; then
+  if [[ ! -d /sys/class/bluetooth ]]; then
+    echo 'No Bluetooth adapter present, BlueZ is not started; continuing because adapters are optional.' >&2
+    exit 0
+  fi
+  echo 'BlueZ is not active.' >&2
+  exit 1
+fi
 # Do not restart BlueZ, reset adapters, or interrupt existing Bluetooth connections.
 if command -v rfkill >/dev/null && ! rfkill unblock bluetooth; then
   echo 'Bluetooth rfkill unblock failed; continuing because adapters are optional.' >&2
