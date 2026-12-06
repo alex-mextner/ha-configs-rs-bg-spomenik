@@ -401,6 +401,35 @@ class ReceiverProcessTests(unittest.TestCase):
         self.assertNotIn(NONCE, output)
         self.assertEqual(self._health()["state"], "idle")
 
+    def test_eof_disconnect_before_first_get_preserves_entire_tail(self) -> None:
+        """A completed source needs no readiness ACK after its native peer exits."""
+        self.start(await_subscriber=True)
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        tail = TS_PACKET * 7
+        self.data(tail)
+        self.send("eof")
+        wait_until(lambda: self._health()["state"] == "draining")
+        self.control.shutdown(socket.SHUT_WR)
+        wait_until(lambda: not Path(f"/proc/{self.child_pid}").exists())
+        self.assertEqual(self._health()["buffer_bytes"], len(TS + tail))
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS + tail) + 1), TS + tail)
+        self.assertEqual(self.operations("stop"), [])
+        self.assertEqual(self._health()["state"], "draining")
+        self.assertNotIn(
+            "stage=receiver_subscription_failed",
+            (self.base / "process.log").read_text(),
+        )
+        # A later stopped host status must still retire the retained session.
+        self.host.status = "stopped"
+        wait_until(lambda: self.operations("stop"), timeout=5)
+        self.assertEqual([a["session_id"] for a in self.operations("stop")], [NONCE])
+        self.assertEqual(self._health()["state"], "idle")
+        self.assertEqual(self._health()["buffer_bytes"], 0)
+
     def test_natural_eof_drains_the_final_transport_without_stopping_kodi(self) -> None:
         """A short clip reaches HTTP EOF after its last bytes instead of being cleared."""
         self.start()

@@ -687,9 +687,11 @@ class AirPlayRelay:
             if not self.owns(session) or self.subscribe_callback is None:
                 return
             with session.condition:
+                # EOF already released every source byte; its peer may be gone.
                 if (
                     not session.await_subscriber
                     or session.subscribed
+                    or session.finished
                     or not session.requested
                 ):
                     return
