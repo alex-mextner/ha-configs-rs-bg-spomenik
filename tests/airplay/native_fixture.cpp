@@ -70,8 +70,43 @@ static int fixture_replay(const char *path, bool only_audio) {
     return 0;
 }
 
+static int fixture_hls_handover(int argc, char **argv) {
+    if (argc != 5) return 8;
+    on_video_play(nullptr, argv[4], 0.0f);
+    // These belong to the superseded mirror and may arrive after /play.
+    video_reset(nullptr, RESET_TYPE_RTP_TO_HLS_TEARDOWN);
+    video_set_codec(nullptr, VIDEO_CODEC_H264);
+    video_pause(nullptr);
+    video_resume(nullptr);
+    video_flush(nullptr);
+    open_connections = 1;
+    conn_destroy(nullptr);
+    unsigned char compression = 8;
+    unsigned short samples_per_frame = 480;
+    bool screen = true, media = false;
+    uint64_t format = 0;
+    audio_get_format(nullptr, &compression, &samples_per_frame,
+                     &screen, &media, &format);
+    bool finished = false;
+    for (unsigned i = 0; i < 300; ++i) {
+        const KodiPlaybackInfo info = kodi_renderer_hls_info();
+        if (info.duration == -1) { finished = true; break; }
+        g_usleep(50000);
+    }
+    kodi_renderer_hls_cleanup();
+    g_usleep(200000);
+    on_video_stop(nullptr);
+    kodi_renderer_destroy();
+    return finished ? 0 : 9;
+}
+
+static bool fixture_initial_audio(const std::string &mode) {
+    return mode != "late_audio" && mode != "late_eld" &&
+        mode != "video_only" && mode != "video_only_live";
+}
+
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
     kodi_socket = argv[1];
     use_audio = false;
     use_video = false;
@@ -83,12 +118,14 @@ int main(int argc, char **argv) {
     unsigned short samples_per_frame = compression == 8 ? 480 : 1024;
     bool screen = true, media = false;
     uint64_t format = 0;
-    if (mode != "late_audio" && mode != "late_eld" && mode != "video_only")
+    if (fixture_initial_audio(mode))
         audio_get_format(nullptr, &compression, &samples_per_frame, &screen, &media, &format);
     const bool only_audio = mode == "audio";
     if (!only_audio && video_set_codec(nullptr, VIDEO_CODEC_H264) != 0) return 4;
     const int replay = fixture_replay(argv[2], only_audio);
     if (replay) return replay;
+    if (mode == "hls_handover") return fixture_hls_handover(argc, argv);
+    if (mode == "video_only_live") g_usleep(12000000);
     g_usleep(500000);
     if (only_audio && gst_is_initialized()) return 7;
     open_connections = 1;

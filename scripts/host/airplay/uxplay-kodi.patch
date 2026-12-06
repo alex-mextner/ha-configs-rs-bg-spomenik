@@ -2,12 +2,12 @@
 +++ b/uxplay.cpp
 @@ -73,6 +73,8 @@
  #endif
-
-
+ 
+ 
 +#include "kodi_renderer.h"
 +
  #define VERSION "1.73.7"
-
+ 
  #define SECOND_IN_USECS 1000000
 @@ -108,6 +110,7 @@
  static std::string videosink_options = "";
@@ -30,33 +30,48 @@
          } else if (arg == "-h265") {
              h265_support = true;
          } else if (arg == "-nofreeze") {
-@@ -2176,6 +2185,7 @@
+@@ -2116,6 +2125,14 @@
+ //to be simplified
+ 
+ extern "C" void video_reset(void *cls, reset_type_t type) {
++    if (!kodi_socket.empty()) {
++        if (type == RESET_TYPE_RTP_SHUTDOWN || type == RESET_TYPE_RTP_TO_HLS_TEARDOWN)
++            kodi_renderer_mirror_end();
++        else if (type == RESET_TYPE_HLS_SHUTDOWN || type == RESET_TYPE_HLS_EOS)
++            kodi_renderer_hls_cleanup();
++        else if (type == RESET_TYPE_NOHOLD)
++            kodi_renderer_end();
++    }
+     switch (type) {
+     case RESET_TYPE_NOHOLD:
+         LOGD("video_reset: type = NoHold");
+@@ -2176,6 +2193,7 @@
  }
-
+ 
  extern "C" int video_set_codec(void *cls, video_codec_t codec) {
 +    if (!kodi_socket.empty()) return kodi_renderer_video_codec(codec == VIDEO_CODEC_H264);
      bool video_is_h265 = (codec == VIDEO_CODEC_H265);
      if (mux_to_file) {
          mux_renderer_choose_video_codec(video_is_h265);
-@@ -2233,6 +2243,7 @@
+@@ -2233,6 +2251,7 @@
      open_connections--;
      LOGD("Open connections: %i", open_connections);
      if (open_connections == 0) {
-+        if (!kodi_socket.empty()) kodi_renderer_end();
++        if (!kodi_socket.empty()) kodi_renderer_mirror_end();
          remote_clock_offset = 0;
          if (use_audio) {
              audio_renderer_stop();
-@@ -2252,6 +2263,7 @@
+@@ -2252,6 +2271,7 @@
  }
-
+ 
  extern "C" void conn_reset (void *cls, int reason) {
-+    if (!kodi_socket.empty()) kodi_renderer_end();
++    if (!kodi_socket.empty()) kodi_renderer_mirror_end();
      switch (reason) {
      case 1:
          LOGI("*** ERROR lost connection with client (network problem?)");
-@@ -2293,6 +2305,10 @@
+@@ -2293,6 +2313,10 @@
  }
-
+ 
  extern "C" void audio_process (void *cls, raop_ntp_t *ntp, audio_decode_struct *data) {
 +    if (!kodi_socket.empty()) {
 +        kodi_renderer_audio(data->data, data->data_len, data->ntp_time_remote, data->ct);
@@ -65,9 +80,9 @@
      if (dump_audio) {
          dump_audio_to_file(data->data, data->data_len, (data->data)[0] & 0xf0);
      }
-@@ -2328,6 +2344,10 @@
+@@ -2328,6 +2352,10 @@
  }
-
+ 
  extern "C" void video_process (void *cls, raop_ntp_t *ntp, video_decode_struct *data) {
 +    if (!kodi_socket.empty()) {
 +        kodi_renderer_video(data->data, data->data_len, data->ntp_time_remote);
@@ -76,9 +91,9 @@
      if (dump_video) {
          dump_video_to_file(data->data, data->data_len);
      }
-@@ -2363,12 +2383,20 @@
+@@ -2363,12 +2391,20 @@
  #endif
-
+ 
  extern "C" void video_pause (void *cls) {
 +    if (!kodi_socket.empty()) {
 +        kodi_renderer_pause();
@@ -88,7 +103,7 @@
          video_renderer_pause();
      }
  }
-
+ 
  extern "C" void video_resume (void *cls) {
 +    if (!kodi_socket.empty()) {
 +        kodi_renderer_resume();
@@ -97,9 +112,9 @@
      if (use_video) {
          video_renderer_resume();
      }
-@@ -2382,6 +2410,10 @@
+@@ -2382,6 +2418,10 @@
  }
-
+ 
  extern "C" void video_flush (void *cls) {
 +    if (!kodi_socket.empty()) {
 +        kodi_renderer_flush();
@@ -108,9 +123,9 @@
      if (use_video) {
          video_renderer_flush();
      }
-@@ -2438,6 +2470,10 @@
+@@ -2438,6 +2478,10 @@
  }
-
+ 
  extern "C" void audio_get_format (void *cls, unsigned char *ct, unsigned short *spf, bool *usingScreen, bool *isMedia, uint64_t *audioFormat) {
 +    if (!kodi_socket.empty()) {
 +        kodi_renderer_audio_format(*ct, *spf);
@@ -119,16 +134,98 @@
      unsigned char type;
      LOGI("ct=%d spf=%d usingScreen=%d isMedia=%d  audioFormat=0x%lx",*ct, *spf, *usingScreen, *isMedia, (unsigned long) *audioFormat);
      switch (*ct) {
-@@ -3126,7 +3162,21 @@
+@@ -2589,6 +2633,11 @@
+ /* control  callbacks for video player (unimplemented) */
+ 
+ extern "C" void on_video_play(void *cls, const char* location, const float start_position) {
++    if (!kodi_socket.empty()) {
++        if (!kodi_renderer_hls_play(location, start_position))
++            LOGE("stage=kodi_uri_start_rejected");
++        return;
++    }
+     /* start_position needs to be implemented */
+     video_renderer_set_start(start_position);
+     url.erase();
+@@ -2600,11 +2649,19 @@
+ }
+ 
+ extern "C" void on_video_scrub(void *cls, const float position) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_hls_seek(position);
++        return;
++    }
+     LOGI("on_video_scrub: position = %7.5f\n", position);
+     video_renderer_seek(position);
+ }
+ 
+ extern "C" void on_video_rate(void *cls, const float rate) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_hls_rate(rate);
++        return;
++    }
+     LOGI("on_video_rate = %7.5f\n", rate);
+     if (rate == 1.0f) {
+         video_renderer_resume();
+@@ -2618,6 +2675,10 @@
+ 
+ 
+ extern "C" float on_video_playlist_remove (void *cls) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_hls_rate(0.0);
++        return static_cast<float>(kodi_renderer_hls_info().position);
++    }
+     double duration, position, seek_start, seek_end;
+     float rate;
+     bool buffer_empty, buffer_full;
+@@ -2628,11 +2689,29 @@
+ }
+ 
+  extern "C" void on_video_stop(void *cls) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_hls_stop();
++        return;
++    }
+     LOGI("**************************on_video_stop\n");
+     video_renderer_hls_ready();
+  }
+ 
+ extern "C" void on_video_acquire_playback_info (void *cls, playback_info_t *playback_info) {
++    if (!kodi_socket.empty()) {
++        const KodiPlaybackInfo info = kodi_renderer_hls_info();
++        memset(playback_info, 0, sizeof(*playback_info));
++        playback_info->duration = info.duration;
++        playback_info->position = info.position;
++        playback_info->seek_start = info.seek_start;
++        playback_info->seek_duration = info.seek_duration;
++        playback_info->rate = info.rate;
++        playback_info->ready_to_play = info.ready;
++        playback_info->playback_buffer_empty = info.buffer_empty;
++        playback_info->playback_buffer_full = info.buffer_full;
++        playback_info->playback_likely_to_keep_up = info.ready;
++        return;
++    }
+     int buffering_level;
+     bool still_playing = video_get_playback_info(&playback_info->duration, &playback_info->position,
+                                                  &playback_info->seek_start, &playback_info->seek_duration,
+@@ -2876,6 +2955,8 @@
+ #else
+ int main (int argc, char *argv[]) {
+ #endif
++    setvbuf(stdout, nullptr, _IOLBF, 0);
++    setvbuf(stderr, nullptr, _IONBF, 0);
+     std::vector<char> server_hw_addr;
+     std::string config_file = "";
+ 
+@@ -3126,7 +3207,21 @@
          append_hostname(server_name);
      }
-
+ 
 -    if (!gstreamer_init()) {
 +    if (!kodi_socket.empty()) {
 +        use_video = false;
 +        use_audio = false;
 +        mux_to_file = false;
-+        hls_support = false;
++        hls_support = true;
 +        h265_support = false;
 +        render_coverart = false;
 +        nohold = false;
@@ -142,7 +239,9 @@
          LOGE ("stopping");
          exit (1);
      }
-@@ -3273,4 +3323,5 @@
+@@ -3271,6 +3366,7 @@
+ }
+  
  static void cleanup() {
 +    kodi_renderer_destroy();
      if (use_audio) {
@@ -153,9 +252,181 @@
 @@ -59,7 +59,7 @@
       message ( STATUS "define GST_MACOS" )
  endif()
-
+ 
 -add_executable( uxplay uxplay.cpp )
 +add_executable( uxplay uxplay.cpp kodi_renderer.cpp )
  target_link_libraries( uxplay renderers airplay )
  if (DBUS_FOUND)
        target_link_libraries( uxplay ${DBUS_LIBRARY})
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -179,7 +179,10 @@
+     */
+ 
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 404, "Not Found");
++        return;
++    }
+     if (!strcmp(property, "selectedMediaArray")) {
+         /* verify that this request contains a binary plist*/
+         char *header_str = NULL;
+@@ -468,7 +471,10 @@
+ 
+     raop_t *raop = conn->raop;
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 404, "Not Found");
++        return;
++    }
+     bool data_is_plist = false;
+     plist_t req_root_node = NULL;
+     uint64_t uint_val = 0;
+@@ -763,12 +769,14 @@
+ 
+     plist_from_bin(request_data, request_datalen, &req_root_node);
+ 
++    if (!req_root_node) goto play_error;
+     plist_t req_uuid_node = plist_dict_get_item(req_root_node, "uuid");
+     if (!req_uuid_node) {
+        goto play_error;
+     }
+     char* playback_uuid = NULL;
+     plist_get_string_val(req_uuid_node, &playback_uuid);
++    if (!playback_uuid) goto play_error;
+ 
+ #if 0
+     for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
+@@ -783,14 +791,23 @@
+     int id = -1;
+     id = get_playlist_by_uuid(raop, playback_uuid);
+ 
++    if (id >= 0 && !get_playback_location(raop->airplay_video[id])) {
++        raop_destroy_airplay_video(raop, id);
++        id = -1;
++    }
++
+     /* check if playlist is already downloaded and stored (may have been interrupted by advertisements ) */
+     if (id >= 0) {
+       //printf("====use EXISTING  airplay_video[%d] %p %s %s\n", id, raop->airplay_video[id], playback_uuid, get_playback_uuid(raop->airplay_video[id]));
+         plist_mem_free(playback_uuid);
++        playback_uuid = NULL;
+         plist_free(req_root_node);
++        req_root_node = NULL;
+         raop->current_video = id;
+         airplay_video = hls_get_current_video(raop);
+-        assert(airplay_video);
++        if (!airplay_video) {
++            goto play_error;
++        }
+         set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
+         float resume_pos = get_resume_position_seconds(airplay_video);
+         float start_pos = get_start_position_seconds(airplay_video);
+@@ -833,7 +850,10 @@
+     raop->current_video = id;
+     raop->airplay_video[id] = airplay_video_init(raop, raop->port, raop->lang);
+     airplay_video = hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        plist_mem_free(playback_uuid);
++        goto play_error;
++    }
+     set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
+     set_playback_uuid(airplay_video, playback_uuid, strlen(playback_uuid));
+     plist_mem_free (playback_uuid);
+@@ -864,19 +884,10 @@
+     } else {
+         plist_get_string_val(req_content_location_node, &playback_location);
+     }
+-
+-    plist_t req_client_proc_name_node = plist_dict_get_item(req_root_node, "clientProcName");
+-    if (!req_client_proc_name_node) {
+-        goto play_error;
+-    } else {
+-        plist_get_string_val(req_client_proc_name_node, &client_proc_name);
+-        if (!strstr(supported_hls_proc_names, client_proc_name)){
+-            logger_log(raop->logger, LOGGER_WARNING, "Unsupported HLS streaming format: clientProcName %s not found in supported list: %s",
+-                       client_proc_name, supported_hls_proc_names);
+-        }
+-        plist_mem_free(client_proc_name);
+-    }
+-
++    /* we support HLS playlists if the playback location is terminated by "/master.m3u8", otherwise pass location to player */
++    if (!playback_location || strlen(playback_location) > 16384 || strpbrk(playback_location, "\r\n")) goto play_error;
++    const char *uri_suffix = strstr(playback_location, "/master.m3u8");    
++    
+     plist_t req_start_position_seconds_node = plist_dict_get_item(req_root_node, "Start-Position-Seconds");
+     if (!req_start_position_seconds_node) {
+         logger_log(raop->logger, LOGGER_INFO, "No Start-Position-Seconds in Play request");	    
+@@ -887,12 +898,23 @@
+     }
+     set_start_position_seconds(airplay_video, (float) start_position_seconds);
+ 
+-    /* we only support HLS if the playback location is terminated by "/master.m3u8" */
+-    const char *uri_suffix = strstr(playback_location, "/master.m3u8");
+-    if (!uri_suffix) { 
+-        logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form:\n%s\n", playback_location);	    
+-        goto play_error;
+-    } else {
++    /* we now also support playing video from direct Content-Location sources  (such as Safari on iOS/macOS via airplay button)) */ 
++    if (!strncmp(playback_location, "http://", strlen("http://")) ||
++        !strncmp(playback_location, "https://", strlen("https://"))) {
++        set_playback_location(airplay_video, playback_location, strlen(playback_location));
++        raop->callbacks.on_video_play(raop->callbacks.cls,
++                                      get_playback_location(airplay_video),
++                                      start_position_seconds);
++    } else if (uri_suffix) {
++        plist_t req_client_proc_name_node = plist_dict_get_item(req_root_node, "clientProcName");
++        if (req_client_proc_name_node) {
++            plist_get_string_val(req_client_proc_name_node, &client_proc_name);
++            if (client_proc_name && !strstr(supported_hls_proc_names, client_proc_name)){
++                logger_log(raop->logger, LOGGER_WARNING, "Unsupported m3u8 HLS streaming format: clientProcName %s not found in supported list: %s",
++                           client_proc_name, supported_hls_proc_names);
++            }
++            plist_mem_free(client_proc_name);
++        }
+         size_t len = strlen(get_uri_local_prefix(airplay_video)) + strlen(uri_suffix);
+         char *location = (char *) calloc(len + 1, sizeof(char));
+         if (!location) {
+@@ -904,18 +926,21 @@
+         set_playback_location(airplay_video, location, strlen(location));
+         free(location);
+         char *uri_prefix = (char *) calloc(strlen(playback_location) + 1, sizeof(char));
+-        if (!playback_location) {
+-            printf("Memeory allocation failed (playback_location)\n");
++        if (!uri_prefix) {
++            printf("Memory allocation failed (uri_prefix)\n");
+             exit(1);
+         }
+         strcat(uri_prefix, playback_location);
+         char *end = strstr(uri_prefix, "/master.m3u8");
+-        *end = '\0';						  
++        *end = '\0';
+         set_uri_prefix(airplay_video, uri_prefix, strlen(uri_prefix));
+         free (uri_prefix);
+-    }
+-    set_next_media_uri_id(airplay_video, 0);
+-    fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
++        set_next_media_uri_id(airplay_video, 0);
++        fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
++    } else {
++        logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form");
++        goto play_error;
++    }
+ 
+     plist_mem_free(playback_location);
+ 
+@@ -966,7 +991,10 @@
+         return;
+     }
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 404, "Not Found");
++        return;
++    }
+     if (!strcmp(url, "/master.m3u8")){
+         char * master_playlist  = get_master_playlist(airplay_video);
+         if (master_playlist) {
