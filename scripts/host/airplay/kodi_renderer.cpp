@@ -1099,6 +1099,11 @@ void kodi_renderer_mirror_end() {
     pipeline_failures = 0;
     video_allowed = false;
     paused = false;
+    audio_ct = 0;
+    audio_samples = 0;
+    waiting_keyframe = true;
+    sps.clear();
+    pps.clear();
 }
 
 bool kodi_renderer_hls_play(const char *uri, double position) {
@@ -1111,6 +1116,9 @@ bool kodi_renderer_hls_play(const char *uri, double position) {
     cancel_retired_uri();
     video_allowed = false;
     paused = false;
+    // URI playback has its own encoded caps; retire the prior mirror format.
+    audio_ct = 0;
+    audio_samples = 0;
     hls_terminal = false;
     hls_uri = uri;
     if (!transport_available() || !create_uri_pipeline(uri, position)) {

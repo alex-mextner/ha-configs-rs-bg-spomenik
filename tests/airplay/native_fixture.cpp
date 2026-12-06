@@ -57,6 +57,8 @@ static void fixture_push(unsigned char kind, uint64_t pts,
         open_connections = 1;
         conn_destroy(nullptr);
         video_set_codec(nullptr, VIDEO_CODEC_H264);
+    } else if (kind == 10) {
+        fixture_audio_ct = 8;
     }
 }
 

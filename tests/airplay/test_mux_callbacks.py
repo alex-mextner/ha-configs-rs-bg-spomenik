@@ -203,6 +203,8 @@ def video_random_access(packet: bytes) -> bool:
 
 def make_fixture(folder: Path, mode: str = "mirror") -> Path:
     """Generate our own moving video and audible tone for the actual codecs."""
+    if mode == "consecutive_late_eld":
+        return make_consecutive_fixture(folder)
     duration = (
         "6"
         if mode in {"delayed_join", "repeated_pipeline_error", "consecutive_mirrors"}
@@ -294,6 +296,40 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
         for pts, kind, payload in sorted(events, key=lambda value: value[0]):
             output.write(struct.pack("!BQI", kind, pts, len(payload)))
             output.write(payload)
+    return result
+
+
+def shifted_packets(data: bytes, offset: int) -> bytes:
+    """Move generated callback records onto a later sender timeline."""
+    output = bytearray()
+    cursor = 0
+    while cursor < len(data):
+        kind, pts, length = struct.unpack_from("!BQI", data, cursor)
+        cursor += 13
+        payload = data[cursor : cursor + length]
+        if len(payload) != length:
+            message = "Incomplete generated callback record"
+            raise ValueError(message)
+        cursor += length
+        output.extend(struct.pack("!BQI", kind, pts + offset, length))
+        output.extend(payload)
+    return bytes(output)
+
+
+def make_consecutive_fixture(folder: Path) -> Path:
+    """Start LC, disconnect, then start a single-IDR sender with delayed ELD."""
+    first = folder / "first-sender"
+    second = folder / "second-sender"
+    first.mkdir()
+    second.mkdir()
+    initial = make_fixture(first, "mirror").read_bytes()
+    replacement = make_fixture(second, "late_eld").read_bytes()
+    disconnect = struct.pack("!BQI", 9, ANCHOR + 2_200_000_000, 0)
+    compression = struct.pack("!BQI", 10, ANCHOR + 2_300_000_000, 0)
+    result = folder / "media.packets"
+    result.write_bytes(
+        initial + disconnect + compression + shifted_packets(replacement, 3_000_000_000)
+    )
     return result
 
 
@@ -410,6 +446,22 @@ class CallbackMediaTests(unittest.TestCase):
     def test_late_eld_audio_does_not_destroy_the_only_video_keyframe(self) -> None:
         """The same late format boundary must work for real 480-sample AAC-ELD."""
         self.assert_late_audio("late_eld")
+
+    def test_next_sender_can_negotiate_a_different_late_audio_format(self) -> None:
+        """Retired LC setup must not destroy the next sender's only IDR on ELD setup."""
+        events, _ = self.capture("consecutive_late_eld")
+        starts = [event for event in events if event["event"] == "start"]
+        ends = [event for event in events if event["event"] == "end"]
+        self.assertEqual(len(starts), 2, events)
+        self.assertEqual(len(ends), 2, events)
+        replacement = b"".join(self.session_chunks[str(starts[-1]["session"])])
+        streams = self.probe_transport(replacement)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 50)
+        self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 50)
+        difference = float(streams["audio"]["start_time"]) - float(
+            streams["video"]["start_time"]
+        )
+        self.assertAlmostEqual(difference, 0.35, delta=0.12)
 
     def test_video_only_remains_decodable_without_audio_negotiation(self) -> None:
         """Waiting for audio may not stall a video-only sender."""
