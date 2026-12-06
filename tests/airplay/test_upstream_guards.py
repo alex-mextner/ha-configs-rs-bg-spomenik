@@ -687,7 +687,7 @@ int main(void) {
         source = (self.source / "lib/fcup_request.h").read_text()
         helpers = _between(
             source,
-            "static bool\nfcup_peer_equal(",
+            "static bool\nfcup_peer_valid(",
             "int fcup_request(",
         )
         self.run_code(
@@ -709,6 +709,7 @@ typedef struct {
     unsigned int zone_id;
     bool http_admitted;
     bool reverse_ready;
+    bool removal_scheduled;
 } raop_conn_t;
 static raop_conn_t *connections[3];
 static int connection_count;
@@ -718,6 +719,10 @@ static int httpd_count_connection_type(void *httpd, int type) {
 static void *httpd_get_connection_by_type(void *httpd, int type, int index) {
     (void) httpd; assert(type == CONNECTION_TYPE_PTTH);
     return index > 0 && index <= connection_count ? connections[index - 1] : NULL;
+}
+static void httpd_schedule_connection_removal(void *httpd, void *user_data) {
+    (void) httpd;
+    ((raop_conn_t *) user_data)->removal_scheduled = true;
 }
 static void select_owner(raop_t *raop, const raop_conn_t *sender) {
     snprintf(raop->airplay_control_session, sizeof(raop->airplay_control_session),
@@ -755,6 +760,8 @@ int main(void) {
     fcup_retire_sender_channels(&replacement);
     replacement.reverse_ready = true;
     assert(!reverse_b.reverse_ready && reverse_a.reverse_ready);
+    assert(reverse_b.removal_scheduled);
+    assert(!reverse_a.removal_scheduled && !replacement.removal_scheduled);
     assert(fcup_reverse_for_sender(&sender_b) == &replacement);
     select_owner(&raop, &sender_a);
     assert(fcup_reverse_for_sender(&sender_a) == &reverse_a);
@@ -765,6 +772,8 @@ int main(void) {
     assert(fcup_reverse_for_sender(&sender_b) == &replacement);
     assert(!fcup_reverse_for_sender(&sender_a));
     unsigned char mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1};
+    assert(fcup_peer_valid(peer_a, 4) && fcup_peer_valid(mapped, 16));
+    assert(!fcup_peer_valid(NULL, 4) && !fcup_peer_valid(peer_a, 0));
     assert(fcup_peer_equal(peer_a, 4, 0, mapped, 16, 0));
     unsigned char peer6[16] = {0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
     assert(fcup_peer_equal(peer6, 16, 2, peer6, 16, 2));
@@ -776,6 +785,46 @@ int main(void) {
         dispatch = source[source.index("int fcup_request(") :]
         self.assertIn("fcup_reverse_for_sender(conn)", dispatch)
         self.assertNotIn("httpd_get_connection_socket_by_type", dispatch)
+
+    def test_httpd_retirement_defers_only_the_matched_connection(self) -> None:
+        source = (self.source / "lib/httpd.c").read_text()
+        helper = _between(
+            source,
+            "void\nhttpd_schedule_connection_removal(",
+            "static THREAD_RETVAL\nhttpd_thread(",
+        )
+        self.run_code(
+            _C_HEADERS
+            + r"""
+typedef struct {
+    int connected;
+    void *user_data;
+    int pending_remove;
+} http_connection_t;
+typedef struct {
+    int max_connections;
+    int open_connections;
+    http_connection_t *connections;
+} httpd_t;
+"""
+            + helper
+            + r"""
+int main(void) {
+    int predecessor = 1, current = 2, other_sender = 3;
+    http_connection_t connections[3] = {
+        {.connected = 1, .user_data = &predecessor},
+        {.connected = 1, .user_data = &current},
+        {.connected = 1, .user_data = &other_sender},
+    };
+    httpd_t httpd = {.max_connections = 3, .open_connections = 3, .connections = connections};
+    httpd_schedule_connection_removal(&httpd, &predecessor);
+    assert(connections[0].pending_remove == 1 && connections[0].connected == 1);
+    assert(!connections[1].pending_remove && !connections[2].pending_remove);
+    assert(httpd.open_connections == 3);
+    return 0;
+}
+""",
+        )
 
     def test_fcup_pending_request_tracks_accepted_play_generation(self) -> None:
         source = (self.source / "lib/raop.c").read_text()
