@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 alex-mextner
 """Record the actual ARM64 ELF and GStreamer runtime installation closure."""
 
 from __future__ import annotations
@@ -23,6 +24,15 @@ PLUGINS = (
     "audioconvert",
     "audioresample",
     "mpegtsmux",
+    "urisourcebin",
+    "parsebin",
+    "souphttpsrc",
+    "hlsdemux2",
+    "qtdemux",
+    "tsdemux",
+    "queue",
+    "typefind",
+    "fakesink",
 )
 
 
@@ -79,6 +89,9 @@ def record() -> None:
         if match is None:
             message = "GStreamer plugin filename absent: " + name
             raise RuntimeError(message)
+        if name == "urisourcebin" and "parse-streams" not in listing:
+            message = "The URI source lacks encoded-stream parsing support"
+            raise RuntimeError(message)
         path = Path(match[1])
         linked, files = linked_files(path)
         dependencies.extend([path, *files])
@@ -88,7 +101,8 @@ def record() -> None:
             "ldd": linked,
         }
     owners = {package_owner(path) for path in dependencies}
-    owners.add("avahi-daemon")
+    # TLS modules and the trust store are runtime inputs beyond ELF dependencies.
+    owners.update({"avahi-daemon", "ca-certificates", "glib-networking"})
     _LOG.info("stage=package_receipt owners=%d plugins=%d", len(owners), len(plugins))
     packages = checked(
         ["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\n", *sorted(owners)]

@@ -70,7 +70,7 @@ jobs:
           printf '{"status":"started","deployable":false}\n' > "$UXPLAY_OUTPUT/receipt.json"
           apt-get update -qq
           apt-get install -y --no-install-recommends \
-            ca-certificates python3 build-essential cmake ninja-build pkg-config \
+            ca-certificates glib-networking python3 build-essential cmake ninja-build pkg-config \
             libssl-dev libplist-dev libglib2.0-dev libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev libavahi-compat-libdnssd-dev \
             libdbus-1-dev binutils util-linux dbus avahi-daemon patch ffmpeg \
@@ -158,7 +158,8 @@ jobs:
               if hashlib.sha256((tree / relative).read_bytes()).hexdigest() != expected:
                   raise ValueError("Inspected source digest mismatch: " + relative)
           patch_dir = Path("scripts/host/airplay")
-          for name in ("kodi_renderer.h", "kodi_renderer.cpp"):
+          for name in ("kodi_renderer.h", "kodi_renderer.cpp",
+                       "kodi_uri_policy.h", "kodi_uri_policy.cpp"):
               shutil.copy2(patch_dir / name, tree / name)
               shutil.copy2(patch_dir / name, output / name)
           patch_path = patch_dir / "uxplay-kodi.patch"
@@ -166,9 +167,9 @@ jobs:
           shutil.copy2(patch_path, output / patch_path.name)
           fixture = Path("tests/airplay/native_fixture.cpp").resolve()
           with (tree / "CMakeLists.txt").open("a") as fixture_build:
-              fixture_build.write('\nadd_executable(uxplay-kodi-fixture "' + str(fixture) + '" kodi_renderer.cpp)\n')
+              fixture_build.write('\nadd_executable(uxplay-kodi-fixture "' + str(fixture) + '" kodi_renderer.cpp kodi_uri_policy.cpp)\n')
               fixture_build.write('target_include_directories(uxplay-kodi-fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")\n')
-              fixture_build.write('target_link_libraries(uxplay-kodi-fixture renderers airplay)\n')
+              fixture_build.write('target_link_libraries(uxplay-kodi-fixture renderers airplay PkgConfig::GIO)\n')
               fixture_build.write('target_compile_definitions(uxplay-kodi-fixture PRIVATE HA_KODI_FIXTURE=1)\n')
               fixture_build.write('if(DBUS_FOUND)\n  target_link_libraries(uxplay-kodi-fixture ${DBUS_LIBRARY})\nendif()\n')
           (output / "source-manifest.json").write_bytes(manifest_path.read_bytes())
@@ -258,7 +259,9 @@ jobs:
           value.update(status="native-callback-contract-verified", deployable=False,
                        runtime_integration_implemented=True, native_callback_contract_verified=True,
                        aac_eld_decode_verified=True, native_to_http_verified=True,
-                       relay_process_contract_verified=True, actual_phone_ui_verified=False)
+                       relay_process_contract_verified=True, mirror_live_first_frame_verified=True,
+                       hls_lifecycle_verified=True,
+                       hls_native_to_http_verified=True, actual_phone_ui_verified=False)
           receipt.write_text(json.dumps(value, indent=2) + "\n")
           PY
       - name: Assemble complete native source and verification artifact

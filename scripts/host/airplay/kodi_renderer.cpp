@@ -2,9 +2,15 @@
 // Copyright (c) 2026 alex-mextner
 // A private, lazy H264-copy/AAC-LC transport. No display/audio sink or log control.
 #include "kodi_renderer.h"
+#include "kodi_uri_policy.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <thread>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -26,20 +32,35 @@ const size_t KODI_MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const size_t KODI_MAX_TS_PAYLOAD = 320 * 188;
 const size_t KODI_MAX_PARAMETER_SET = 65536;
 const unsigned int KODI_MAX_PIPELINE_RECOVERIES = 2;
+// Host activation allows 120s; retain the clip through Kodi's first GET.
+const unsigned int KODI_SUBSCRIBER_TIMEOUT_SECONDS = 150;
 std::mutex state_lock;
 std::mutex transport_lock;
 int transport_fd = -1;
 
 struct Output {
     uint64_t session = 0;
-    unsigned char audio_ct = 0;
+    std::atomic<unsigned char> audio_ct {0};
     std::atomic<bool> keyframe {false};
     std::atomic<bool> paused {false};
     std::atomic<bool> failed {false};
-    // started and ended are serialized with all socket messages.
-    bool started = false;
-    bool ended = false;
+    // Socket writes are serialized; the active URI worker observes lifecycle.
+    std::atomic<bool> started {false}, ended {false}, end_sent {false};
+    std::atomic<bool> cancelled {false}, eos {false}, ready {false};
+    std::atomic<bool> priming {false}, skip_preroll {false}, subscribed {false};
+    bool hls = false;
+    int wake_fd = -1;
+    GstElement *pipeline = nullptr;  // borrowed until streaming threads stop
+    GstElement *mux = nullptr;
+    std::mutex branch_lock, control_lock;
+    bool video_linked = false, audio_linked = false;
+    int pmt_pid = -1, video_pid = -1;
+    double start_position = 0;
+    std::vector<unsigned char> bootstrap;
+    ~Output() { if (wake_fd >= 0) close(wake_fd); }
 };
+
+void wake_output(Output *out);
 
 struct Media {
     GstElement *pipeline = nullptr;
@@ -47,6 +68,8 @@ struct Media {
     GstElement *audio = nullptr;
     GstElement *sink = nullptr;
     GstBus *bus = nullptr;
+    GstElement *uri_source = nullptr;
+    std::thread uri_worker;
     std::unique_ptr<Output> output;
     uint64_t origin = 0;
     uint64_t last_video = 0;
@@ -62,6 +85,10 @@ unsigned char audio_ct = 0;
 unsigned short audio_samples = 0;
 unsigned int pipeline_failures = 0;
 std::vector<unsigned char> sps, pps;
+std::string hls_uri;
+bool hls_terminal = false;
+bool retired_uri = false;
+uint64_t retired_uri_session = 0;
 
 bool private_socket(const char *path) {
     struct stat info {};
@@ -100,15 +127,37 @@ bool send_packet(const void *data, size_t length) {
     return false;
 }
 
+
+bool send_bootstrap_packet(Output *out, const void *data, size_t length,
+                          std::chrono::steady_clock::time_point deadline) {
+    while (!out->cancelled && transport_fd >= 0) {
+        if (send(transport_fd, data, length, MSG_NOSIGNAL | MSG_DONTWAIT)
+                == static_cast<ssize_t>(length)) return true;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) break;
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) break;
+        // Only startup's retained prefix may wait. The finite poll also bounds
+        // cancellation latency without consuming the URI worker's wake event.
+        pollfd writable {transport_fd, POLLOUT, 0};
+        const int ready = poll(&writable, 1, static_cast<int>(std::min<int64_t>(remaining, 100)));
+        if (ready < 0 && errno != EINTR) break;
+        if (writable.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+    }
+    if (!out->cancelled) close_transport();
+    return false;
+}
+
 bool send_event(Output *out, const char *event) {
     char message[256];
     int length;
     if (strcmp(event, "start") == 0) {
         length = snprintf(message, sizeof(message),
             "J{\"event\":\"start\",\"protocol\":1,\"session\":\"%016llx\","
-            "\"video_codec\":\"h264\",\"audio_codec\":\"%s\",\"audio_input_ct\":%u}",
+            "\"video_codec\":\"h264\",\"audio_codec\":\"%s\",\"audio_input_ct\":%u,\"await_subscriber\":%s}",
             static_cast<unsigned long long>(out->session),
-            out->audio_ct ? "aac" : "none", static_cast<unsigned>(out->audio_ct));
+            out->audio_ct.load() ? "aac" : "none", static_cast<unsigned>(out->audio_ct.load()),
+            out->hls ? "true" : "false");
     } else {
         length = snprintf(message, sizeof(message),
             "J{\"event\":\"%s\",\"protocol\":1,\"session\":\"%016llx\"}",
@@ -118,11 +167,24 @@ bool send_event(Output *out, const char *event) {
         && send_packet(message, static_cast<size_t>(length));
 }
 
-void end_output(Output *out) {
+void end_output(Output *out, bool force = false) {
     if (!out) return;
     std::lock_guard<std::mutex> guard(transport_lock);
-    if (out->started && !out->ended) send_event(out, "end");
+    if (out->started && !out->end_sent && (!out->ended || force)) {
+        send_event(out, "end");
+        out->end_sent = true;
+    }
     out->ended = true;
+}
+
+void cancel_retired_uri() {
+    if (!retired_uri) return;
+    Output out;
+    out.session = retired_uri_session;
+    out.started = true;
+    out.ended = true;
+    end_output(&out, true);
+    retired_uri = false;
 }
 
 bool valid_ts(const unsigned char *data, size_t size) {
@@ -133,14 +195,75 @@ bool valid_ts(const unsigned char *data, size_t size) {
     return true;
 }
 
-bool output_ts(Output *out, const unsigned char *data, size_t size) {
-    if (!valid_ts(data, size)) return false;
-    std::lock_guard<std::mutex> guard(transport_lock);
-    if (out->ended || out->failed || out->paused || !out->keyframe) return true;
-    if (!out->started) {
-        if (!send_event(out, "start")) return false;
-        out->started = true;
+
+
+struct TsPacket {
+    unsigned pid;
+    size_t payload;
+    bool start, random_access;
+};
+
+bool ts_packet(const unsigned char *packet, TsPacket *result) {
+    result->pid = ((packet[1] & 0x1f) << 8) | packet[2];
+    result->start = (packet[1] & 0x40) != 0;
+    result->random_access = false;
+    result->payload = 4;
+    const unsigned control = (packet[3] >> 4) & 3;
+    if (control & 2) {
+        const unsigned length = packet[4];
+        if (length > 182) return false;
+        result->random_access = length && (packet[5] & 0x40);
+        result->payload += 1 + length;
     }
+    return (control & 1) && result->payload < 188;
+}
+
+void uri_pat(Output *out, const unsigned char *section, size_t length) {
+    for (size_t i = 8; i + 4 <= length - 4; i += 4) {
+        if (section[i] || section[i+1]) {
+            out->pmt_pid = ((section[i+2] & 0x1f) << 8) | section[i+3];
+            return;
+        }
+    }
+}
+
+void uri_pmt(Output *out, const unsigned char *section, size_t length) {
+    size_t i = 12 + (((section[10] & 0x0f) << 8) | section[11]);
+    while (i + 5 <= length - 4) {
+        if (section[i] == 0x1b)
+            out->video_pid = ((section[i+1] & 0x1f) << 8) | section[i+2];
+        i += 5 + (((section[i+3] & 0x0f) << 8) | section[i+4]);
+    }
+}
+
+void uri_tables(Output *out, const unsigned char *packet, const TsPacket &shape) {
+    if (!shape.start) return;
+    if (shape.pid && shape.pid != static_cast<unsigned>(out->pmt_pid)) return;
+    const size_t payload = shape.payload + 1 + packet[shape.payload];
+    if (payload + 12 > 188) return;
+    const unsigned char *section = packet + payload;
+    const size_t length = 3 + (((section[1] & 0x0f) << 8) | section[2]);
+    if (length < 12 || payload + length > 188) return;
+    if (!shape.pid && section[0] == 0) uri_pat(out, section, length);
+    else if (section[0] == 2) uri_pmt(out, section, length);
+}
+
+// This inspects our own two-track mux output, whose PAT/PMT fit one packet.
+bool uri_joinable(Output *out, const unsigned char *data, size_t size) {
+    bool rap = false;
+    for (size_t offset = 0; offset < size; offset += 188) {
+        const unsigned char *packet = data + offset;
+        TsPacket shape;
+        if (!ts_packet(packet, &shape)) continue;
+        uri_tables(out, packet, shape);
+        if (shape.pid == static_cast<unsigned>(out->video_pid) &&
+                shape.start && shape.random_access) rap = true;
+    }
+    return rap && out->keyframe;
+}
+
+bool send_ts(Output *out, const unsigned char *data, size_t size, bool bootstrap = false) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     std::vector<unsigned char> packet(9 + std::min(size, KODI_MAX_TS_PAYLOAD));
     packet[0] = 'T';
     for (size_t i = 0; i < 8; ++i)
@@ -148,15 +271,59 @@ bool output_ts(Output *out, const unsigned char *data, size_t size) {
     for (size_t offset = 0; offset < size; offset += KODI_MAX_TS_PAYLOAD) {
         const size_t count = std::min(size - offset, KODI_MAX_TS_PAYLOAD);
         memcpy(packet.data() + 9, data + offset, count);
-        if (!send_packet(packet.data(), count + 9)) return false;
+        const bool sent = bootstrap ?
+            send_bootstrap_packet(out, packet.data(), count + 9, deadline) :
+            send_packet(packet.data(), count + 9);
+        if (!sent) return false;
     }
     return true;
+}
+
+bool bootstrap_ts(Output *out, const unsigned char **data, size_t *size,
+                  std::vector<unsigned char> *prefix) {
+    if (out->bootstrap.size() + *size > KODI_MAX_INPUT_BYTES) return false;
+    out->bootstrap.insert(out->bootstrap.end(), *data, *data + *size);
+    if (!uri_joinable(out, *data, *size)) {
+        *size = 0;
+        return true;
+    }
+    prefix->swap(out->bootstrap);
+    *data = prefix->data();
+    *size = prefix->size();
+    return true;
+}
+
+bool begin_output(Output *out) {
+    if (out->started) return true;
+    if (!send_event(out, "start")) return false;
+    out->started = true;
+    if (out->hls) wake_output(out);
+    return true;
+}
+
+bool output_ts(Output *out, const unsigned char *data, size_t size, bool preroll = false) {
+    if (!valid_ts(data, size)) return false;
+    std::lock_guard<std::mutex> guard(transport_lock);
+    if (out->cancelled || out->ended || out->failed) return true;
+    if (!out->hls && (out->paused && !preroll)) return true;
+    const bool initial = !out->started;
+    std::vector<unsigned char> prefix;
+    if (out->hls && initial && !bootstrap_ts(out, &data, &size, &prefix)) return false;
+    if (!size || !out->keyframe) return true;
+    if (!begin_output(out)) return false;
+    if (!send_ts(out, data, size, initial && out->hls)) return false;
+    // Admit first TS before applying controls to that session.
+    return !initial || !out->hls || !out->paused || send_event(out, "pause");
 }
 
 GstFlowReturn new_sample(GstAppSink *sink, gpointer opaque) {
     Output *out = static_cast<Output *>(opaque);
     GstSample *sample = gst_app_sink_pull_sample(sink);
     if (!sample) return GST_FLOW_EOS;
+    if (out->skip_preroll.exchange(false)) {
+        gst_sample_unref(sample);
+        return GST_FLOW_OK;
+    }
     GstBuffer *buffer = gst_sample_get_buffer(sample);
     GstMapInfo map {};
     bool okay = buffer && gst_buffer_map(buffer, &map, GST_MAP_READ);
@@ -218,32 +385,86 @@ GstPadProbeReturn parsed_video(GstPad *pad, GstPadProbeInfo *info, gpointer opaq
     return GST_PAD_PROBE_OK;
 }
 
+void wake_output(Output *out) {
+    if (out->wake_fd < 0) return;
+    uint64_t one = 1;
+    (void) write(out->wake_fd, &one, sizeof(one));
+}
+
+void fail_output(Output *out, const char *stage) {
+    out->failed = true;
+    end_output(out);
+    wake_output(out);
+    g_printerr("stage=kodi_media_failure reason=%s\n", stage);
+}
+
+void log_pipeline_error(GstMessage *message) {
+    GError *error = nullptr;
+    gst_message_parse_error(message, &error, nullptr);
+    const char *factory_name = "unknown";
+    if (GST_IS_ELEMENT(GST_MESSAGE_SRC(message))) {
+        GstElementFactory *factory = gst_element_get_factory(GST_ELEMENT(GST_MESSAGE_SRC(message)));
+        if (factory) factory_name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory));
+    }
+    // Error text/debug can contain signed media URLs or credentials.
+    g_printerr("stage=kodi_media_error domain=%s code=%d factory=%s\n",
+        error ? g_quark_to_string(error->domain) : "unknown",
+        error ? error->code : 0, factory_name);
+    if (error) g_error_free(error);
+}
+
+void uri_eof(Output *out) {
+    out->eos = true;
+    {
+        std::lock_guard<std::mutex> guard(transport_lock);
+        if (out->started && !out->ended) send_event(out, "eof");
+        out->ended = true;
+    }
+    wake_output(out);
+}
+
 GstBusSyncReply bus_message(GstBus *, GstMessage *message, gpointer opaque) {
     Output *out = static_cast<Output *>(opaque);
     if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR) {
-        out->failed = true;
-        end_output(out);
-        g_printerr("Kodi media pipeline rejected received media\n");
+        log_pipeline_error(message);
+        fail_output(out, "pipeline_error");
     }
-    // No bus polling thread, and no accumulating state-change messages.
-    if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS) return GST_BUS_PASS;
+    if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS) {
+        if (!out->hls) return GST_BUS_PASS;
+        uri_eof(out);
+    }
     gst_message_unref(message);
     return GST_BUS_DROP;
 }
 
-void stop_media() {
+void stop_media(bool cancel = false) {
     if (!media.pipeline) return;
+    if (media.output->hls) {
+        media.output->cancelled = true;
+        wake_output(media.output.get());
+        {
+            std::lock_guard<std::mutex> guard(media.output->control_lock);
+            gst_element_set_state(media.pipeline, GST_STATE_NULL);
+        }
+        if (media.uri_worker.joinable()) media.uri_worker.join();
+    }
     if (media.video) gst_app_src_end_of_stream(GST_APP_SRC(media.video));
     if (media.audio) gst_app_src_end_of_stream(GST_APP_SRC(media.audio));
-    GstMessage *message = gst_bus_timed_pop_filtered(media.bus, 500 * GST_MSECOND,
-                                                     GST_MESSAGE_EOS);
+    GstMessage *message = media.output->hls ? nullptr :
+        gst_bus_timed_pop_filtered(media.bus, 500 * GST_MSECOND, GST_MESSAGE_EOS);
     if (message) gst_message_unref(message);
     gst_element_set_state(media.pipeline, GST_STATE_NULL);
-    end_output(media.output.get());
+    if (media.output->hls && media.output->started && media.output->eos &&
+            !cancel && !media.output->end_sent) {
+        retired_uri_session = media.output->session;
+        retired_uri = true;
+    }
+    end_output(media.output.get(), cancel);
     gst_bus_set_sync_handler(media.bus, nullptr, nullptr, nullptr);
     if (media.video) gst_object_unref(media.video);
     if (media.audio) gst_object_unref(media.audio);
     if (media.sink) gst_object_unref(media.sink);
+    if (media.uri_source) gst_object_unref(media.uri_source);
     gst_object_unref(media.bus);
     gst_object_unref(media.pipeline);
     media = Media();
@@ -303,7 +524,8 @@ bool create_pipeline(uint64_t timestamp) {
     GstElement *pipeline = gst_parse_launch(launch.c_str(), &error);
     if (error || !pipeline) {
         if (error) {
-            g_printerr("Kodi mux creation failed: %s\n", error->message);
+            g_printerr("stage=kodi_mux_create_error domain=%s code=%d\n",
+                       g_quark_to_string(error->domain), error->code);
             g_error_free(error);
         }
         if (pipeline) gst_object_unref(pipeline);
@@ -316,9 +538,9 @@ bool create_pipeline(uint64_t timestamp) {
     media.audio = gst_bin_get_by_name(GST_BIN(pipeline), "audio_src");
     media.sink = gst_bin_get_by_name(GST_BIN(pipeline), "output");
     media.bus = gst_element_get_bus(pipeline);
-    GstElement *mux = gst_bin_get_by_name(GST_BIN(pipeline), "mux");
-    gst_aggregator_set_ignore_inactive_pads(GST_AGGREGATOR(mux), TRUE);
-    gst_object_unref(mux);
+    // GstBaseTsMux (1.26) only skips empty pads on an aggregate timeout.
+    // Keep its normal live-clock path: GstAggregator's inactive-pad fast path
+    // passes timeout=false while the mux still waits for the unused audio pad.
     set_caps(media.video, "video/x-h264,stream-format=byte-stream,alignment=au");
     set_audio_caps(true);
     GstElement *parser = gst_bin_get_by_name(GST_BIN(pipeline), "parser");
@@ -333,6 +555,344 @@ bool create_pipeline(uint64_t timestamp) {
         stop_media();
         return false;
     }
+    return true;
+}
+
+
+GstFlowReturn new_preroll(GstAppSink *sink, gpointer opaque) {
+    Output *out = static_cast<Output *>(opaque);
+    GstSample *sample = gst_app_sink_pull_preroll(sink);
+    if (!sample) return GST_FLOW_EOS;
+    if (out->priming || out->cancelled) {
+        gst_sample_unref(sample);
+        return GST_FLOW_OK;
+    }
+    GstBuffer *buffer = gst_sample_get_buffer(sample);
+    GstMapInfo map {};
+    bool okay = buffer && gst_buffer_map(buffer, &map, GST_MAP_READ);
+    if (okay) {
+        okay = output_ts(out, map.data, map.size, true);
+        gst_buffer_unmap(buffer, &map);
+    }
+    // Appsink repeats this preroll as its first PLAYING sample.
+    if (okay) out->skip_preroll = true;
+    gst_sample_unref(sample);
+    if (!okay) fail_output(out, "preroll_transport");
+    return okay ? GST_FLOW_OK : GST_FLOW_ERROR;
+}
+
+void uri_source_setup(GstElement *, GstElement *source, gpointer) {
+    GObjectClass *klass = G_OBJECT_GET_CLASS(source);
+    if (g_object_class_find_property(klass, "timeout"))
+        g_object_set(source, "timeout", 5u, nullptr);
+    if (g_object_class_find_property(klass, "retries"))
+        g_object_set(source, "retries", 0, nullptr);
+}
+
+enum UriStream { URI_UNSUPPORTED, URI_VIDEO, URI_AUDIO, URI_DRAIN };
+
+UriStream uri_stream(GstPad *pad) {
+    GstCaps *caps = gst_pad_get_current_caps(pad);
+    if (!caps) caps = gst_pad_query_caps(pad, nullptr);
+    if (!caps) return URI_UNSUPPORTED;
+    if (gst_caps_is_empty(caps) || gst_caps_is_any(caps)) {
+        gst_caps_unref(caps);
+        return URI_UNSUPPORTED;
+    }
+    const GstStructure *shape = gst_caps_get_structure(caps, 0);
+    const char *type = gst_structure_get_name(shape);
+    int mpegversion = 0;
+    gst_structure_get_int(shape, "mpegversion", &mpegversion);
+    UriStream result = URI_DRAIN;
+    if (strcmp(type, "video/x-h264") == 0) result = URI_VIDEO;
+    else if (strcmp(type, "audio/mpeg") == 0 && mpegversion == 4) result = URI_AUDIO;
+    else if (g_str_has_prefix(type, "video/") || g_str_has_prefix(type, "audio/"))
+        result = URI_UNSUPPORTED;
+    gst_caps_unref(caps);
+    return result;
+}
+
+const char *uri_branch_description(UriStream kind) {
+    switch (kind) {
+    case URI_VIDEO:
+        return "queue max-size-bytes=2097152 max-size-time=2000000000 max-size-buffers=0 "
+               "! h264parse name=uri_h264_parser config-interval=-1 "
+               "! capsfilter caps=\"video/x-h264,stream-format=byte-stream,alignment=au\"";
+    case URI_AUDIO:
+        return "queue max-size-bytes=1048576 max-size-time=2000000000 max-size-buffers=0 "
+               "! aacparse ! capsfilter caps=\"audio/mpeg,mpegversion=4,profile=lc,stream-format=adts\"";
+    default:
+        return "queue max-size-bytes=65536 max-size-time=0 max-size-buffers=4 "
+               "! fakesink sync=false async=false";
+    }
+}
+
+GstElement *uri_branch(Output *out, UriStream kind) {
+    GError *error = nullptr;
+    GstElement *branch = gst_parse_bin_from_description(uri_branch_description(kind), TRUE, &error);
+    if (!branch || error) {
+        if (error) g_error_free(error);
+        if (branch) gst_object_unref(branch);
+        return nullptr;
+    }
+    if (!gst_bin_add(GST_BIN(out->pipeline), branch)) {
+        gst_object_unref(branch);
+        return nullptr;
+    }
+    if (kind != URI_DRAIN && !gst_element_link(branch, out->mux)) return nullptr;
+    return branch;
+}
+
+void uri_video_probe(Output *out, GstElement *branch) {
+    GstElement *parser = gst_bin_get_by_name(GST_BIN(branch), "uri_h264_parser");
+    GstPad *parsed = gst_element_get_static_pad(parser, "src");
+    gst_pad_add_probe(parsed, GST_PAD_PROBE_TYPE_BUFFER, parsed_video, out, nullptr);
+    gst_object_unref(parsed);
+    gst_object_unref(parser);
+    out->video_linked = true;
+}
+
+void uri_pad_added(GstElement *, GstPad *pad, gpointer opaque) {
+    Output *out = static_cast<Output *>(opaque);
+    std::lock_guard<std::mutex> guard(out->branch_lock);
+    if (out->cancelled || out->failed) return;
+    UriStream kind = uri_stream(pad);
+    if (kind == URI_UNSUPPORTED) {
+        fail_output(out, "unsupported_codec");
+        return;
+    }
+    if (kind == URI_VIDEO && out->video_linked) kind = URI_DRAIN;
+    if (kind == URI_AUDIO && out->audio_linked) kind = URI_DRAIN;
+    GstElement *branch = uri_branch(out, kind);
+    if (!branch) {
+        fail_output(out, "stream_branch");
+        return;
+    }
+    if (kind == URI_VIDEO) uri_video_probe(out, branch);
+    if (kind == URI_AUDIO) {
+        out->audio_linked = true;
+        out->audio_ct = 4;
+    }
+    GstPad *sink = gst_element_get_static_pad(branch, "sink");
+    const bool linked = sink && gst_pad_link(pad, sink) == GST_PAD_LINK_OK;
+    if (sink) gst_object_unref(sink);
+    if (!linked || !gst_element_sync_state_with_parent(branch))
+        fail_output(out, "stream_source_link");
+}
+
+bool uri_active(Output *out) {
+    return !out->cancelled && !out->failed && !out->eos;
+}
+
+int remaining_ms(const std::chrono::steady_clock::time_point &deadline) {
+    const auto count = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now()).count();
+    return count > 0 ? static_cast<int>(count) : 0;
+}
+
+void drain_wake(Output *out) {
+    uint64_t value;
+    (void) read(out->wake_fd, &value, sizeof(value));
+}
+
+bool uri_wait_wake(Output *out, int timeout) {
+    pollfd wake {out->wake_fd, POLLIN, 0};
+    const int result = poll(&wake, 1, timeout);
+    if (result < 0 && errno == EINTR) return true;
+    if (result <= 0 || !(wake.revents & POLLIN)) return false;
+    drain_wake(out);
+    return true;
+}
+
+int uri_poll_feedback(Output *out, int fd, int timeout) {
+    pollfd descriptors[2] = {{fd, POLLIN, 0}, {out->wake_fd, POLLIN, 0}};
+    const int count = poll(descriptors, 2, timeout);
+    if (count < 0 && errno == EINTR) return 0;
+    if (count <= 0) return -1;
+    if (descriptors[1].revents) drain_wake(out);
+    if (!uri_active(out)) return -1;
+    if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+    return (descriptors[0].revents & POLLIN) ? 1 : 0;
+}
+
+int uri_feedback(int fd, const char *expected, size_t expected_length) {
+    std::lock_guard<std::mutex> guard(transport_lock);
+    if (fd != transport_fd) return -1;
+    char packet[256];
+    const ssize_t length = recv(fd, packet, sizeof(packet), MSG_DONTWAIT | MSG_TRUNC);
+    if (length < 0 && (errno == EINTR || errno == EAGAIN)) return 0;
+    if (length <= 0) return -1;
+    return static_cast<size_t>(length) == expected_length &&
+        memcmp(packet, expected, expected_length) == 0 ? 1 : 0;
+}
+
+bool uri_wait_subscriber(Output *out) {
+    char expected[128];
+    const int length = snprintf(expected, sizeof(expected),
+        "J{\"protocol\":1,\"event\":\"subscribed\",\"session\":\"%016llx\"}",
+        static_cast<unsigned long long>(out->session));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(KODI_SUBSCRIBER_TIMEOUT_SECONDS);
+    while (uri_active(out)) {
+        int fd;
+        { std::lock_guard<std::mutex> guard(transport_lock); fd = transport_fd; }
+        const int remaining = remaining_ms(deadline);
+        if (fd < 0 || !remaining) return false;
+        const int readable = uri_poll_feedback(out, fd, remaining);
+        if (readable < 0) return false;
+        if (!readable) continue;
+        const int accepted = uri_feedback(fd, expected, static_cast<size_t>(length));
+        if (accepted) return accepted > 0;
+    }
+    return false;
+}
+
+bool uri_set_state(Output *out, GstState state) {
+    std::lock_guard<std::mutex> guard(out->control_lock);
+    if (!uri_active(out)) return false;
+    return gst_element_set_state(out->pipeline, state) != GST_STATE_CHANGE_FAILURE;
+}
+
+void uri_state(Output *out) {
+    std::lock_guard<std::mutex> guard(out->control_lock);
+    if (!uri_active(out)) return;
+    gst_element_set_state(out->pipeline,
+        out->subscribed && !out->paused ? GST_STATE_PLAYING : GST_STATE_PAUSED);
+}
+
+bool uri_paused(Output *out) {
+    GstState state;
+    const GstStateChangeReturn result = gst_element_get_state(
+        out->pipeline, &state, nullptr, 8 * GST_SECOND);
+    return result != GST_STATE_CHANGE_FAILURE && result != GST_STATE_CHANGE_ASYNC &&
+        state == GST_STATE_PAUSED;
+}
+
+bool uri_complete_bootstrap(Output *out) {
+    if (out->started) return true;
+    // Retain a bounded joinable prefix, then stop the source clock again.
+    if (!uri_set_state(out, GST_STATE_PLAYING)) return false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (!out->started && uri_active(out)) {
+        const int remaining = remaining_ms(deadline);
+        if (!remaining || !uri_wait_wake(out, remaining)) return false;
+    }
+    if (!uri_set_state(out, GST_STATE_PAUSED)) return false;
+    return uri_paused(out) && out->started;
+}
+
+bool uri_preroll(Output *out, double start_position) {
+    if (!uri_paused(out)) {
+        if (uri_active(out)) fail_output(out, "preroll_timeout");
+        return false;
+    }
+    if (!uri_active(out)) return false;
+    if (start_position <= 0) return true;
+    // Suppress the initial zero-position preroll; seek owns this fresh nonce.
+    out->priming = false;
+    if (!gst_element_seek_simple(out->pipeline, GST_FORMAT_TIME,
+            static_cast<GstSeekFlags>(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT),
+            static_cast<gint64>(start_position * GST_SECOND))) {
+        fail_output(out, "seek_unavailable");
+        return false;
+    }
+    if (!uri_paused(out)) {
+        if (uri_active(out)) fail_output(out, "seek_preroll_timeout");
+        return false;
+    }
+    return uri_active(out);
+}
+
+void uri_play_subscriber(Output *out) {
+    if (!uri_wait_subscriber(out)) {
+        if (uri_active(out)) fail_output(out, "subscriber_timeout");
+        return;
+    }
+    out->subscribed = true;
+    uri_state(out);
+    while (uri_active(out)) {
+        if (!uri_wait_wake(out, -1)) {
+            fail_output(out, "subscriber_lifetime");
+            return;
+        }
+    }
+}
+
+void uri_worker(Output *out, double start_position) {
+    bool ready = uri_preroll(out, start_position);
+    if (ready && uri_active(out)) {
+        ready = uri_complete_bootstrap(out);
+        if (!ready && uri_active(out)) fail_output(out, "bootstrap_timeout");
+    }
+    if (ready && uri_active(out)) {
+        out->ready = true;
+        uri_play_subscriber(out);
+    }
+    std::lock_guard<std::mutex> guard(out->control_lock);
+    gst_element_set_state(out->pipeline, GST_STATE_NULL);
+}
+
+void uri_element_added(GstBin *, GstBin *, GstElement *element, gpointer opaque) {
+    if (kodi_uri_element_allowed(element)) return;
+    // The bin has just acquired this child and has not activated it. In
+    // particular, do not let legacy adaptive demuxers start a private fetcher.
+    gst_element_set_locked_state(element, TRUE);
+    fail_output(static_cast<Output *>(opaque), "uri_element_rejected");
+}
+
+bool create_uri_pipeline(const char *uri, double start_position) {
+    GError *error = nullptr;
+    if (!gst_init_check(nullptr, nullptr, &error)) {
+        if (error) g_error_free(error);
+        return false;
+    }
+    if (!kodi_uri_policy_init()) {
+        g_printerr("stage=kodi_media_failure reason=uri_policy_unavailable\n");
+        return false;
+    }
+    std::unique_ptr<Output> out(new Output());
+    if (getrandom(&out->session, sizeof(out->session), 0) != sizeof(out->session))
+        return false;
+    out->hls = true;
+    out->paused = paused;
+    out->priming = start_position > 0;
+    out->start_position = start_position;
+    out->wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (out->wake_fd < 0) return false;
+    const char *launch =
+        "mpegtsmux name=mux alignment=7 pat-interval=9000 pmt-interval=9000 "
+        "! appsink name=output emit-signals=true sync=true max-buffers=8";
+    GstElement *pipeline = gst_parse_launch(launch, &error);
+    GstElement *source = gst_element_factory_make("urisourcebin", "uri_source");
+    if (!pipeline || error || !source) {
+        if (error) g_error_free(error);
+        if (pipeline) gst_object_unref(pipeline);
+        if (source) gst_object_unref(source);
+        return false;
+    }
+    media.pipeline = pipeline;
+    media.output = std::move(out);
+    media.sink = gst_bin_get_by_name(GST_BIN(pipeline), "output");
+    media.bus = gst_element_get_bus(pipeline);
+    g_signal_connect(pipeline, "deep-element-added", G_CALLBACK(uri_element_added),
+                     media.output.get());
+    gst_bin_add(GST_BIN(pipeline), source);
+    media.uri_source = GST_ELEMENT(gst_object_ref(source));
+    media.output->pipeline = pipeline;
+    media.output->mux = gst_bin_get_by_name(GST_BIN(pipeline), "mux");
+    g_object_set(source, "uri", uri, "parse-streams", TRUE,
+        "buffer-size", 2097152, "buffer-duration", static_cast<gint64>(2 * GST_SECOND),
+        "use-buffering", TRUE, nullptr);
+    g_signal_connect(source, "source-setup", G_CALLBACK(uri_source_setup), media.output.get());
+    g_signal_connect(source, "pad-added", G_CALLBACK(uri_pad_added), media.output.get());
+    g_signal_connect(media.sink, "new-preroll", G_CALLBACK(new_preroll), media.output.get());
+    g_signal_connect(media.sink, "new-sample", G_CALLBACK(new_sample), media.output.get());
+    gst_bus_set_sync_handler(media.bus, bus_message, media.output.get(), nullptr);
+    gst_object_unref(media.output->mux); // pipeline retains the borrowed reference
+    if (gst_element_set_state(pipeline, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE) {
+        stop_media();
+        return false;
+    }
+    media.uri_worker = std::thread(uri_worker, media.output.get(), start_position);
     return true;
 }
 
@@ -397,7 +957,8 @@ void change_pause(bool value) {
 
 int kodi_renderer_init(const char *socket_path) {
     std::lock_guard<std::mutex> state_guard(state_lock);
-    stop_media();
+    stop_media(true);
+    cancel_retired_uri();
     std::lock_guard<std::mutex> guard(transport_lock);
     close_transport();
     sockaddr_un address {};
@@ -426,6 +987,7 @@ int kodi_renderer_init(const char *socket_path) {
 
 void kodi_renderer_audio_format(unsigned char compression, unsigned short samples) {
     std::lock_guard<std::mutex> guard(state_lock);
+    if (media.output && media.output->hls) return;
     const unsigned char supported = compression == 4 || compression == 8 ? compression : 0;
     // Initial audio SETUP may follow video. Only replacing an existing format
     // needs a new decoder/session; unknown -> supported keeps the video GOP.
@@ -436,8 +998,14 @@ void kodi_renderer_audio_format(unsigned char compression, unsigned short sample
 
 int kodi_renderer_video_codec(bool h264) {
     std::lock_guard<std::mutex> guard(state_lock);
-    if (h264 && video_allowed) return 0;
-    stop_media();
+    // Codec negotiation alone cannot supersede an active URI session.
+    if (media.output && media.output->hls && !media.output->eos && !media.output->failed)
+        return h264 ? 0 : -1;
+    if (h264 && video_allowed && !(media.output && media.output->hls)) return 0;
+    hls_uri.clear();
+    hls_terminal = false;
+    stop_media(true);
+    cancel_retired_uri();
     video_allowed = h264;
     waiting_keyframe = true;
     paused = false;
@@ -490,30 +1058,159 @@ void kodi_renderer_audio(const unsigned char *data, int length, uint64_t timesta
 
 void kodi_renderer_pause() {
     std::lock_guard<std::mutex> guard(state_lock);
+    if (media.output && media.output->hls) return;
     change_pause(true);
 }
 
 void kodi_renderer_resume() {
     std::lock_guard<std::mutex> guard(state_lock);
+    if (media.output && media.output->hls) return;
     waiting_keyframe = true;
     change_pause(false);
 }
 
 void kodi_renderer_flush() {
     std::lock_guard<std::mutex> guard(state_lock);
+    if (media.output && media.output->hls) return;
     // A flush is not an ownership release. Resume only from the next IDR.
     waiting_keyframe = true;
 }
 
 void kodi_renderer_end() {
     std::lock_guard<std::mutex> guard(state_lock);
-    stop_media();
+    stop_media(true);
+    cancel_retired_uri();
     video_allowed = false;
     pipeline_failures = 0;
+    hls_uri.clear();
+    hls_terminal = true;
     audio_ct = 0;
     paused = false;
     sps.clear();
     pps.clear();
+}
+
+
+void kodi_renderer_mirror_end() {
+    std::lock_guard<std::mutex> guard(state_lock);
+    // Late RTP teardown during the AirPlay handover belongs to the old mirror.
+    if (media.output && media.output->hls) return;
+    stop_media();
+    pipeline_failures = 0;
+    video_allowed = false;
+    paused = false;
+    audio_ct = 0;
+    audio_samples = 0;
+    waiting_keyframe = true;
+    sps.clear();
+    pps.clear();
+}
+
+bool kodi_renderer_hls_play(const char *uri, double position) {
+    if (!uri || strlen(uri) > 16384 || strpbrk(uri, "\r\n") ||
+            !(g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://")) ||
+            !std::isfinite(position) || position < 0 || position > 7 * 86400)
+        return false;
+    std::lock_guard<std::mutex> guard(state_lock);
+    stop_media(true);
+    cancel_retired_uri();
+    video_allowed = false;
+    paused = false;
+    // URI playback has its own encoded caps; retire the prior mirror format.
+    audio_ct = 0;
+    audio_samples = 0;
+    hls_terminal = false;
+    hls_uri = uri;
+    if (!transport_available() || !create_uri_pipeline(uri, position)) {
+        hls_terminal = true;
+        return false;
+    }
+    return true;
+}
+
+void kodi_renderer_hls_seek(double position) {
+    if (!std::isfinite(position) || position < 0 || position > 7 * 86400) return;
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (!media.output || !media.output->hls || hls_uri.empty()) return;
+    stop_media(true);
+    cancel_retired_uri();
+    hls_terminal = !create_uri_pipeline(hls_uri.c_str(), position);
+}
+
+void kodi_renderer_hls_rate(double rate) {
+    if (rate != 0.0 && rate != 1.0) return;
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (!media.output || !media.output->hls) return;
+    change_pause(rate == 0.0);
+    if (media.output->ready) uri_state(media.output.get());
+}
+
+void kodi_renderer_hls_cleanup() {
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (media.output && !media.output->hls) return;
+    // Playback-info terminal cleanup must leave already emitted EOF drainable.
+    stop_media();
+    hls_uri.clear();
+    hls_terminal = true;
+    paused = false;
+}
+
+void kodi_renderer_hls_stop() {
+    std::lock_guard<std::mutex> guard(state_lock);
+    if (media.output && !media.output->hls) return;
+    stop_media(true);
+    cancel_retired_uri();
+    hls_uri.clear();
+    hls_terminal = true;
+    paused = false;
+}
+
+
+double uri_time(GstElement *pipeline, bool position, double fallback) {
+    gint64 value = 0;
+    const gboolean valid = position ?
+        gst_element_query_position(pipeline, GST_FORMAT_TIME, &value) :
+        gst_element_query_duration(pipeline, GST_FORMAT_TIME, &value);
+    return valid && value >= 0 ? static_cast<double>(value) / GST_SECOND : fallback;
+}
+
+void uri_seek_range(GstElement *pipeline, KodiPlaybackInfo *info) {
+    GstQuery *query = gst_query_new_seeking(GST_FORMAT_TIME);
+    if (gst_element_query(pipeline, query)) {
+        gboolean seekable = FALSE;
+        gint64 begin = 0, end = 0;
+        gst_query_parse_seeking(query, nullptr, &seekable, &begin, &end);
+        if (seekable && begin >= 0 && end > begin) {
+            info->seek_start = static_cast<double>(begin) / GST_SECOND;
+            info->seek_duration = static_cast<double>(end - begin) / GST_SECOND;
+        }
+    }
+    gst_query_unref(query);
+}
+
+KodiPlaybackInfo kodi_renderer_hls_info() {
+    std::lock_guard<std::mutex> guard(state_lock);
+    KodiPlaybackInfo info {};
+    info.position = -1;
+    info.buffer_empty = true;
+    if (!media.output || !media.output->hls) {
+        if (hls_terminal) info.duration = -1;
+        return info;
+    }
+    Output *out = media.output.get();
+    if (out->eos || out->failed) {
+        info.duration = -1;
+        return info;
+    }
+    info.duration = uri_time(media.pipeline, false, 0);
+    if (out->ready) info.position = uri_time(media.pipeline, true, -1);
+    if (!out->subscribed && out->ready) info.position = out->start_position;
+    info.ready = out->ready && out->started;
+    info.buffer_empty = !info.ready;
+    info.buffer_full = info.ready;
+    info.rate = out->subscribed && !out->paused ? 1.0f : 0.0f;
+    uri_seek_range(media.pipeline, &info);
+    return info;
 }
 
 void kodi_renderer_destroy() {
@@ -523,6 +1220,20 @@ void kodi_renderer_destroy() {
 }
 
 #ifdef HA_KODI_FIXTURE
+
+int kodi_renderer_fixture_bootstrap() {
+    std::lock_guard<std::mutex> guard(transport_lock);
+    const int buffer_size = 32768;
+    if (setsockopt(transport_fd, SOL_SOCKET, SO_SNDBUF, &buffer_size,
+                   sizeof(buffer_size)) != 0) return 10;
+    Output out;
+    out.session = 42;
+    std::vector<unsigned char> prefix(188 * 3072, 0x55);
+    for (size_t i = 0; i < prefix.size(); i += 188) prefix[i] = 0x47;
+    if (!send_ts(&out, prefix.data(), prefix.size(), true)) return 11;
+    return 0;
+}
+
 // The test target posts a genuine bus error; this entry is absent from UxPlay.
 void kodi_renderer_fixture_pipeline_error() {
     std::lock_guard<std::mutex> guard(state_lock);

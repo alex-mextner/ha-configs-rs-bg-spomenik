@@ -1,3 +1,4 @@
+# Copyright (c) 2026 alex-mextner
 """Require real H264/AAC output from UxPlay callbacks, and no audio-only wake."""
 
 from __future__ import annotations
@@ -109,10 +110,16 @@ def without_idr(access_unit: bytes) -> bytes:
 def pipeline_error_events(mode: str) -> list[tuple[int, int, bytes]]:
     """Post real bus errors after distinct periodic source keyframes."""
     count = 5 if mode == "repeated_pipeline_error" else 1
-    return [
-        (ANCHOR + second * 1_000_000_000 + 350_000_000, 6, b"")
-        for second in range(count)
+    seconds = [0, 1, 3, 4] if mode == "consecutive_mirrors" else range(count)
+    events = [
+        (ANCHOR + second * 1_000_000_000 + 350_000_000, 6, b"") for second in seconds
     ]
+    if mode == "consecutive_mirrors":
+        # The replacement connection negotiates audio before its callbacks resume.
+        events.extend(
+            [(ANCHOR + 2_600_000_000, 9, b""), (ANCHOR + 2_600_000_000, 7, b"")]
+        )
+    return events
 
 
 def fixture_events(
@@ -128,7 +135,7 @@ def fixture_events(
         events.append((ANCHOR + 349_000_000, 7, b""))
     elif mode == "repeat_codec":
         events.append((ANCHOR + 350_000_000, 8, b""))
-    elif mode in {"pipeline_error", "repeated_pipeline_error"}:
+    elif mode in {"pipeline_error", "repeated_pipeline_error", "consecutive_mirrors"}:
         events.extend(pipeline_error_events(mode))
     elif mode == "video_only":
         events = [event for event in events if event[1] != 2]
@@ -199,7 +206,13 @@ def video_random_access(packet: bytes) -> bool:
 
 def make_fixture(folder: Path, mode: str = "mirror") -> Path:
     """Generate our own moving video and audible tone for the actual codecs."""
-    duration = "6" if mode in {"delayed_join", "repeated_pipeline_error"} else "2"
+    if mode == "consecutive_late_eld":
+        return make_consecutive_fixture(folder)
+    duration = (
+        "6"
+        if mode in {"delayed_join", "repeated_pipeline_error", "consecutive_mirrors"}
+        else "2"
+    )
     video = checked(
         [
             "ffmpeg",
@@ -286,6 +299,40 @@ def make_fixture(folder: Path, mode: str = "mirror") -> Path:
         for pts, kind, payload in sorted(events, key=lambda value: value[0]):
             output.write(struct.pack("!BQI", kind, pts, len(payload)))
             output.write(payload)
+    return result
+
+
+def shifted_packets(data: bytes, offset: int) -> bytes:
+    """Move generated callback records onto a later sender timeline."""
+    output = bytearray()
+    cursor = 0
+    while cursor < len(data):
+        kind, pts, length = struct.unpack_from("!BQI", data, cursor)
+        cursor += 13
+        payload = data[cursor : cursor + length]
+        if len(payload) != length:
+            message = "Incomplete generated callback record"
+            raise ValueError(message)
+        cursor += length
+        output.extend(struct.pack("!BQI", kind, pts + offset, length))
+        output.extend(payload)
+    return bytes(output)
+
+
+def make_consecutive_fixture(folder: Path) -> Path:
+    """Start LC, disconnect, then start a single-IDR sender with delayed ELD."""
+    first = folder / "first-sender"
+    second = folder / "second-sender"
+    first.mkdir()
+    second.mkdir()
+    initial = make_fixture(first, "mirror").read_bytes()
+    replacement = make_fixture(second, "late_eld").read_bytes()
+    disconnect = struct.pack("!BQI", 9, ANCHOR + 2_200_000_000, 0)
+    compression = struct.pack("!BQI", 10, ANCHOR + 2_300_000_000, 0)
+    result = folder / "media.packets"
+    result.write_bytes(
+        initial + disconnect + compression + shifted_packets(replacement, 3_000_000_000)
+    )
     return result
 
 
@@ -403,6 +450,22 @@ class CallbackMediaTests(unittest.TestCase):
         """The same late format boundary must work for real 480-sample AAC-ELD."""
         self.assert_late_audio("late_eld")
 
+    def test_next_sender_can_negotiate_a_different_late_audio_format(self) -> None:
+        """Retired LC setup must not destroy the next sender's only IDR on ELD setup."""
+        events, _ = self.capture("consecutive_late_eld")
+        starts = [event for event in events if event["event"] == "start"]
+        ends = [event for event in events if event["event"] == "end"]
+        self.assertEqual(len(starts), 2, events)
+        self.assertEqual(len(ends), 2, events)
+        replacement = b"".join(self.session_chunks[str(starts[-1]["session"])])
+        streams = self.probe_transport(replacement)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 50)
+        self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 50)
+        difference = float(streams["audio"]["start_time"]) - float(
+            streams["video"]["start_time"]
+        )
+        self.assertAlmostEqual(difference, 0.35, delta=0.12)
+
     def test_video_only_remains_decodable_without_audio_negotiation(self) -> None:
         """Waiting for audio may not stall a video-only sender."""
         events, transport = self.capture("video_only")
@@ -419,6 +482,19 @@ class CallbackMediaTests(unittest.TestCase):
         self.assertEqual(len(ends), 2, events)
         self.assertNotEqual(starts[0]["session"], starts[1]["session"])
         recovered = b"".join(self.session_chunks[str(starts[1]["session"])])
+        streams = self.probe_transport(recovered)
+        self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 25)
+        self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 30)
+
+    def test_new_mirror_connection_gets_its_own_recovery_budget(self) -> None:
+        """Two sender connections each recover twice without recycling the child."""
+        events, _ = self.capture("consecutive_mirrors")
+        starts = [event for event in events if event["event"] == "start"]
+        ends = [event for event in events if event["event"] == "end"]
+        self.assertEqual(len(starts), 6, events)
+        self.assertEqual(len(ends), 6, events)
+        self.assertEqual(len({event["session"] for event in starts}), 6)
+        recovered = b"".join(self.session_chunks[str(starts[-1]["session"])])
         streams = self.probe_transport(recovered)
         self.assertGreaterEqual(int(streams["video"]["nb_read_frames"]), 25)
         self.assertGreaterEqual(int(streams["audio"]["nb_read_frames"]), 30)
