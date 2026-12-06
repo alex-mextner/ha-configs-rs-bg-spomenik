@@ -36,6 +36,15 @@ class FirstFrameServer(PlaybackServer):
                     "debug",
                     "-threads",
                     "2",
+                    # Match Kodi 21.2's H.264 TS input policy (0.5s analysis):
+                    # https://sources.debian.org/src/kodi/2%3A21.2%2Bdfsg-4/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp/#L459
+                    # Keep libavformat's scan_all_pmts=-1; the CLI otherwise forces 1.
+                    "-f",
+                    "mpegts",
+                    "-scan_all_pmts",
+                    "-1",
+                    "-analyzeduration",
+                    "500000",
                     "-i",
                     url,
                     "-map",
