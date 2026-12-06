@@ -273,7 +273,9 @@ class TransportIndex:
 class StreamSession:
     """Keep a bounded TS buffer and an atomic cancellation/dispatch boundary."""
 
-    def __init__(self, nonce: str, pid: int, limit: int) -> None:
+    def __init__(
+        self, nonce: str, pid: int, limit: int, *, await_subscriber: bool = False
+    ) -> None:
         """Initialize the owned lifecycle state and its bounded resources."""
         self.nonce, self.pid, self.limit = nonce, pid, limit
         self.condition = threading.Condition()
@@ -286,6 +288,7 @@ class StreamSession:
         self.requested = False
         self.dispatched = False
         self.subscribed = False
+        self.await_subscriber = await_subscriber
         self.failures = 0
         self.last_host_outcome: tuple[bool, str] | None = None
 
@@ -584,7 +587,7 @@ class HostActions:
             return
         try:
             result = self._request(operation, session)
-            outcome = (result["ok"], result["status"])
+            outcome = (bool(result["ok"]), str(result["status"]))
             if operation != "status" or session.last_host_outcome != outcome:
                 _LOG.info(
                     "stage=host_outcome operation=%s status=%s ok=%s",
@@ -678,11 +681,18 @@ class AirPlayRelay:
             if not self.owns(session) or self.subscribe_callback is None:
                 return
             with session.condition:
-                if session.subscribed or not session.requested:
+                if (
+                    not session.await_subscriber
+                    or session.subscribed
+                    or not session.requested
+                ):
                     return
                 if self.subscribe_callback(session):
                     session.subscribed = True
                     _LOG.info("stage=receiver_subscribed")
+                    return
+        _LOG.warning("stage=receiver_subscription_failed")
+        self.revoke(session)
 
     def active_dispatched(self) -> StreamSession | None:
         """Keep host polling completely inactive until a real media start was sent."""
@@ -694,7 +704,7 @@ class AirPlayRelay:
                 else None
             )
 
-    def _start(self, nonce: str, pid: int) -> None:
+    def _start(self, nonce: str, pid: int, *, await_subscriber: bool = False) -> None:
         old = None
         with self.lock:
             if nonce in self.retired:
@@ -702,7 +712,9 @@ class AirPlayRelay:
             if self.active is not None and self.active.nonce == nonce:
                 return
             old = self.active
-            self.active = StreamSession(nonce, pid, self.config.buffer_bytes)
+            self.active = StreamSession(
+                nonce, pid, self.config.buffer_bytes, await_subscriber=await_subscriber
+            )
         if old is not None:
             self.end(old)
 
@@ -720,8 +732,13 @@ class AirPlayRelay:
         if not isinstance(nonce, str) or _NONCE.fullmatch(nonce) is None:
             return
         operation = event.get("event")
-        if operation == "start" and event.get("video_codec") == "h264":
-            self._start(nonce, pid)
+        await_subscriber = event.get("await_subscriber", False)
+        if (
+            operation == "start"
+            and event.get("video_codec") == "h264"
+            and isinstance(await_subscriber, bool)
+        ):
+            self._start(nonce, pid, await_subscriber=await_subscriber)
             return
         active = self.session(nonce)
         if active is None or active.pid != pid:

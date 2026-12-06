@@ -233,13 +233,25 @@ class ReceiverProcessTests(unittest.TestCase):
         item = {"event": event, "protocol": 1, "session": session, **extra}
         self.control.sendall((json.dumps(item) + "\n").encode())
 
-    def start(self, session: str = NONCE) -> None:
+    def start(self, session: str = NONCE, *, await_subscriber: bool = False) -> None:
         self.send(
-            "start", session, video_codec="h264", audio_codec="aac", audio_input_ct=8
+            "start",
+            session,
+            video_codec="h264",
+            audio_codec="aac",
+            audio_input_ct=8,
+            await_subscriber=await_subscriber,
         )
 
     def data(self, data: bytes = TS, session: str = NONCE) -> None:
         self.send("fixture-data", session, hex=data.hex())
+
+    def feedback(self) -> bytes:
+        self.send("fixture-feedback")
+        raw = b""
+        while not raw.endswith(b"\n"):
+            raw += self.control.recv(1024)
+        return bytes.fromhex(json.loads(raw)["feedback"])
 
     def operations(self, operation: str) -> list[dict[str, object]]:
         return [a for a in self.host.actions if a["operation"] == operation]
@@ -312,29 +324,21 @@ class ReceiverProcessTests(unittest.TestCase):
         self,
     ) -> None:
         """A paused HLS source is released by its real subscriber, never by probes."""
-
-        def feedback() -> bytes:
-            self.send("fixture-feedback")
-            raw = b""
-            while not raw.endswith(b"\n"):
-                raw += self.control.recv(1024)
-            return bytes.fromhex(json.loads(raw)["feedback"])
-
-        self.start()
+        self.start(await_subscriber=True)
         self.data()
         wait_until(lambda: self.operations("start"))
-        self.assertEqual(feedback(), b"")
+        self.assertEqual(self.feedback(), b"")
         request = urllib.request.Request(  # noqa: S310 - fixed loopback HTTP
             self.url + "/airplay/" + NONCE + ".ts", method="HEAD"
         )
         with urllib.request.urlopen(request, timeout=1):  # noqa: S310 - fixed loopback HTTP
             pass
-        self.assertEqual(feedback(), b"")
+        self.assertEqual(self.feedback(), b"")
         with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
             self.url + "/airplay/" + NONCE + ".ts", timeout=2
         ) as stream:
             self.assertEqual(stream.read(len(TS)), TS)
-        packet = feedback()
+        packet = self.feedback()
         self.assertEqual(
             packet,
             b'J{"protocol":1,"event":"subscribed","session":"' + NONCE.encode() + b'"}',
@@ -343,7 +347,39 @@ class ReceiverProcessTests(unittest.TestCase):
             self.url + "/airplay/" + NONCE + ".ts", timeout=2
         ) as stream:
             self.assertEqual(stream.read(len(TS)), TS)
-        self.assertEqual(feedback(), b"")
+        self.assertEqual(self.feedback(), b"")
+
+    def test_mirroring_subscriber_does_not_enqueue_native_feedback(self) -> None:
+        """Legacy mirroring peers never receive packets they do not read."""
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS)), TS)
+        self.assertEqual(self.feedback(), b"")
+        self.assertEqual(self.operations("stop"), [])
+
+    def test_failed_subscriber_receipt_revokes_instead_of_leaving_source_paused(
+        self,
+    ) -> None:
+        """A broken private return path gives a bounded, observable cancellation."""
+        self.start(await_subscriber=True)
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        self.send("fixture-close-feedback")
+        self.assertEqual(json.loads(self.control.recv(100)), {"feedback_closed": True})
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
+            self.url + "/airplay/" + NONCE + ".ts", timeout=2
+        ) as stream:
+            self.assertEqual(stream.read(len(TS)), TS)
+        wait_until(lambda: self.operations("stop"))
+        wait_until(lambda: not Path(f"/proc/{self.child_pid}").exists())
+        output = (self.base / "process.log").read_text()
+        self.assertIn("stage=receiver_subscription_failed", output)
+        self.assertNotIn(NONCE, output)
+        self.assertEqual(self._health()["state"], "idle")
 
     def test_natural_eof_drains_the_final_transport_without_stopping_kodi(self) -> None:
         """A short clip reaches HTTP EOF after its last bytes instead of being cleared."""

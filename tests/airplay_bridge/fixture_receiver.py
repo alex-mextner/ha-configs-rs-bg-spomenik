@@ -41,6 +41,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
                     client.sendall(
                         json.dumps({"feedback": feedback.hex()}).encode() + b"\n"
                     )
+                elif message.get("event") == "fixture-close-feedback":
+                    peer.shutdown(socket.SHUT_RD)
+                    client.sendall(b'{"feedback_closed":true}\n')
                 elif message.get("event") == "fixture-credentials":
                     client.sendall(struct.pack("!I", os.getpid()))
                 else:
