@@ -286,23 +286,96 @@
  static void
  *hls_get_current_video(raop_t *raop) {
      if (raop->current_video < 0) {
-@@ -105,6 +124,7 @@
+@@ -102,57 +121,70 @@
+     free(hw_addr);
+ }    
+ 
++/* Control values use one complete decimal parameter; never default a bad
++ * request to zero, which would turn a parse failure into pause or seek. */
++static bool
++http_video_query_value(const char *url, const char *prefix, double maximum,
++                       double *value) {
++    size_t prefix_len = strlen(prefix);
++    if (!url || strncmp(url, prefix, prefix_len)) return false;
++    const char *number = url + prefix_len;
++    if (*number < '0' || *number > '9') return false;
++    if (strspn(number, "0123456789.") != strlen(number)) return false;
++    char *end = NULL;
++    double parsed = strtod(number, &end);
++    if (end == number || *end || !(parsed >= 0.0 && parsed <= maximum)) return false;
++    *value = parsed;
++    return true;
++}
++
++static void
++http_video_bad_control(http_response_t *response) {
++    http_response_init(response, "HTTP/1.1", 400, "Bad Request");
++    http_response_add_header(response, "Content-Length", "0");
++}
++
  static void
  http_handler_scrub(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                     char **response_data, int *response_datalen) {
+-    raop_t *raop = conn->raop;
+-    const char *url = http_request_get_url(request);
+-    const char *data = strstr(url, "?");
+-    float scrub_position = 0.0f;
+-    if (data) {
+-        data++;
+-        const char *position = strstr(data, "=") + 1;
+-        char *end = NULL;
+-        double value = strtod(position, &end);
+-        if (end && end != position) {
+-            scrub_position = (float) value;
+-            logger_log(raop->logger, LOGGER_DEBUG, "http_handler_scrub: got position = %.6f",
+-                       scrub_position);	  
+-        }
+-    }
+-    logger_log(raop->logger, LOGGER_DEBUG, "**********************SCRUB %f ***********************",scrub_position);
+-    raop->callbacks.on_video_scrub(raop->callbacks.cls, scrub_position);
 +    if (!http_video_session_current(conn, request, response, false)) return;
-     raop_t *raop = conn->raop;
-     const char *url = http_request_get_url(request);
-     const char *data = strstr(url, "?");
-@@ -127,6 +147,7 @@
++    double position = 0.0;
++    if (!http_video_query_value(http_request_get_url(request), "/scrub?position=",
++                                7.0 * 86400.0, &position)) {
++        http_video_bad_control(response);
++        return;
++    }
++    raop_t *raop = conn->raop;
++    logger_log(raop->logger, LOGGER_DEBUG, "http_handler_scrub: got position = %.6f", position);
++    raop->callbacks.on_video_scrub(raop->callbacks.cls, (float) position);
+ }
+ 
  static void
  http_handler_rate(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                    char **response_data, int *response_datalen) {
+-
+-    raop_t *raop = conn->raop;
+-    const char *url = http_request_get_url(request);
+-    const char *data = strstr(url, "?");
+-    float rate_value = 0.0f;
+-    if (data) {
+-        data++;
+-        const char *rate = strstr(data, "=") + 1;
+-        char *end = NULL;
+-        float value = strtof(rate, &end);
+-        if (end && end != rate) {
+-            rate_value =  value;
+-            logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate_value);
+-        }
+-    }
+-    raop->callbacks.on_video_rate(raop->callbacks.cls, rate_value);
 +    if (!http_video_session_current(conn, request, response, false)) return;
++    double rate = 0.0;
++    if (!http_video_query_value(http_request_get_url(request), "/rate?value=", 1.0, &rate) ||
++        (rate != 0.0 && rate != 1.0)) {
++        http_video_bad_control(response);
++        return;
++    }
++    raop_t *raop = conn->raop;
++    logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate);
++    raop->callbacks.on_video_rate(raop->callbacks.cls, (float) rate);
+ }
  
-     raop_t *raop = conn->raop;
-     const char *url = http_request_get_url(request);
-@@ -148,11 +169,14 @@
  static void
  http_handler_stop(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                    char **response_data, int *response_datalen) {
@@ -317,7 +390,7 @@
  }
  
  /* handles PUT /setProperty http requests from Client to Server */
-@@ -161,6 +185,7 @@
+@@ -161,6 +193,7 @@
  http_handler_set_property(raop_conn_t *conn,
                            http_request_t *request, http_response_t *response,
                            char **response_data, int *response_datalen) {
@@ -325,7 +398,7 @@
  
      raop_t *raop = conn->raop;
      const char *url = http_request_get_url(request);
-@@ -179,7 +204,10 @@
+@@ -179,7 +212,10 @@
      */
  
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -337,7 +410,7 @@
      if (!strcmp(property, "selectedMediaArray")) {
          /* verify that this request contains a binary plist*/
          char *header_str = NULL;
-@@ -378,6 +406,7 @@
+@@ -378,6 +414,7 @@
  http_handler_playback_info(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                             char **response_data, int *response_datalen)
  {
@@ -345,7 +418,7 @@
      raop_t *raop = conn->raop;
      //const char *session_id = http_request_get_header(request, "X-Apple-Session-ID");
      playback_info_t playback_info;
-@@ -465,10 +494,14 @@
+@@ -465,10 +502,14 @@
  static void
  http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                      char **response_data, int *response_datalen) {
@@ -361,7 +434,7 @@
      bool data_is_plist = false;
      plist_t req_root_node = NULL;
      uint64_t uint_val = 0;
-@@ -740,8 +773,9 @@
+@@ -740,8 +781,9 @@
      logger_log(raop->logger, LOGGER_DEBUG, "http_handler_play");
  
      const char* apple_session_id = http_request_get_header(request, "X-Apple-Session-ID");
@@ -373,7 +446,7 @@
          goto play_error;
      }
  
-@@ -763,12 +797,14 @@
+@@ -763,12 +805,14 @@
  
      plist_from_bin(request_data, request_datalen, &req_root_node);
  
@@ -388,7 +461,7 @@
  
  #if 0
      for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
-@@ -783,18 +819,28 @@
+@@ -783,18 +827,28 @@
      int id = -1;
      id = get_playlist_by_uuid(raop, playback_uuid);
  
@@ -418,7 +491,7 @@
          raop->callbacks.on_video_play(raop->callbacks.cls,
                                        get_playback_location(airplay_video),
                                        resume_pos > start_pos ? resume_pos : start_pos);
-@@ -833,7 +879,10 @@
+@@ -833,7 +887,10 @@
      raop->current_video = id;
      raop->airplay_video[id] = airplay_video_init(raop, raop->port, raop->lang);
      airplay_video = hls_get_current_video(raop);
@@ -430,7 +503,7 @@
      set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
      set_playback_uuid(airplay_video, playback_uuid, strlen(playback_uuid));
      plist_mem_free (playback_uuid);
-@@ -864,19 +913,10 @@
+@@ -864,19 +921,10 @@
      } else {
          plist_get_string_val(req_content_location_node, &playback_location);
      }
@@ -454,7 +527,7 @@
      plist_t req_start_position_seconds_node = plist_dict_get_item(req_root_node, "Start-Position-Seconds");
      if (!req_start_position_seconds_node) {
          logger_log(raop->logger, LOGGER_INFO, "No Start-Position-Seconds in Play request");	    
-@@ -885,14 +925,28 @@
+@@ -885,14 +933,28 @@
           plist_get_real_val(req_start_position_seconds_node, &start_position);
           start_position_seconds = (float) start_position;
      }
@@ -489,7 +562,7 @@
          size_t len = strlen(get_uri_local_prefix(airplay_video)) + strlen(uri_suffix);
          char *location = (char *) calloc(len + 1, sizeof(char));
          if (!location) {
-@@ -904,18 +958,22 @@
+@@ -904,18 +966,22 @@
          set_playback_location(airplay_video, location, strlen(location));
          free(location);
          char *uri_prefix = (char *) calloc(strlen(playback_location) + 1, sizeof(char));
@@ -518,7 +591,7 @@
  
      plist_mem_free(playback_location);
  
-@@ -966,7 +1024,10 @@
+@@ -966,7 +1032,10 @@
          return;
      }
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
