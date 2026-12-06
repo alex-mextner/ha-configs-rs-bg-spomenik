@@ -35,7 +35,9 @@
     "lib/http_handlers.h": "65d488a8b3103b87e7d366249b6b583f8c12e7ffe73a46ac3cd2fa062ac458e1",
     "lib/raop.c": "5d9267ca51ef782464acfd21123fb9a62894827a0b46714dd4b829413c79115e",
     "lib/airplay_video.c": "6ee516529ddfbacc2015a8c3052fdbd47d48fdee46d2648355e099210b54c32c",
-    "lib/raop_handlers.h": "83a8e51f6fb81784e747a3de0de97b568c06a95e894bf1e8c44e3c0686774df0"
+    "lib/raop_handlers.h": "83a8e51f6fb81784e747a3de0de97b568c06a95e894bf1e8c44e3c0686774df0",
+    "lib/fcup_request.h": "8738f196954f4fe2afdaf02eeb4e8982a4ab569f2aaafdfed2f0504441d322eb",
+    "lib/airplay_video.h": "fff65ab79b3c3209fd1c85d7963b10b30eea38abe5dc4356475ab8078702a064"
   },
   "integration": {
     "implemented": true,
