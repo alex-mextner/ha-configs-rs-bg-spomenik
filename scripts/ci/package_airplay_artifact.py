@@ -24,6 +24,8 @@ REQUIRED = (
     "source-manifest.json",
     "kodi_renderer.cpp",
     "kodi_renderer.h",
+    "kodi_uri_policy.cpp",
+    "kodi_uri_policy.h",
     "uxplay-kodi.patch",
     "receipt.json",
     "native-tests.log",
@@ -53,6 +55,13 @@ SOURCE_FILES = (
     "tests/airplay/eld_encode.cpp",
     "tests/airplay/test_mux_callbacks.py",
     "tests/airplay/test_relay_native.py",
+    "tests/airplay/test_hls_native.py",
+    "tests/airplay/test_hls_uxplay.py",
+    "tests/airplay/test_hls_auth.py",
+    "tests/airplay/test_hls_fcup.py",
+    "tests/airplay/test_mirror_live.py",
+    "tests/airplay/test_native_guards.py",
+    "tests/airplay/test_upstream_guards.py",
     "tests/airplay/test_uxplay_native.py",
     "tests/airplay/test_runtime_manifest.py",
     "tests/airplay_bridge/fixture_receiver.py",
@@ -104,6 +113,13 @@ def package() -> None:
         "native_to_http_verified": receipt.get("native_to_http_verified", False),
         "relay_process_contract_verified": receipt.get(
             "relay_process_contract_verified", False
+        ),
+        "mirror_live_first_frame_verified": receipt.get(
+            "mirror_live_first_frame_verified", False
+        ),
+        "hls_lifecycle_verified": receipt.get("hls_lifecycle_verified", False),
+        "hls_native_to_http_verified": receipt.get(
+            "hls_native_to_http_verified", False
         ),
         "deployment_approved": False,
         "install_files": {
