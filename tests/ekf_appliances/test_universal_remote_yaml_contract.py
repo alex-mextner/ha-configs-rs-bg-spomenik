@@ -50,6 +50,8 @@ class UniversalRemoteYamlContractTests(unittest.TestCase):
         for active, retained, expected in [
             ("heat", "cool", "heat"),
             ("off", "heat", "heat"),
+            ("auto", "heat", "heat"),
+            ("auto", "auto", None),
             ("off", "auto", None),
             ("unavailable", "heat", None),
         ]:

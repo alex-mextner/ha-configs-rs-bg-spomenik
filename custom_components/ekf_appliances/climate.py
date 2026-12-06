@@ -205,7 +205,8 @@ class HaierClimate(EkfEntity, ClimateEntity, RestoreEntity):
             return candidate
         return replace(
             candidate,
-            mode=resolved if candidate.mode == "auto" else candidate.mode,
+            # An active legacy AUTO remains assumed until an explicit command
+            # sends heat/cool; passive metadata is not device feedback.
             last_mode=resolved
             if candidate.last_mode == "auto"
             else candidate.last_mode,

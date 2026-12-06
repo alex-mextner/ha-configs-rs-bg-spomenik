@@ -1334,7 +1334,7 @@ automation:
     variables:
       remembered_mode: >-
         {% set mode = states('climate.kondei_1') %}
-        {{ state_attr('climate.kondei_1', 'last_hvac_mode') if mode == 'off' else mode }}
+        {{ state_attr('climate.kondei_1', 'last_hvac_mode') if mode in ['off', 'auto'] else mode }}
     condition:
       - condition: template
         value_template: >-

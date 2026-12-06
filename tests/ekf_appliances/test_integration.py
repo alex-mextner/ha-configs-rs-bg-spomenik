@@ -556,9 +556,14 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
             "climate.ekf_haier",
             State("climate.old", "auto", {"temperature": 30, "last_hvac_mode": "auto"}),
         )
-        self.assertEqual(self.climate.hvac_mode, "heat")
+        self.assertEqual(self.climate.hvac_mode, "auto")
         self.assertEqual(self.climate.target_temperature, 30)
+        self.assertEqual(self.climate.extra_state_attributes["last_hvac_mode"], "heat")
         self.assertEqual(self.commands, [])
+        with patch.object(self.runtime, "async_send_haier", AsyncMock()) as send:
+            await self.climate.async_set_hvac_mode("auto")
+        self.assertEqual(self.climate.hvac_mode, "heat")
+        self.assertEqual(send.call_args.args[0][7] >> 5, 4)
 
     async def test_turn_on_without_saved_mode_never_defaults_to_cooling(self) -> None:
         await self.attach(self.climate, "climate.ekf_haier")
@@ -592,6 +597,25 @@ class ApplianceTests(unittest.IsolatedAsyncioTestCase):
             await self.climate.async_turn_on()
         self.assertEqual(self.climate.hvac_mode, "heat")
         self.assertEqual(send.call_args.args[0][7] >> 5, 4)
+
+    async def test_legacy_active_auto_delayed_weather_changes_only_retained_mode(
+        self,
+    ) -> None:
+        await self.attach(
+            self.climate,
+            "climate.ekf_haier",
+            State("climate.old", "auto", {"temperature": 30, "last_hvac_mode": "auto"}),
+        )
+        self.hass.states.async_set(
+            "weather.forecast_home_assistant",
+            "cloudy",
+            {"temperature": -0.4, "temperature_unit": "°C"},
+        )
+        await self.hass.async_block_till_done()
+        self.assertEqual(self.climate.hvac_mode, "auto")
+        self.assertEqual(self.climate.target_temperature, 30)
+        self.assertEqual(self.climate.extra_state_attributes["last_hvac_mode"], "heat")
+        self.assertEqual(self.commands, [])
 
     async def test_concurrent_climate_changes_do_not_lose_settings(self) -> None:
         await self.attach(self.climate, "climate.ekf_haier")
