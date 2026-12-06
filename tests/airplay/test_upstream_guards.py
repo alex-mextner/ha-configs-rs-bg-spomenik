@@ -318,6 +318,26 @@ int main(void) {
             ),
         )
 
+    def test_internal_playlist_peer_addresses(self) -> None:
+        self.run_code(
+            self.auth_code(
+                r"""
+    unsigned char local4[4] = {127, 0, 0, 1};
+    unsigned char alias4[4] = {127, 42, 2, 3};
+    unsigned char documentation4[4] = {192, 0, 2, 1};
+    unsigned char local6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    unsigned char documentation6[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    unsigned char mapped4[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1};
+    assert(http_video_peer_loopback(local4, 4));
+    assert(http_video_peer_loopback(alias4, 4));
+    assert(http_video_peer_loopback(local6, 16));
+    assert(http_video_peer_loopback(mapped4, 16));
+    assert(!http_video_peer_loopback(documentation4, 4));
+    assert(!http_video_peer_loopback(documentation6, 16));
+""",
+            ),
+        )
+
     def test_device_identity_and_public_discovery(self) -> None:
         self.run_code(
             self.auth_code(

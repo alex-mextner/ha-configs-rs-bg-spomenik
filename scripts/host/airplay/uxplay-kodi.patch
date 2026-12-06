@@ -278,7 +278,7 @@
  endif()
 --- a/lib/http_handlers.h
 +++ b/lib/http_handlers.h
-@@ -19,6 +19,208 @@
+@@ -19,6 +19,223 @@
  #include "airplay_video.h"
  #include "fcup_request.h"
  
@@ -290,6 +290,21 @@
 +    http_response_init(response, "HTTP/1.1", status, reason);
 +    http_response_add_header(response, "Content-Length", "0");
 +    return false;
++}
++
++/* Cached FCUP playlists are an internal player route. A Host header cannot
++ * identify its caller: only the accepted socket's actual peer may grant access. */
++static bool
++http_video_peer_loopback(const unsigned char *remote, int length) {
++    if (!remote) return false;
++    if (length == 4) return remote[0] == 127;
++    if (length != 16) return false;
++    static const unsigned char loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0,
++                                               0, 0, 0, 0, 0, 0, 0, 1};
++    static const unsigned char mapped_prefix[12] = {0, 0, 0, 0, 0, 0,
++                                                    0, 0, 0, 0, 255, 255};
++    return !memcmp(remote, loopback, sizeof(loopback)) ||
++           (!memcmp(remote, mapped_prefix, sizeof(mapped_prefix)) && remote[12] == 127);
 +}
 +
 +static bool
@@ -487,7 +502,7 @@
  static void
  *hls_get_current_video(raop_t *raop) {
      if (raop->current_video < 0) {
-@@ -102,57 +304,70 @@
+@@ -102,57 +319,70 @@
      free(hw_addr);
  }    
  
@@ -591,7 +606,7 @@
  }
  
  /* handles PUT /setProperty http requests from Client to Server */
-@@ -161,6 +376,7 @@
+@@ -161,6 +391,7 @@
  http_handler_set_property(raop_conn_t *conn,
                            http_request_t *request, http_response_t *response,
                            char **response_data, int *response_datalen) {
@@ -599,7 +614,7 @@
  
      raop_t *raop = conn->raop;
      const char *url = http_request_get_url(request);
-@@ -179,7 +395,10 @@
+@@ -179,7 +410,10 @@
      */
  
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -611,7 +626,7 @@
      if (!strcmp(property, "selectedMediaArray")) {
          /* verify that this request contains a binary plist*/
          char *header_str = NULL;
-@@ -378,6 +597,7 @@
+@@ -378,6 +612,7 @@
  http_handler_playback_info(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                             char **response_data, int *response_datalen)
  {
@@ -619,7 +634,7 @@
      raop_t *raop = conn->raop;
      //const char *session_id = http_request_get_header(request, "X-Apple-Session-ID");
      playback_info_t playback_info;
-@@ -465,10 +685,14 @@
+@@ -465,10 +700,14 @@
  static void
  http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t *response,
                      char **response_data, int *response_datalen) {
@@ -635,7 +650,7 @@
      bool data_is_plist = false;
      plist_t req_root_node = NULL;
      uint64_t uint_val = 0;
-@@ -740,8 +964,9 @@
+@@ -740,8 +979,9 @@
      logger_log(raop->logger, LOGGER_DEBUG, "http_handler_play");
  
      const char* apple_session_id = http_request_get_header(request, "X-Apple-Session-ID");
@@ -647,7 +662,7 @@
          goto play_error;
      }
  
-@@ -763,12 +988,14 @@
+@@ -763,12 +1003,14 @@
  
      plist_from_bin(request_data, request_datalen, &req_root_node);
  
@@ -662,7 +677,7 @@
  
  #if 0
      for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
-@@ -783,18 +1010,28 @@
+@@ -783,18 +1025,28 @@
      int id = -1;
      id = get_playlist_by_uuid(raop, playback_uuid);
  
@@ -692,7 +707,7 @@
          raop->callbacks.on_video_play(raop->callbacks.cls,
                                        get_playback_location(airplay_video),
                                        resume_pos > start_pos ? resume_pos : start_pos);
-@@ -833,7 +1070,10 @@
+@@ -833,7 +1085,10 @@
      raop->current_video = id;
      raop->airplay_video[id] = airplay_video_init(raop, raop->port, raop->lang);
      airplay_video = hls_get_current_video(raop);
@@ -704,7 +719,7 @@
      set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
      set_playback_uuid(airplay_video, playback_uuid, strlen(playback_uuid));
      plist_mem_free (playback_uuid);
-@@ -864,19 +1104,10 @@
+@@ -864,19 +1119,10 @@
      } else {
          plist_get_string_val(req_content_location_node, &playback_location);
      }
@@ -728,7 +743,7 @@
      plist_t req_start_position_seconds_node = plist_dict_get_item(req_root_node, "Start-Position-Seconds");
      if (!req_start_position_seconds_node) {
          logger_log(raop->logger, LOGGER_INFO, "No Start-Position-Seconds in Play request");	    
-@@ -885,14 +1116,28 @@
+@@ -885,14 +1131,28 @@
           plist_get_real_val(req_start_position_seconds_node, &start_position);
           start_position_seconds = (float) start_position;
      }
@@ -763,7 +778,7 @@
          size_t len = strlen(get_uri_local_prefix(airplay_video)) + strlen(uri_suffix);
          char *location = (char *) calloc(len + 1, sizeof(char));
          if (!location) {
-@@ -904,18 +1149,22 @@
+@@ -904,18 +1164,22 @@
          set_playback_location(airplay_video, location, strlen(location));
          free(location);
          char *uri_prefix = (char *) calloc(strlen(playback_location) + 1, sizeof(char));
@@ -792,7 +807,7 @@
  
      plist_mem_free(playback_location);
  
-@@ -966,7 +1215,10 @@
+@@ -966,7 +1230,10 @@
          return;
      }
      airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
@@ -829,7 +844,7 @@
  };
  typedef struct raop_conn_s raop_conn_t;
  
-@@ -265,10 +274,39 @@
+@@ -265,10 +274,43 @@
  
      const char *client_session_id = http_request_get_header(request, "X-Apple-Session-ID");
      const char *host = http_request_get_header(request, "Host");
@@ -840,6 +855,10 @@
 +    /* Reject protected HTTP work before changing a media owner or transport. */
 +    *response = http_response_create();
 +    http_response_init(*response, protocol, 200, "OK");
++    if (hls_request && !http_video_peer_loopback(conn->remote, conn->remotelen)) {
++        http_video_reject(*response, 403, "Forbidden");
++        goto finish;
++    }
 +    if (!strcmp(protocol, "HTTP/1.1") && !hls_request) {
 +        if (client_session_id) {
 +            size_t session_len = strlen(client_session_id);
@@ -871,7 +890,7 @@
              if (httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_RAOP)) {
                  char ipaddr[40] = { '\0' };
                  utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, ipaddr, (int) (sizeof(ipaddr)));
-@@ -280,7 +318,6 @@
+@@ -280,7 +322,6 @@
                      }
                  } else {
                      logger_log(raop->logger, LOGGER_WARNING, "rejecting new connection request from %s", ipaddr);
@@ -879,7 +898,7 @@
                      http_response_init(*response, protocol, 409, "Conflict: Server is connected to another client");
                      goto finish;
                  }
-@@ -288,37 +325,10 @@
+@@ -288,37 +329,10 @@
              logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type RAOP", ptr);
              httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_RAOP);
              conn->connection_type = CONNECTION_TYPE_RAOP;
@@ -919,7 +938,7 @@
          } else if (host) {
              logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type HLS", ptr);            
              httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_HLS);
-@@ -327,10 +337,6 @@
+@@ -327,10 +341,6 @@
              logger_log(raop->logger, LOGGER_WARNING, "connection from unknown connection type");
          }	  
      }
@@ -930,7 +949,7 @@
  
      /* is this really necessary? or is it obsolete? (added for all RTSP requests EXCEPT "RECORD") */
      if (cseq && strcmp(method, "RECORD")) {
-@@ -395,10 +401,6 @@
+@@ -395,10 +405,6 @@
          free(header_str);
      }
      
@@ -941,7 +960,7 @@
      logger_log(raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
      raop_handler_t handler = NULL;
      if (!hls_request && !strcmp(protocol, "RTSP/1.0")) {
-@@ -442,7 +444,15 @@
+@@ -442,7 +448,15 @@
          }
      } else if (!hls_request && !strcmp(protocol, "HTTP/1.1")) {
          if (!strcmp(method, "POST")) {
@@ -958,7 +977,7 @@
                  handler = &http_handler_reverse;
              } else if (!strcmp(url, "/play")) {
                  handler = &http_handler_play;
-@@ -565,7 +575,7 @@
+@@ -565,7 +579,7 @@
          raop_ntp_destroy(conn->raop_ntp);
      }
  
@@ -967,7 +986,7 @@
          raop->callbacks.video_flush(raop->callbacks.cls);
      }
  
-@@ -577,6 +587,8 @@
+@@ -577,6 +591,8 @@
          free(conn->client_session_id);
      }
  
