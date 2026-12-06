@@ -24,6 +24,8 @@ REQUIRED = (
     "source-manifest.json",
     "kodi_renderer.cpp",
     "kodi_renderer.h",
+    "kodi_uri_policy.cpp",
+    "kodi_uri_policy.h",
     "uxplay-kodi.patch",
     "receipt.json",
     "native-tests.log",

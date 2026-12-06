@@ -4,6 +4,7 @@
 #include "uxplay.cpp"
 #undef main
 #include <gst/gst.h>
+#include "kodi_uri_policy.h"
 #include <fstream>
 #include <vector>
 
@@ -128,6 +129,7 @@ int main(int argc, char **argv) {
     if (kodi_renderer_init(argv[1]) != 0) return 3;
     const std::string mode(argv[3]);
     if (mode == "bootstrap_backpressure") return kodi_renderer_fixture_bootstrap();
+    if (mode == "uri_policy") return kodi_uri_policy_fixture(argv[2]);
     fixture_audio_ct = (mode == "eld" || mode == "late_eld") ? 8 : 4;
     if (mode == "delayed_join") fixture_delay_us = 5000;
     unsigned char compression = fixture_audio_ct;

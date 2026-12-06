@@ -25,6 +25,8 @@ def native_guard_case(
     """Use the real renderer fixture with an isolated private IPC reader."""
     with tempfile.TemporaryDirectory(prefix="airplay-native-guard-") as name:
         folder = Path(name)
+        owned = folder / "owned-input.txt"
+        owned.write_text("uri-policy-fixture\n")
         path = folder / "receiver.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
             listener.bind(str(path))
@@ -33,7 +35,7 @@ def native_guard_case(
             listener.settimeout(5)
             with tempfile.TemporaryFile() as log:
                 child = subprocess.Popen(  # noqa: S603 — fixed fixture executable/arguments.
-                    [os.environ["UXPLAY_FIXTURE_BIN"], str(path), str(folder), mode],
+                    [os.environ["UXPLAY_FIXTURE_BIN"], str(path), str(owned), mode],
                     stdout=log,
                     stderr=subprocess.STDOUT,
                 )
@@ -54,6 +56,12 @@ def native_guard_case(
 )
 class NativeGuardTests(unittest.TestCase):
     """Exercise bounded renderer policy at its private local interfaces."""
+
+    def test_uri_policy_denies_non_network_lookups_but_keeps_paths(self) -> None:
+        """Guard the GIO constructor used by adaptive demux, using our own file."""
+        with native_guard_case("uri_policy") as (child, connection, _):
+            self.assertEqual(json.loads(connection.recv(4096)[1:])["event"], "idle")
+            self.assertEqual(child.wait(timeout=5), 0)
 
     def test_bootstrap_waits_for_briefly_descheduled_reader(self) -> None:
         """A retained prefix larger than SO_SNDBUF arrives intact after a short pause."""

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 alex-mextner
 // A private, lazy H264-copy/AAC-LC transport. No display/audio sink or log control.
 #include "kodi_renderer.h"
+#include "kodi_uri_policy.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -830,10 +831,22 @@ void uri_worker(Output *out, double start_position) {
     gst_element_set_state(out->pipeline, GST_STATE_NULL);
 }
 
+void uri_element_added(GstBin *, GstBin *, GstElement *element, gpointer opaque) {
+    if (kodi_uri_element_allowed(element)) return;
+    // The bin has just acquired this child and has not activated it. In
+    // particular, do not let legacy adaptive demuxers start a private fetcher.
+    gst_element_set_locked_state(element, TRUE);
+    fail_output(static_cast<Output *>(opaque), "uri_element_rejected");
+}
+
 bool create_uri_pipeline(const char *uri, double start_position) {
     GError *error = nullptr;
     if (!gst_init_check(nullptr, nullptr, &error)) {
         if (error) g_error_free(error);
+        return false;
+    }
+    if (!kodi_uri_policy_init()) {
+        g_printerr("stage=kodi_media_failure reason=uri_policy_unavailable\n");
         return false;
     }
     std::unique_ptr<Output> out(new Output());
@@ -860,6 +873,8 @@ bool create_uri_pipeline(const char *uri, double start_position) {
     media.output = std::move(out);
     media.sink = gst_bin_get_by_name(GST_BIN(pipeline), "output");
     media.bus = gst_element_get_bus(pipeline);
+    g_signal_connect(pipeline, "deep-element-added", G_CALLBACK(uri_element_added),
+                     media.output.get());
     gst_bin_add(GST_BIN(pipeline), source);
     media.uri_source = GST_ELEMENT(gst_object_ref(source));
     media.output->pipeline = pipeline;

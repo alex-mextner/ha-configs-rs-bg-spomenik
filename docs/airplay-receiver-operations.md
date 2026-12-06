@@ -47,6 +47,14 @@ Do not put the token in git, command-line arguments or logs. The systemd unit cr
 
 Native runtime dependencies are those recorded by the ARM64 build's ELF and GStreamer plugin receipts. The application-video closure includes encoded URI parsing, HTTP source, HLS/MP4/TS demuxers and TLS support, as well as the mirror audio and TS mux plugins. The build checks the URI source's parse-streams capability and records actual plugin hashes, linked libraries and installed package versions. Install the missing runtime packages after checking the target package transaction; GIO TLS modules and the CA trust store are explicit dependencies. Building a binary alone does not make this closure complete.
 
+The URI renderer requires GLib's local VFS backend in its service environment.
+It rejects alternate VFS backends before source fetch and logs
+`reason=uri_policy_unavailable`; this avoids assuming how another backend opens
+nested playlist references. Its process-local scheme restrictions preserve
+ordinary path reads for TLS trust and GStreamer setup. The ARM64 fixture checks
+these boundaries with a generated local file and also checks valid HTTP/HLS
+playback through the same renderer.
+
 ## LAN discovery on the current Armbian Odroid
 
 This procedure applies to the current Debian 13 / Armbian deployment, whose
