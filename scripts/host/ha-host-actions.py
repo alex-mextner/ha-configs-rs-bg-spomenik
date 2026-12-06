@@ -26,7 +26,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -2330,6 +2329,8 @@ _route_response = _fireplace_http.RouteResponse(
 
 
 _PHONE = _phone_bridge.install_routes(globals())
+# Preserve the established entry alias used by native HTTP contract fixtures.
+ThreadingHTTPServer = _http.HostHTTPServer
 Handler = _http.make_handler(globals())
 
 
