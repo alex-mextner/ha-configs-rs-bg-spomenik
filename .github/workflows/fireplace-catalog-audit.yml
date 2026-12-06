@@ -1,6 +1,12 @@
 name: Audit fireplace catalog intake
 
 on:
+  push:
+    branches: [feat/fireplace-catalog-growth]
+    paths:
+      - .github/workflows/fireplace-catalog-audit.yml
+      - scripts/ci/run_fireplace_catalog_audit.py
+      - scripts/ci/fireplace-audit-intake.json
   workflow_dispatch:
     inputs:
       candidate_one:
@@ -27,7 +33,7 @@ concurrency:
 
 jobs:
   select:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -49,6 +55,8 @@ jobs:
           intake = json.loads(pathlib.Path("scripts/ci/fireplace-audit-intake.json").read_text())
           if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
               ids = list(dict.fromkeys([os.environ["FIRST"], os.environ["SECOND"]]))
+          elif os.environ["GITHUB_EVENT_NAME"] == "push":
+              ids = [x["id"] for x in intake["candidates"][:2]]
           else:
               ids = [x["id"] for x in intake["candidates"]]
               offset = (datetime.date.today().toordinal() // 7) % len(ids)
