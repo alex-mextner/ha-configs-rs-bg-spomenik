@@ -538,6 +538,197 @@ int main() {
             cxx=True,
         )
 
+    def test_fcup_prefix_and_playlist_rewrite_guards(self) -> None:
+        source_guard = _between(
+            self.headers,
+            "static bool\nhttp_video_fcup_source(",
+            "static void\nhttp_video_fcup_clear(",
+        )
+        helpers = "".join(
+            _between(self.video, signature, "\n}\n") + "\n}\n"
+            for signature in (
+                "int create_media_uri_table(",
+                "char *adjust_master_playlist (",
+            )
+        )
+        self.run_code(
+            _C_HEADERS
+            + source_guard
+            + helpers
+            + r"""
+int main(void) {
+    char playlist[] = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nmlhls://fixture/video.m3u8\n";
+    char local[] = "http://localhost:7000";
+    assert(http_video_fcup_source("mlhls://fixture/master.m3u8"));
+    assert(!http_video_fcup_source(NULL));
+    assert(!http_video_fcup_source(""));
+    char **table = NULL;
+    int count = 0;
+    assert(create_media_uri_table("", playlist, (int) strlen(playlist), &table, &count) < 0);
+    assert(!table && !count);
+    assert(!adjust_master_playlist(playlist, (int) strlen(playlist), "", local));
+    assert(!create_media_uri_table("mlhls://fixture", playlist, (int) strlen(playlist), &table, &count));
+    assert(count == 1 && !strcmp(table[0], "mlhls://fixture/video.m3u8"));
+    free(table[0]);
+    free(table);
+    char *rewritten = adjust_master_playlist(playlist, (int) strlen(playlist), "mlhls://fixture", local);
+    assert(rewritten && strstr(rewritten, "http://localhost:7000/video.m3u8"));
+    free(rewritten);
+    return 0;
+}
+""",
+        )
+
+    def test_fcup_cache_waits_for_every_playlist(self) -> None:
+        helper = (
+            _between(
+                self.video,
+                "bool airplay_video_cache_complete(",
+                "\n}\n",
+            )
+            + "\n}\n"
+        )
+        self.run_code(
+            _C_HEADERS
+            + r"""
+typedef struct { const char *playlist; } media_item_t;
+typedef struct {
+    const char *playback_location;
+    const char *uri_prefix;
+    const char *master_playlist;
+    media_item_t *media_data_store;
+    int num_uri;
+} airplay_video_t;
+"""
+            + helper
+            + r"""
+int main(void) {
+    airplay_video_t video = {.playback_location = "http://media.example/video.mp4"};
+    assert(airplay_video_cache_complete(&video));
+    video.uri_prefix = "mlhls://fixture";
+    assert(!airplay_video_cache_complete(&video));
+    media_item_t media[2] = {{.playlist = "#EXTM3U\n"}, {.playlist = NULL}};
+    video.master_playlist = "#EXTM3U\n";
+    video.media_data_store = media;
+    video.num_uri = 2;
+    assert(!airplay_video_cache_complete(&video));
+    media[1].playlist = "#EXTM3U\n";
+    assert(airplay_video_cache_complete(&video));
+    return 0;
+}
+""",
+        )
+        play = _between(
+            self.headers,
+            "static void\nhttp_handler_play(",
+            "static void\nhttp_handler_hls(",
+        )
+        self.assertLess(
+            play.index("airplay_video_cache_complete("),
+            play.index("http_video_session_set("),
+        )
+        incomplete = _between(
+            play,
+            "if (id >= 0 && !airplay_video_cache_complete(",
+            "/* check if playlist is already downloaded",
+        )
+        self.assertIn("raop_destroy_airplay_video(raop, id);", incomplete)
+        self.assertIn("id = -1;", incomplete)
+
+    def test_fcup_reverse_channel_follows_the_admitted_sender(self) -> None:
+        source = (self.source / "lib/fcup_request.h").read_text()
+        helpers = _between(
+            source,
+            "static bool\nfcup_peer_equal(",
+            "int fcup_request(",
+        )
+        self.run_code(
+            _C_HEADERS
+            + r"""
+#define CONNECTION_TYPE_PTTH 1
+typedef struct {
+    void *httpd;
+    char airplay_control_session[128];
+    unsigned char airplay_control_remote[16];
+    int airplay_control_remotelen;
+    unsigned int airplay_control_zone_id;
+} raop_t;
+typedef struct {
+    raop_t *raop;
+    const char *client_session_id;
+    unsigned char *remote;
+    int remotelen;
+    unsigned int zone_id;
+    bool http_admitted;
+    bool reverse_ready;
+} raop_conn_t;
+static raop_conn_t *connections[3];
+static int connection_count;
+static int httpd_count_connection_type(void *httpd, int type) {
+    (void) httpd; assert(type == CONNECTION_TYPE_PTTH); return connection_count;
+}
+static void *httpd_get_connection_by_type(void *httpd, int type, int index) {
+    (void) httpd; assert(type == CONNECTION_TYPE_PTTH);
+    return index > 0 && index <= connection_count ? connections[index - 1] : NULL;
+}
+static void select_owner(raop_t *raop, const raop_conn_t *sender) {
+    snprintf(raop->airplay_control_session, sizeof(raop->airplay_control_session),
+             "%s", sender->client_session_id);
+    memcpy(raop->airplay_control_remote, sender->remote, (size_t) sender->remotelen);
+    raop->airplay_control_remotelen = sender->remotelen;
+    raop->airplay_control_zone_id = sender->zone_id;
+}
+"""
+            + helpers
+            + r"""
+int main(void) {
+    raop_t raop = {0};
+    unsigned char peer_a[4] = {192, 0, 2, 1};
+    unsigned char peer_b[4] = {192, 0, 2, 2};
+    raop_conn_t sender_a = {.raop = &raop, .client_session_id = "sender-A",
+                            .remote = peer_a, .remotelen = 4, .http_admitted = true};
+    raop_conn_t sender_b = {.raop = &raop, .client_session_id = "sender-B",
+                            .remote = peer_b, .remotelen = 4, .http_admitted = true};
+    raop_conn_t reverse_a = sender_a, reverse_b = sender_b, replacement = sender_b;
+    reverse_a.reverse_ready = true;
+    reverse_b.reverse_ready = true;
+    connections[0] = &reverse_a;
+    connections[1] = &reverse_b;
+    connection_count = 2;
+    select_owner(&raop, &sender_b);
+    assert(fcup_reverse_for_sender(&sender_b) == &reverse_b);
+    assert(!fcup_reverse_for_sender(&sender_a));
+    reverse_b.http_admitted = false;
+    assert(!fcup_reverse_for_sender(&sender_b));
+    reverse_b.http_admitted = true;
+
+    connections[2] = &replacement;
+    connection_count = 3;
+    fcup_retire_sender_channels(&replacement);
+    replacement.reverse_ready = true;
+    assert(!reverse_b.reverse_ready && reverse_a.reverse_ready);
+    assert(fcup_reverse_for_sender(&sender_b) == &replacement);
+    select_owner(&raop, &sender_a);
+    assert(fcup_reverse_for_sender(&sender_a) == &reverse_a);
+
+    sender_b.remote = peer_a;
+    replacement.remote = peer_a;
+    select_owner(&raop, &sender_b);
+    assert(fcup_reverse_for_sender(&sender_b) == &replacement);
+    assert(!fcup_reverse_for_sender(&sender_a));
+    unsigned char mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1};
+    assert(fcup_peer_equal(peer_a, 4, 0, mapped, 16, 0));
+    unsigned char peer6[16] = {0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    assert(fcup_peer_equal(peer6, 16, 2, peer6, 16, 2));
+    assert(!fcup_peer_equal(peer6, 16, 2, peer6, 16, 3));
+    return 0;
+}
+""",
+        )
+        dispatch = source[source.index("int fcup_request(") :]
+        self.assertIn("fcup_reverse_for_sender(conn)", dispatch)
+        self.assertNotIn("httpd_get_connection_socket_by_type", dispatch)
+
     def test_fcup_pending_request_tracks_accepted_play_generation(self) -> None:
         source = (self.source / "lib/raop.c").read_text()
         state = _between(
@@ -563,25 +754,25 @@ int main(void) {
     http_video_fcup_advance(&state);
     int first = http_video_fcup_expect(&state, 1, master);
     assert(first > 0);
-    assert(http_video_fcup_take(&state, 1, (uint64_t) first, master, true));
+    assert(http_video_fcup_take(&state, 1, (uint64_t) first, master, "mlhls://fixture"));
     assert(!state.pending_url);
-    assert(!http_video_fcup_take(&state, 1, (uint64_t) first, master, true));
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) first, master, "mlhls://fixture"));
     int second = http_video_fcup_expect(&state, 1, media);
     assert(second > first);
-    assert(http_video_fcup_take(&state, 1, (uint64_t) second, media, true));
+    assert(http_video_fcup_take(&state, 1, (uint64_t) second, media, "mlhls://fixture"));
 
     http_video_fcup_advance(&state);
     int cached_play = http_video_fcup_expect(&state, 1, master);
     assert(cached_play > second && state.generation == 2);
     http_video_fcup_advance(&state);
     assert(!state.pending_url && state.generation == 3);
-    assert(!http_video_fcup_take(&state, 1, (uint64_t) cached_play, master, false));
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) cached_play, master, NULL));
 
     http_video_fcup_advance(&state);
     int next_play = http_video_fcup_expect(&state, 3, master);
     assert(next_play > cached_play);
-    assert(!http_video_fcup_take(&state, 1, (uint64_t) next_play, master, true));
-    assert(http_video_fcup_take(&state, 3, (uint64_t) next_play, master, true));
+    assert(!http_video_fcup_take(&state, 1, (uint64_t) next_play, master, "mlhls://fixture"));
+    assert(http_video_fcup_take(&state, 3, (uint64_t) next_play, master, "mlhls://fixture"));
     http_video_fcup_clear(&state);
     assert(!state.pending_url && !state.pending_request_id);
     state.next_request_id = INT_MAX;
@@ -602,7 +793,7 @@ int main(void) {
             action.index("http_video_fcup_take("),
             action.index("select_master_playlist_language("),
         )
-        self.assertIn("get_uri_prefix(airplay_video) != NULL", action)
+        self.assertIn("fcup_response_url, get_uri_prefix(airplay_video)", action)
         self.assertNotIn("get_next_FCUP_RequestID(", self.headers)
         owner = _between(
             self.headers,
