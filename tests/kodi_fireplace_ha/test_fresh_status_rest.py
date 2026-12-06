@@ -6,11 +6,13 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
 from aiohttp import web
 from homeassistant import loader
+from homeassistant.components import network
 from homeassistant.components.rest import create_rest_data_from_config
 from homeassistant.components.rest.schema import CONFIG_SCHEMA
 from homeassistant.core import HomeAssistant
@@ -27,10 +29,14 @@ class FreshRestTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_sensor_uses_bounded_status_post_with_native_ha_transport(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(tempfile.TemporaryDirectory())
             hass = HomeAssistant(directory)
+            cleanup.push_async_callback(hass.async_stop, force=True)
             loader.async_setup(hass)
             frame.async_setup(hass)
+            # The native HTTP resolver reads the initialized network singleton.
+            await network.async_get_adapters(hass)
             package = load_package(ROOT / "packages/living_room_fireplace.yaml")
             raw = package["rest"][0]
             config = CONFIG_SCHEMA({"rest": package["rest"]})["rest"][0]
@@ -65,31 +71,28 @@ class FreshRestTransportTests(unittest.IsolatedAsyncioTestCase):
             app = web.Application()
             app.router.add_route("*", "/kodi/fireplace", status)
             runner = web.AppRunner(app)
+            cleanup.push_async_callback(runner.cleanup)
             await runner.setup()
             site = web.TCPSite(runner, "127.0.0.1", 0)
             await site.start()
-            try:
-                port = site._server.sockets[0].getsockname()[1]
-                config["resource"] = f"http://127.0.0.1:{port}/kodi/fireplace"
-                rest = create_rest_data_from_config(hass, config)
-                await rest.async_update()
-                self.assertIsNone(rest.last_exception)
-                proof = json.loads(rest.data)
-                state = Template(raw["sensor"][0]["value_template"], hass).async_render(
-                    {"value_json": proof}
-                )
-                self.assertEqual(state, "playing")
-                self.assertTrue(
-                    proof["owned"] and proof["file_matches"] and proof["progressing"]
-                )
-                self.assertEqual(len(calls), 1)
-                method, payload, headers = calls[0]
-                self.assertEqual(method, "POST")
-                self.assertEqual(json.loads(payload), {"action": "status"})
-                self.assertEqual(headers["X-HA-Host-Token"], "host_actions_token")
-                self.assertEqual(headers["Content-Type"], "application/json")
-                self.assertEqual(raw["timeout"], 3)
-                self.assertEqual(raw["scan_interval"], 86400)
-            finally:
-                await runner.cleanup()
-                await hass.async_stop(force=True)
+            port = site._server.sockets[0].getsockname()[1]
+            config["resource"] = f"http://127.0.0.1:{port}/kodi/fireplace"
+            rest = create_rest_data_from_config(hass, config)
+            await rest.async_update()
+            self.assertIsNone(rest.last_exception)
+            proof = json.loads(rest.data)
+            state = Template(raw["sensor"][0]["value_template"], hass).async_render(
+                {"value_json": proof}
+            )
+            self.assertEqual(state, "playing")
+            self.assertTrue(
+                proof["owned"] and proof["file_matches"] and proof["progressing"]
+            )
+            self.assertEqual(len(calls), 1)
+            method, payload, headers = calls[0]
+            self.assertEqual(method, "POST")
+            self.assertEqual(json.loads(payload), {"action": "status"})
+            self.assertEqual(headers["X-HA-Host-Token"], "host_actions_token")
+            self.assertEqual(headers["Content-Type"], "application/json")
+            self.assertEqual(raw["timeout"], 3)
+            self.assertEqual(raw["scan_interval"], 86400)
