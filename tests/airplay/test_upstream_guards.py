@@ -603,19 +603,20 @@ int main(void) {
 """,
         )
 
-    def test_fcup_cache_waits_for_every_playlist(self) -> None:
+    def test_fcup_cache_resolves_real_storage_aliases(self) -> None:
         helper = (
-            _between(
-                self.video,
-                "bool airplay_video_cache_complete(",
-                "\n}\n",
-            )
+            _between(self.video, "bool airplay_video_cache_complete(", "\n}\n")
             + "\n}\n"
+        )
+        storage = _between(self.video, "int store_media_playlist(", "\n}\n") + "\n}\n"
+        media_types = _between(
+            self.video, "typedef enum playlist_type_e", "struct airplay_video_s"
         )
         self.run_code(
             _C_HEADERS
+            + media_types
             + r"""
-typedef struct { const char *playlist; } media_item_t;
+typedef struct media_item_s media_item_t;
 typedef struct {
     const char *playback_location;
     const char *uri_prefix;
@@ -623,7 +624,16 @@ typedef struct {
     media_item_t *media_data_store;
     int num_uri;
 } airplay_video_t;
+static void parse_media_playlist(media_item_t *item) { (void) item; }
+static char *copy_playlist(const char *value) {
+    size_t length = strlen(value) + 1;
+    char *copy = malloc(length);
+    assert(copy);
+    memcpy(copy, value, length);
+    return copy;
+}
 """
+            + storage
             + helper
             + r"""
 int main(void) {
@@ -631,13 +641,27 @@ int main(void) {
     assert(airplay_video_cache_complete(&video));
     video.uri_prefix = "mlhls://fixture";
     assert(!airplay_video_cache_complete(&video));
-    media_item_t media[2] = {{.playlist = "#EXTM3U\n"}, {.playlist = NULL}};
+    char uri[] = "mlhls://fixture/video.m3u8";
+    media_item_t media[2] = {{.uri = uri, .num = 0}, {.uri = uri, .num = 1}};
     video.master_playlist = "#EXTM3U\n";
     video.media_data_store = media;
     video.num_uri = 2;
+    int count = 1;
+    float duration = 1.0f;
+    bool endlist = true;
+    const char *body = "#EXTM3U\n#EXTINF:1,\nhttp://media.example/segment.ts\n#EXT-X-ENDLIST\n";
+    assert(!store_media_playlist(&video, copy_playlist(body), &count, &duration, &endlist, 0));
     assert(!airplay_video_cache_complete(&video));
-    media[1].playlist = "#EXTM3U\n";
+    assert(store_media_playlist(&video, copy_playlist(body), &count, &duration, &endlist, 1) == 1);
+    assert(media[1].num == 0 && !media[1].playlist);
     assert(airplay_video_cache_complete(&video));
+    media[1].num = -1;
+    assert(!airplay_video_cache_complete(&video));
+    media[1].num = video.num_uri;
+    assert(!airplay_video_cache_complete(&video));
+    media[1].num = 0;
+    assert(airplay_video_cache_complete(&video));
+    free(media[0].playlist);
     return 0;
 }
 """,

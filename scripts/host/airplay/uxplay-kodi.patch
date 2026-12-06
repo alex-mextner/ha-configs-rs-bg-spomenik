@@ -1300,7 +1300,7 @@
  #include <stdio.h>
  #include <string.h>
  #include <stdbool.h>
-@@ -281,6 +282,20 @@
+@@ -281,6 +282,22 @@
      return airplay_video->local_uri_prefix;
  }
  
@@ -1312,7 +1312,9 @@
 +        !airplay_video->master_playlist[0] || !airplay_video->media_data_store ||
 +        airplay_video->num_uri <= 0) return false;
 +    for (int i = 0; i < airplay_video->num_uri; ++i) {
-+        const char *playlist = airplay_video->media_data_store[i].playlist;
++        int canonical = airplay_video->media_data_store[i].num;
++        if (canonical < 0 || canonical >= airplay_video->num_uri) return false;
++        const char *playlist = airplay_video->media_data_store[canonical].playlist;
 +        if (!playlist || !playlist[0]) return false;
 +    }
 +    return true;
@@ -1321,7 +1323,7 @@
  int get_next_FCUP_RequestID(airplay_video_t *airplay_video) {    
      return ++(airplay_video->FCUP_RequestID);
  }
-@@ -308,108 +323,110 @@
+@@ -308,108 +325,110 @@
      char *name;
  } language_t;
  
@@ -1525,7 +1527,7 @@
  }
  
  char * select_master_playlist_language(airplay_video_t *airplay_video, char *master_playlist) {
-@@ -442,7 +459,10 @@
+@@ -442,7 +461,10 @@
          printf("%2d %-5.5s \"%s\" %s\n",i, languages[i].code, languages[i].name, (languages[i].is_default ? "(DEFAULT)" : ""));
      }
      printf("\n");
@@ -1537,7 +1539,7 @@
  
      const char *ptrc = airplay_video->lang;;
      code = NULL;
-@@ -486,10 +506,12 @@
+@@ -486,10 +508,12 @@
      if (name != language_name) {   /* compare addresses */
          size_t len = strlen(name);
          char *new_language_name = (char *) calloc(len + 1, sizeof(char));
@@ -1553,7 +1555,7 @@
          }
          memcpy(new_language_name, name, len);
          set_language_name(airplay_video, new_language_name, len);
-@@ -505,6 +527,10 @@
+@@ -505,6 +529,10 @@
          }
      }
      char *new_master_playlist = (char *) calloc(len + 1, sizeof(char));
@@ -1564,7 +1566,7 @@
  
      char *ptr = new_master_playlist;
      for (int i = 0; i < slices; i++) {
-@@ -514,10 +540,7 @@
+@@ -514,10 +542,7 @@
          }
      }
  
@@ -1576,7 +1578,7 @@
      free (master_playlist);
      
      return new_master_playlist;
-@@ -692,6 +715,7 @@
+@@ -692,6 +717,7 @@
  /* parse Master Playlist, make table of Media Playlist uri's that it lists */
  int create_media_uri_table(const char *url_prefix, const char *master_playlist_data,
                             int datalen, char ***media_uri_table, int *num_uri) {
@@ -1584,7 +1586,7 @@
      const char *ptr = strstr(master_playlist_data, url_prefix);
      char ** table = NULL;
      if (ptr == NULL) {
-@@ -742,53 +766,57 @@
+@@ -742,53 +768,57 @@
  }
  
  /* Adjust uri prefixes in the Master Playlist, for sending to the Media Player */
