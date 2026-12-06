@@ -262,15 +262,20 @@
      }
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -59,7 +59,7 @@
+@@ -59,8 +59,11 @@
       message ( STATUS "define GST_MACOS" )
  endif()
  
 -add_executable( uxplay uxplay.cpp )
-+add_executable( uxplay uxplay.cpp kodi_renderer.cpp )
- target_link_libraries( uxplay renderers airplay )
+-target_link_libraries( uxplay renderers airplay )
++find_package(PkgConfig REQUIRED)
++pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
++
++add_executable( uxplay uxplay.cpp kodi_renderer.cpp kodi_uri_policy.cpp )
++target_link_libraries( uxplay renderers airplay PkgConfig::GIO )
  if (DBUS_FOUND)
        target_link_libraries( uxplay ${DBUS_LIBRARY})
+ endif()
 --- a/lib/http_handlers.h
 +++ b/lib/http_handlers.h
 @@ -19,6 +19,208 @@
