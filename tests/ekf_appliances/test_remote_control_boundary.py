@@ -1,3 +1,4 @@
+# Copyright (C) 2026 alex-mextner
 """Exercise the real controller against in-memory HA state/service boundaries."""
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
+
+from test_navigation_hold import Clock
 
 PREFIX = "remote_control_boundary_test"
 package = ModuleType(PREFIX)
@@ -146,6 +149,143 @@ class RemoteControlBoundaryTests(unittest.IsolatedAsyncioTestCase):
             for call in self.hass.services.calls
             if call[:2] == ("remote_announcements", "reject")
         ]
+
+    async def test_navigation_hold_consumes_only_repeats_of_same_physical_press(
+        self,
+    ) -> None:
+        clock = Clock()
+        hold = self.controller.navigation_hold
+        hold.clock, hold.schedule = lambda: clock.now, clock.schedule
+        wall = self.controller.mode.clock()
+        first = self.controller.physical_press(
+            "down", wall, press_id="Odroid:down:10", captured_monotonic=clock.now
+        )
+        self.assertTrue(first)
+        self.assertFalse(hold.active)
+        await clock.advance(0.216)
+        repeated = self.controller.physical_press(
+            "down",
+            wall + 0.216,
+            press_id="Odroid:down:10",
+            captured_monotonic=clock.now,
+        )
+        self.assertFalse(repeated)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        self.assertEqual(
+            [call[:3] for call in self.device_calls()],
+            [
+                (
+                    "script",
+                    "remote_nav",
+                    {"direction": "down", "pair": "projector", "native": False},
+                )
+            ],
+        )
+        self.controller.physical_press("ok", wall + 0.300, press_id="Odroid:ok:10.3")
+        self.assertFalse(hold.active)
+        await clock.advance(1)
+        self.assertEqual(len(self.device_calls()), 1)
+
+    async def test_navigation_hold_keeps_speaker_arrows_on_original_route(self) -> None:
+        clock = Clock()
+        hold = self.controller.navigation_hold
+        hold.clock, hold.schedule = lambda: clock.now, clock.schedule
+        self.hass.states.set("input_boolean.audio_mode", "on")
+        self.controller.refresh()
+        wall = self.controller.mode.clock()
+        for offset in (0, 0.216, 0.324):
+            clock.now = 10 + offset
+            self.assertTrue(
+                self.controller.physical_press(
+                    "down",
+                    wall + offset,
+                    press_id="Odroid:down:10",
+                    captured_monotonic=clock.now,
+                )
+            )
+        await asyncio.sleep(0)
+        self.assertFalse(hold.active)
+        self.assertEqual(self.device_calls(), [])
+
+    async def test_navigation_hold_rechecks_generation_after_draining_native_fifo(
+        self,
+    ) -> None:
+        clock = Clock()
+        hold = self.controller.navigation_hold
+        hold.clock, hold.schedule = lambda: clock.now, clock.schedule
+        wall = self.controller.mode.clock()
+        self.controller.physical_press(
+            "down", wall, press_id="Odroid:down:10", captured_monotonic=clock.now
+        )
+        await clock.advance(0.216)
+        self.controller.physical_press(
+            "down",
+            wall + 0.216,
+            press_id="Odroid:down:10",
+            captured_monotonic=clock.now,
+        )
+
+        def drain() -> None:
+            self.runtime.receiver.drain_pending = lambda: None
+            self.controller.physical_press(
+                "left",
+                wall + 0.217,
+                press_id="Odroid:left:10.217",
+                captured_monotonic=clock.now,
+            )
+
+        self.runtime.receiver = SimpleNamespace(
+            drain_pending=drain,
+            enabled=True,
+            source="Odroid",
+            native=SimpleNamespace(connected=True),
+        )
+        await asyncio.sleep(0)
+        self.assertEqual(self.device_calls(), [])
+        self.assertFalse(hold.active)
+
+    async def test_navigation_hold_owns_new_task_with_ha_eager_default(self) -> None:
+        clock = Clock()
+        hold = self.controller.navigation_hold
+        hold.clock, hold.schedule = lambda: clock.now, clock.schedule
+        self.hass.async_create_task = lambda coroutine, eager_start=True: asyncio.Task(
+            coroutine, loop=self.hass.loop, eager_start=eager_start
+        )
+        wall = self.controller.mode.clock()
+        self.controller.physical_press(
+            "down", wall, press_id="down", captured_monotonic=clock.now
+        )
+
+        def drain() -> None:
+            self.runtime.receiver.drain_pending = lambda: None
+            self.controller.physical_press(
+                "left", wall + 0.217, press_id="left", captured_monotonic=clock.now
+            )
+            clock.now += 0.108
+            self.controller.physical_press(
+                "left", wall + 0.325, press_id="left", captured_monotonic=clock.now
+            )
+
+        self.runtime.receiver = SimpleNamespace(
+            drain_pending=drain,
+            enabled=True,
+            source="Odroid",
+            native=SimpleNamespace(connected=True),
+        )
+        await clock.advance(0.216)
+        self.controller.physical_press(
+            "down", wall + 0.216, press_id="down", captured_monotonic=clock.now
+        )
+        await asyncio.sleep(0)
+        self.assertTrue(hold.active)
+        self.assertEqual(hold.identity[1], "left")
+        self.assertIsNotNone(hold._task)
+        self.assertFalse(hold._task.done())
+        await asyncio.sleep(0)
+        self.assertEqual(
+            [call[2]["direction"] for call in self.device_calls()], ["left"]
+        )
 
     async def test_guard_rechecks_after_a_projector_route_was_captured(self) -> None:
         route = self.controller.resolve({})
