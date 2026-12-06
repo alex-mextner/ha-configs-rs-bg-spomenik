@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -11,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -149,25 +152,104 @@ class MirrorLiveTests(unittest.TestCase):
             self.process.kill()
             self.process.wait(timeout=2)
 
+    def live_snapshot(self, url: str) -> tuple[bytes, str]:
+        """Collect at most 512 KiB within one second, without waiting for EOF."""
+        location = urllib.parse.urlsplit(url)
+        connection = http.client.HTTPConnection("127.0.0.1", location.port, timeout=1)
+        deadline = time.monotonic() + 1
+        data = bytearray()
+        outcome = "deadline"
+        try:
+            connection.request("GET", location.path)
+            transport = connection.sock
+            remaining = deadline - time.monotonic()
+            if transport is None or remaining <= 0:
+                return bytes(data), outcome
+            transport.settimeout(remaining)
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    return bytes(data), f"http_status_{response.status}"
+                while len(data) < 512 * 1024:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    transport.settimeout(remaining)
+                    chunk = response.read1(min(65536, 512 * 1024 - len(data)))
+                    if not chunk:
+                        outcome = "eof"
+                        break
+                    data.extend(chunk)
+                else:
+                    outcome = "byte_cap"
+        except (OSError, http.client.HTTPException) as error:
+            outcome = type(error).__name__
+        finally:
+            connection.close()
+        return bytes(data), outcome
+
+    def snapshot_probe(self, snapshot: bytes) -> list[str]:
+        """Inspect the bounded file after failure; file EOF is not a live proof."""
+        source = self.folder / "failure-live-snapshot.ts"
+        source.write_bytes(snapshot)
+        try:
+            probe = subprocess.run(  # noqa: S603 - fixed ffprobe and private fixture snapshot
+                [
+                    "/usr/bin/ffprobe",
+                    "-v",
+                    "warning",
+                    "-select_streams",
+                    "v:0",
+                    "-count_frames",
+                    "-show_entries",
+                    "stream=codec_name,nb_read_frames,start_pts,start_time,duration_ts,duration",
+                    "-of",
+                    "json",
+                    str(source),
+                ],
+                check=False,
+                capture_output=True,
+                timeout=2,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return ["snapshot_ffprobe_error=" + type(error).__name__]
+        return [
+            f"snapshot_ffprobe_returncode={probe.returncode}",
+            "snapshot_ffprobe=" + probe.stdout.decode(errors="replace")[-4000:],
+            "snapshot_ffprobe_errors=" + probe.stderr.decode(errors="replace")[-2000:],
+        ]
+
     def failure_report(self) -> str:
-        """Retain bounded decoder and actual PAT/PMT evidence after a failed proof."""
+        """Retain bounded counters, live bytes and decoder evidence after failure."""
+        stdout_frames = sum(
+            bool(line) and not line.startswith(b"#")
+            for line in self.host.transport.splitlines()
+        )
         lines = [
             "Live first-frame proof failed: " + type(self.host.failure).__name__,
+            (
+                f"decoder_stdout_bytes={len(self.host.transport)} "
+                f"decoder_stdout_frames={stdout_frames} "
+                f"decoder_finished={self.host.finished.is_set()}"
+            ),
             self.log_path.read_text()[-8000:],
         ]
         starts = [a for a in self.host.actions if a["operation"] == "start"]
         if starts:
+            url = str(starts[0]["url"])
             try:
                 with urllib.request.urlopen(  # noqa: S310 - authenticated fixture loopback URL
-                    str(starts[0]["url"]), timeout=1
+                    urllib.parse.urljoin(url, "/health"), timeout=1
                 ) as response:
-                    prefix = response.read1(188 * 128)
-                lines.append(
-                    f"retained_prefix_bytes={len(prefix)} "
-                    f"first_ts_packets_hex={prefix[: 188 * 4].hex()}"
-                )
-            except OSError as error:
-                lines.append("prefix_probe_error=" + type(error).__name__)
+                    health = json.loads(response.read(8192))
+                lines.append("relay_health=" + json.dumps(health, sort_keys=True))
+            except (OSError, ValueError) as error:
+                lines.append("health_probe_error=" + type(error).__name__)
+            snapshot, outcome = self.live_snapshot(url)
+            lines.append(
+                f"snapshot_bytes={len(snapshot)} snapshot_outcome={outcome} "
+                f"first_ts_packets_hex={snapshot[: 188 * 4].hex()}"
+            )
+            lines.extend(self.snapshot_probe(snapshot))
         decoder = getattr(self.host, "decoder_errors", b"").decode(errors="replace")
         lines.append(
             re.sub(r"/airplay/[0-9a-f]{16}\.ts", "/airplay/<session>.ts", decoder)[
