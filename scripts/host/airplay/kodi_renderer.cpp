@@ -451,6 +451,64 @@ GstPadProbeReturn parsed_video(GstPad *pad, GstPadProbeInfo *info, gpointer opaq
     return GST_PAD_PROBE_OK;
 }
 
+bool video_access_unit(GstBuffer *buffer) {
+    GstMapInfo map {};
+    if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) return false;
+    bool found = false;
+    for (size_t start = nal_start(map.data, map.size, 0); start < map.size;
+         start = nal_start(map.data, map.size, start + 1)) {
+        const unsigned char type = map.data[start] & 0x1f;
+        if (type >= 1 && type <= 5) { found = true; break; }
+    }
+    gst_buffer_unmap(buffer, &map);
+    return found;
+}
+
+GstBuffer *video_boundary_buffer() {
+    // A non-VCL access-unit delimiter creates a separate, bounded PES. It lets
+    // consumers finish the preceding picture, including an unbounded large PES.
+    // No picture, timestamp, duration, source EOS, or audio is fabricated here.
+    static const unsigned char aud[] = {0, 0, 0, 1, 9, 0xf0};
+    GstBuffer *buffer = gst_buffer_new_allocate(nullptr, sizeof(aud), nullptr);
+    if (!buffer) return nullptr;
+    gst_buffer_fill(buffer, 0, aud, sizeof(aud));
+    GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_HEADER);
+    GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT);
+    GST_BUFFER_DURATION(buffer) = 0;
+    return buffer;
+}
+
+GstFlowReturn chain_video_boundary(GstPad *pad, GstBuffer *video) {
+    GstBuffer *boundary = video_boundary_buffer();
+    GstPad *peer = gst_pad_get_peer(pad);
+    if (!boundary || !peer) {
+        if (boundary) gst_buffer_unref(boundary);
+        if (peer) gst_object_unref(peer);
+        gst_buffer_unref(video);
+        return GST_FLOW_ERROR;
+    }
+    // Ownership is transferred exactly once to the peer chain. The source pad
+    // has already delivered its sticky caps/segment before this data probe.
+    GstFlowReturn flow = gst_pad_chain(peer, video);
+    if (flow == GST_FLOW_OK) flow = gst_pad_chain(peer, boundary);
+    else gst_buffer_unref(boundary);
+    gst_object_unref(peer);
+    return flow;
+}
+
+GstPadProbeReturn delimit_parsed_video(GstPad *pad, GstPadProbeInfo *info,
+                                      gpointer opaque) {
+    Output *out = static_cast<Output *>(opaque);
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (out->cancelled) return GST_PAD_PROBE_DROP;
+    if (!buffer || !video_access_unit(buffer)) return GST_PAD_PROBE_OK;
+    // HANDLED prevents the original buffer from being forwarded a second time;
+    // the peer's actual flow result remains visible to the upstream source.
+    GST_PAD_PROBE_INFO_DATA(info) = nullptr;
+    GST_PAD_PROBE_INFO_FLOW_RETURN(info) = chain_video_boundary(pad, buffer);
+    return GST_PAD_PROBE_HANDLED;
+}
+
 void wake_output(Output *out) {
     if (out->wake_fd < 0) return;
     uint64_t one = 1;
@@ -648,6 +706,8 @@ bool create_pipeline(uint64_t timestamp) {
     GstPad *pad = gst_element_get_static_pad(parser, "src");
     gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, parsed_video,
                      media.output.get(), nullptr);
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, delimit_parsed_video,
+                     media.output.get(), nullptr);
     gst_object_unref(pad);
     gst_object_unref(parser);
     g_signal_connect(media.sink, "new-sample", G_CALLBACK(new_sample), media.output.get());
@@ -749,6 +809,7 @@ void uri_video_probe(Output *out, GstElement *branch) {
     GstElement *parser = gst_bin_get_by_name(GST_BIN(branch), "uri_h264_parser");
     GstPad *parsed = gst_element_get_static_pad(parser, "src");
     gst_pad_add_probe(parsed, GST_PAD_PROBE_TYPE_BUFFER, parsed_video, out, nullptr);
+    gst_pad_add_probe(parsed, GST_PAD_PROBE_TYPE_BUFFER, delimit_parsed_video, out, nullptr);
     gst_object_unref(parsed);
     gst_object_unref(parser);
     out->video_linked = true;
