@@ -30,7 +30,7 @@ class CLITests(unittest.TestCase):
         boundary = HTTPBoundary(responses)
         with (
             patch.dict(os.environ, {"HA_TOKEN": "fixture-token"}),
-            patch("urllib.request.urlopen", boundary),
+            patch("urllib.request.OpenerDirector.open", boundary),
             patch("getpass.getpass", return_value=password or ""),
             patch("sys.stdin.isatty", return_value=True),
             contextlib.redirect_stdout(output),

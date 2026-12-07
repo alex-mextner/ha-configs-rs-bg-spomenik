@@ -6,9 +6,13 @@ import io
 import json
 import sys
 import unittest
+import urllib.request
+from email.message import Message
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from transmission_lib import (
@@ -66,7 +70,7 @@ class HAClientTests(unittest.TestCase):
                 },
             ]
         )
-        with patch("urllib.request.urlopen", boundary):
+        with patch("urllib.request.OpenerDirector.open", boundary):
             self.assertTrue(
                 client.save_credentials("ultra", "fixture-password")["password_saved"]
             )
@@ -106,7 +110,7 @@ class HAClientTests(unittest.TestCase):
                 },
             ]
         )
-        with patch("urllib.request.urlopen", boundary):
+        with patch("urllib.request.OpenerDirector.open", boundary):
             self.assertEqual(
                 client.search("Example Series")["results"][0]["id"], "rt-123"
             )
@@ -145,7 +149,7 @@ class HAClientTests(unittest.TestCase):
                 {"service_response": {"ok": True, "torrent_id": 4}},
             ]
         )
-        with patch("urllib.request.urlopen", boundary):
+        with patch("urllib.request.OpenerDirector.open", boundary):
             self.assertEqual(client.files(4)[0]["index"], 0)
             self.assertTrue(client.select_files(4, [0])["ok"])
             client.control("verify", 4)
@@ -157,7 +161,7 @@ class HAClientTests(unittest.TestCase):
     def test_invalid_service_response_is_not_reported_as_success(self) -> None:
         client = HomeAssistantTransmissionClient("fixture-token")
         with (
-            patch("urllib.request.urlopen", HTTPBoundary([[]])),
+            patch("urllib.request.OpenerDirector.open", HTTPBoundary([[]])),
             self.assertRaises(TransmissionError),
         ):
             client.search("Example")
@@ -207,6 +211,126 @@ class DirectSelectionTests(unittest.TestCase):
         ):
             client.select_files(5, [4])
         rpc.assert_not_called()
+
+
+class RedirectBoundary(urllib.request.BaseHandler):
+    """Return synthetic redirects without opening a socket."""
+
+    handler_order = 100
+
+    def __init__(self, redirects: dict[str, str]) -> None:
+        self.redirects = redirects
+        self.requests: list[tuple[str, str | None]] = []
+
+    def http_open(self, request: urllib.request.Request) -> Any:
+        self.requests.append((request.full_url, request.get_header("Authorization")))
+        headers = Message()
+        target = self.redirects.get(request.full_url)
+        if target is not None:
+            headers["Location"] = target
+        response = addinfourl(
+            io.BytesIO(b'{"ok":true}'),
+            headers,
+            request.full_url,
+            302 if target is not None else 200,
+        )
+        response.msg = "Found" if target is not None else "OK"
+        return response
+
+    https_open = http_open
+
+
+class HARedirectTests(unittest.TestCase):
+    """Keep the synthetic HA bearer token on its configured origin."""
+
+    def request(self, redirects: dict[str, str]) -> tuple[bytes, RedirectBoundary]:
+        boundary = RedirectBoundary(redirects)
+        build_opener = urllib.request.build_opener
+
+        build = partial(build_opener, boundary)
+
+        with (
+            patch.object(urllib.request, "_opener", build_opener(boundary)),
+            patch.object(urllib.request, "build_opener", side_effect=build),
+            patch("socket.create_connection", side_effect=AssertionError("No network")),
+        ):
+            client = HomeAssistantTransmissionClient(
+                "synthetic-bearer-for-unit-tests", "https://ha.invalid"
+            )
+            return client._request("/api/status"), boundary
+
+    def test_redirect_rejects_other_origin_before_transmitting_token(self) -> None:
+        for target in (
+            "https://other.invalid/collect",
+            "https://ha.invalid:8443/collect",
+            "http://ha.invalid/collect",
+            "ftp://ha.invalid/collect",
+        ):
+            with self.subTest(target=target):
+                boundary = RedirectBoundary({"https://ha.invalid/api/status": target})
+                build_opener = urllib.request.build_opener
+
+                build = partial(build_opener, boundary)
+
+                with (
+                    patch.object(urllib.request, "_opener", build_opener(boundary)),
+                    patch.object(urllib.request, "build_opener", side_effect=build),
+                    patch(
+                        "socket.create_connection",
+                        side_effect=AssertionError("No network"),
+                    ),
+                ):
+                    client = HomeAssistantTransmissionClient(
+                        "synthetic-bearer-for-unit-tests", "https://ha.invalid"
+                    )
+                    with self.assertRaises(TransmissionError):
+                        client._request("/api/status")
+                self.assertEqual(
+                    boundary.requests,
+                    [
+                        (
+                            "https://ha.invalid/api/status",
+                            "Bearer synthetic-bearer-for-unit-tests",
+                        )
+                    ],
+                )
+
+    def test_redirect_allows_same_origin_with_normalized_default_port(self) -> None:
+        data, boundary = self.request(
+            {"https://ha.invalid/api/status": "https://HA.INVALID:443/api/ready"}
+        )
+        self.assertEqual(data, b'{"ok":true}')
+        self.assertEqual(len(boundary.requests), 2)
+        self.assertEqual(
+            {header for _, header in boundary.requests},
+            {"Bearer synthetic-bearer-for-unit-tests"},
+        )
+
+    def test_redirect_checks_every_hop_before_a_different_origin(self) -> None:
+        boundary = RedirectBoundary(
+            {
+                "https://ha.invalid/api/status": "/api/next",
+                "https://ha.invalid/api/next": "https://other.invalid/collect",
+            }
+        )
+        build_opener = urllib.request.build_opener
+
+        build = partial(build_opener, boundary)
+
+        with (
+            patch.object(urllib.request, "_opener", build_opener(boundary)),
+            patch.object(urllib.request, "build_opener", side_effect=build),
+            patch("socket.create_connection", side_effect=AssertionError("No network")),
+        ):
+            client = HomeAssistantTransmissionClient(
+                "synthetic-bearer-for-unit-tests", "https://ha.invalid"
+            )
+            with self.assertRaises(TransmissionError):
+                client._request("/api/status")
+        self.assertEqual(
+            [url for url, _ in boundary.requests],
+            ["https://ha.invalid/api/status", "https://ha.invalid/api/next"],
+        )
 
 
 if __name__ == "__main__":
