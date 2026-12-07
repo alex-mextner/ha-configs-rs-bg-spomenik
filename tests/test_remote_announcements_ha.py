@@ -2272,7 +2272,7 @@ class RuntimeTests(runtime.RuntimeFixture):
         # Interface discovery is an OS boundary unavailable in this isolated runner.
         with (
             patch(
-                "homeassistant.components.network.async_get_source_ip",
+                "homeassistant.components.http.async_get_source_ip",
                 AsyncMock(return_value="127.0.0.1"),
             ),
             patch(

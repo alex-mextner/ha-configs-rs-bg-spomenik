@@ -422,6 +422,9 @@ services:
           cpus: "0.5"
 
   flaresolverr:
+    extra_hosts:
+      - homeassistant:host-gateway
+      - homeassistant.local:host-gateway
     image: ghcr.io/flaresolverr/flaresolverr:latest
     container_name: flaresolverr
     environment:
