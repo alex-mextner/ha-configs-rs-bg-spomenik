@@ -36,6 +36,11 @@ def save(name, value):
         out.flush()
         os.fsync(out.fileno())
     os.replace(temp, path)
+    directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 def local_guard():
     result = subprocess.run(['/usr/bin/python3', STORAGE_GUARD, str(DEST), str(RUNTIME), str(RUNTIME / 'ops')],
@@ -162,11 +167,30 @@ def queue_states():
         raise RuntimeError('required Immich queues are missing')
     return selected
 
+def flush_destination(ready):
+    """Make the copied files durable on the verified SSD before issuing proof."""
+    local_guard()
+    before = readiness()
+    if not before.get('ready') or before['copy_status_sha256'] != ready['copy_status_sha256']:
+        raise RuntimeError('copy must be successful and idle before SSD flush')
+    started = now()
+    result = subprocess.run(['/usr/bin/sync', '-f', str(DEST)], capture_output=True, text=True, timeout=180)
+    if result.returncode:
+        raise RuntimeError('destination SSD filesystem flush failed: exit ' + str(result.returncode))
+    local_guard()
+    after = readiness()
+    if not after.get('ready') or after['copy_status_sha256'] != ready['copy_status_sha256']:
+        raise RuntimeError('copy state changed during SSD flush')
+    record = {'completed': True, 'started_at': started, 'finished_at': now(),
+              'copy_status_sha256': ready['copy_status_sha256'], 'method': 'sync -f destination', 'timeout_seconds': 180}
+    save('data-sync.json', record)
+    return record
+
 def verify_copy(ready):
     proof_path = STATE / 'verification.json'
     if proof_path.exists():
         old = json.loads(proof_path.read_text())
-        if old.get('verified') is True and old.get('copy_status_sha256') == ready['copy_status_sha256']:
+        if old.get('verified') is True and old.get('copy_status_sha256') == ready['copy_status_sha256'] and old.get('data_sync', {}).get('completed') is True:
             return old  # Private immutable copy; reuse proof for API-only retries.
     proof = {'verified': False, 'started_at': now(), 'copy_status_sha256': ready['copy_status_sha256']}
     save('verification.json', proof)
@@ -196,7 +220,7 @@ def verify_copy(ready):
         proof.update(failed_at=now(), reason='sample SHA256 mismatch')
         save('verification.json', proof)
         raise RuntimeError('archive JPEG sample SHA256 mismatch')
-    local_guard()
+    proof['data_sync'] = flush_destination(ready)
     remote('guard')
     after = readiness()
     if not after.get('ready') or after['copy_status_sha256'] != ready['copy_status_sha256']:

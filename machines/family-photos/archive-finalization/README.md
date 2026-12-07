@@ -33,3 +33,10 @@ Local evidence: `/mnt/models/family-photos/ops/archive-finalization/` (0700; JSO
 Python syntax, live SSD guards, scoped-key GET access, actual OnSuccess/drop-in/timer state and unchanged copy PID were checked. Only the safe active-copy/readiness path was run; it did not scan source data, run SMART, or change queues. Full verification is intentionally deferred until the current copy succeeds.
 
 Check `systemctl --user status family-photos-archive-finalize.timer family-photos-archive-finalize.service` and private `status.json`. Waiting is normal while either copy is incomplete. A failed guard or copy leaves a failed service with an explicit reason. Inspect `verification.json` and `smart-start-response.json` for eventual proof; SMART exit history flags are retained rather than discarded.
+
+
+## Destination durability
+
+Before a new verification receipt can become verified, the finalizer checks the exact SSD and idle/successful copy, runs `sync -f` on the destination filesystem with a 180-second timeout, and repeats the guards. The successful `data_sync` receipt carries the same copy-status digest; cleanup admission requires it. JSON checkpoint writes also fsync their parent directory.
+
+The initial copy finished while this change was being prepared. Its original verification time was preserved, a private original-verification snapshot was kept, and a guarded catch-up filesystem flush completed on 2026-12-07 at 21:25:30 CET. The supplemental receipt records this ordering explicitly. Existing completion and SMART markers were unchanged, and no copy or self-test was restarted.

@@ -1,3 +1,5 @@
+# Initial SSD bootstrap only. After upload-storage activation, preserve the generated
+# runtime compose and its durable state; never redeploy this file over an active store.
 name: family-photos
 services:
   immich-server:
