@@ -61,6 +61,7 @@ known_devices.yaml
 # Secrets and credentials
 secrets.yaml
 .env
+.env.tuya-local
 
 # HACS-managed submodule integrations: custom_components/<domain> is a plain
 # rsync copy of submodules/<repo>/custom_components/<domain>, not a symlink
@@ -87,3 +88,18 @@ backups/integration-updates/
 
 # Host-provisioned tools for container commit hooks (not source).
 .tools/
+
+# Native vacuum controls; vendor map bundle remains an ignored pinned artifact.
+!www/vacuum-control/
+www/vacuum-control/*
+!www/vacuum-control/vacuum-control-card.js
+!www/vacuum-control/vacuum-control-model.js
+
+# Local deployment snapshots, private media and downloaded dependencies.
+*.bak-*
+.3d-cli-deployed
+private-media/
+scripts/host/*.whl
+
+# This integration is deployed from its separately versioned private checkout.
+custom_components/smart_remote_v2
