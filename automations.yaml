@@ -29,3 +29,50 @@
       target:
         entity_id: switch.motion_detection
   mode: single
+- id: laptop_voice_fallback
+  alias: 'Голос: запасной пайплайн, когда ноутбук недоступен'
+  description: 'STT (faster-whisper, CUDA) и LLM (Ollama для HGA) работают на ПК ubuntu-pc
+    (ubuntu-pc.tailbfe8ea.ts.net). Когда мост ноутбука (binary_sensor.host_action_bridge,
+    проверка раз в минуту) недоступен 2 мин, спутник «Брачо» переключается на пайплайн
+    «Брачо (без ноутбука)»: Vosk на ODROID + локальные интенты HA. Когда ноутбук вернулся
+    — обратно на предпочтительный пайплайн. Сущность stt.faster_whisper при выключенном
+    сервере остаётся available, поэтому триггер — мост. Создано 2026-10-11 (HALaptopLink).'
+  triggers:
+  - trigger: state
+    entity_id: binary_sensor.host_action_bridge
+    to: 'off'
+    for:
+      minutes: 2
+  - trigger: state
+    entity_id: binary_sensor.host_action_bridge
+    to: 'on'
+    for:
+      seconds: 30
+  - trigger: state
+    entity_id: select.bracho_assistant
+    from: unavailable
+  - trigger: homeassistant
+    event: start
+  conditions:
+  - condition: template
+    value_template: '{{ states(''select.bracho_assistant'') not in [''unavailable'',''unknown'']
+      }}'
+  actions:
+  - variables:
+      target: '{{ ''preferred'' if is_state(''binary_sensor.host_action_bridge'',''on'')
+        else ''Брачо (без ноутбука)'' }}'
+  - condition: template
+    value_template: '{{ states(''select.bracho_assistant'') != target }}'
+  - action: select.select_option
+    target:
+      entity_id: select.bracho_assistant
+    data:
+      option: '{{ target }}'
+    continue_on_error: true
+  - action: logbook.log
+    data:
+      name: Голос
+      message: 'Спутник «Брачо» → {{ target }} (ноутбук: {{ states(''binary_sensor.host_action_bridge'')
+        }})'
+      entity_id: select.bracho_assistant
+  mode: restart
