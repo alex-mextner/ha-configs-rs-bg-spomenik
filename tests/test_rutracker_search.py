@@ -15,6 +15,20 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = ROOT / "custom_components/rutracker_transmission"
 
 
+def _offline_node_allowed(node: ast.AST) -> bool:
+    """Keep the same trusted source while excluding HA imports and validation schemas."""
+    if isinstance(node, ast.ImportFrom):
+        return not (node.level or (node.module or "").startswith("homeassistant"))
+    if isinstance(node, ast.Import):
+        return all(alias.name != "voluptuous" for alias in node.names)
+    if isinstance(node, ast.Assign):
+        return not any(
+            isinstance(target, ast.Name) and target.id.endswith("_SCHEMA")
+            for target in node.targets
+        )
+    return True
+
+
 def load_search_code() -> Any:
     module = ModuleType("search_pipeline_under_test")
     sys.modules[module.__name__] = module
@@ -34,31 +48,17 @@ def load_search_code() -> Any:
                 if not key.startswith("__")
             }
         )
-    tree = ast.parse((COMPONENT / "__init__.py").read_text())
-    selected = []
-    for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and (
-            node.level or (node.module or "").startswith("homeassistant")
-        ):
-            continue
-        if isinstance(node, ast.Import) and any(
-            alias.name == "voluptuous" for alias in node.names
-        ):
-            continue
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id.endswith("_SCHEMA")
-            for target in node.targets
-        ):
-            continue
-        selected.append(node)
-    exec(  # noqa: S102  # Execute only trusted AST extracted from versioned source under test.
-        compile(
-            ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])),
-            str(COMPONENT / "__init__.py"),
-            "exec",
-        ),
-        namespace,
-    )
+    for filename in ("catalog.py", "__init__.py"):
+        tree = ast.parse((COMPONENT / filename).read_text())
+        selected = [node for node in tree.body if _offline_node_allowed(node)]
+        exec(  # noqa: S102  # Execute only trusted AST extracted from versioned source under test.
+            compile(
+                ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])),
+                str(COMPONENT / filename),
+                "exec",
+            ),
+            namespace,
+        )
     return module
 
 
