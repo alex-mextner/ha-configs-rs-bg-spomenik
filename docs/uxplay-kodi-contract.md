@@ -73,6 +73,10 @@ This lets a bounded relay retain or join useful media without needing the
 receiver's first packet forever. There is no video decoder, display sink,
 ALSA/Pulse output or global volume control in this pipeline.
 
+Mirror output uses the mux's all-available-packets alignment. The final TS
+packets of sparse input are delivered without waiting for later media or EOS
+to complete a seven-packet UDP group on this private IPC/HTTP path.
+
 Input buffers are limited to two MiB, cached parameter sets to 64 KiB each,
 and appsrc queue admission is bounded. Each current TS sample, including all
 its datagrams, has one two-second delivery deadline. A temporarily unwritable

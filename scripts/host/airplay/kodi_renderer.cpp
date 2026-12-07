@@ -619,7 +619,8 @@ bool create_pipeline(uint64_t timestamp) {
         "! audio/x-raw,format=F32LE,rate=44100,channels=2,layout=interleaved "
         "! avenc_aac bitrate=128000 ! aacparse "
         "! audio/mpeg,mpegversion=4,stream-format=adts ! mux. ";
-    launch += "mpegtsmux name=mux alignment=7 pat-interval=9000 pmt-interval=9000 "
+    // Private IPC/HTTP must not retain a sparse frame tail to fill a UDP packet group.
+    launch += "mpegtsmux name=mux alignment=0 pat-interval=9000 pmt-interval=9000 "
               "! appsink name=output emit-signals=true sync=false max-buffers=8";
     GstElement *pipeline = gst_parse_launch(launch.c_str(), &error);
     if (error || !pipeline) {
