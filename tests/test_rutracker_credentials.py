@@ -10,10 +10,20 @@ import stat
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+
+from homeassistant import auth
+from homeassistant.config_entries import ConfigEntries
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import Unauthorized
+from homeassistant.helpers import device_registry as dr
+from pytest_homeassistant_custom_component.common import MockUser
+
+from custom_components import rutracker_transmission as integration
 
 SOURCE = (
     Path(__file__).resolve().parents[1]
@@ -122,6 +132,36 @@ class CredentialStoreTests(unittest.TestCase):
         with patch("os.fsync", side_effect=record):
             self.store.resolve("ultra", "test-password")
         self.assertEqual(synced, [False, True])
+
+    def test_oversized_serialized_credentials_preserve_the_existing_pair(self) -> None:
+        self.store.resolve("ultra", "old-password")
+        before = self.path.read_bytes()
+        for username, value in (
+            ("ultra", "x" * 16384),
+            ("x" * 16384, "replacement"),
+            ("ultra", "é" * 3000),
+        ):
+            with self.subTest(username_length=len(username), value_length=len(value)):
+                with patch("os.replace") as replace_file, self.assertRaises(ValueError):
+                    self.store.resolve(username, value)
+                replace_file.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(self.store.load().password, "old-password")
+                self.assertEqual(
+                    sorted(path.name for path in self.path.parent.iterdir()),
+                    [self.path.name],
+                )
+
+    def test_exact_serialized_byte_limit_remains_readable(self) -> None:
+        original = self.store.resolve("ultra", "old")
+        overhead = len(self.path.read_bytes()) - len(original.password)
+        bounded = replace(original, password="x" * (16384 - overhead))
+        self.store._save(bounded)
+        self.assertEqual(self.path.stat().st_size, 16384)
+        self.assertEqual(self.store.load(), bounded)
+        with self.assertRaises(ValueError):
+            self.store._save(replace(bounded, password=bounded.password + "x"))
+        self.assertEqual(self.store.load(), bounded)
 
     def test_corrupt_store_does_not_leak_its_contents_in_error(self) -> None:
         self.path.write_text('{"password":"hidden-value",')
@@ -253,7 +293,6 @@ class LoginPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         calls = []
-        handlers = {}
 
         async def login(_hass, _call) -> Any:
             return {
@@ -276,61 +315,147 @@ class LoginPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 "cookie_saved": True,
             }
 
-        async def load_platform(*args: Any) -> None:
-            pass
-
-        namespace = {
-            "__name__": "adapter_under_test",
-            "DOMAIN": "rutracker_transmission",
-            "_handle_login": login,
-            "_session_status": status,
-            "discovery": SimpleNamespace(async_load_platform=load_platform),
-            "SupportsResponse": SimpleNamespace(ONLY=1),
-            "SERVICE_SEARCH": "search",
-            "SERVICE_ADD": "add",
-            "SERVICE_LOGIN": "login",
-            "SEARCH_SCHEMA": {},
-            "ADD_SCHEMA": {},
-            "LOGIN_SCHEMA": {},
-            "STATUS_SCHEMA": {},
-            "TORRENT_SCHEMA": {},
-            "FILE_SELECTION_SCHEMA": {},
-            "RESULT_SELECTION_SCHEMA": {},
-            "vol": SimpleNamespace(Schema=lambda value: value),
-        }
-        tree = ast.parse((SOURCE.parent / "__init__.py").read_text())
-        setup = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.AsyncFunctionDef) and node.name == "async_setup"
-        )
-        selected = [
-            ast.ImportFrom(
-                module="__future__", names=[ast.alias(name="annotations")], level=0
-            ),
-            setup,
-        ]
-        exec(  # noqa: S102  # Execute only trusted AST extracted from versioned source under test.
-            compile(
-                ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])),
-                "adapter_under_test",
-                "exec",
-            ),
-            namespace,
-        )
-
-        def register(_domain, name, handler, **_kwargs: Any) -> None:
-            handlers[name] = handler
-
-        hass = SimpleNamespace(
-            data={}, services=SimpleNamespace(async_register=register)
-        )
-        await namespace["async_setup"](hass, {"rutracker_transmission": {}})
-        result = await handlers["login"](SimpleNamespace(data={"method": "http"}))
+        with tempfile.TemporaryDirectory() as directory:
+            hass = HomeAssistant(directory)
+            try:
+                with (
+                    patch.object(integration, "_handle_login", side_effect=login),
+                    patch.object(integration, "_session_status", side_effect=status),
+                    patch.object(
+                        integration.discovery, "async_load_platform", AsyncMock()
+                    ),
+                ):
+                    await integration.async_setup(hass, {integration.DOMAIN: {}})
+                    result = await hass.services.async_call(
+                        integration.DOMAIN,
+                        "login",
+                        {"method": "http"},
+                        blocking=True,
+                        return_response=True,
+                        context=Context(),
+                    )
+            finally:
+                await hass.async_stop()
         self.assertEqual(calls, [False])
         self.assertFalse(result["ok"])
         self.assertFalse(result["login_ok"])
         self.assertNotIn("Вход подтверждён", result["login_message"])
+
+
+class CredentialServiceTests(unittest.IsolatedAsyncioTestCase):
+    """Enforce HA administrator access at the registered credential services."""
+
+    async def asyncSetUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="credential-services-")
+        self.addCleanup(self.temp.cleanup)
+        self.hass = HomeAssistant(self.temp.name)
+        self.addAsyncCleanup(self.hass.async_stop)
+        self.hass.config_entries = ConfigEntries(self.hass, {})
+        dr.async_setup(self.hass)
+        await dr.async_load(self.hass, load_empty=True)
+        self.hass.auth = await auth.auth_manager_from_config(self.hass, [], [])
+        self.reader = MockUser(name="Read-only fixture").add_to_hass(self.hass)
+        self.admin = MockUser(name="Administrator fixture", is_owner=True).add_to_hass(
+            self.hass
+        )
+        self.path = Path(self.temp.name) / "credentials.json"
+        self.env_path = Path(self.temp.name) / "fixture.env"
+        self.cookie_path = Path(self.temp.name) / "cookies"
+        self.cookie_path.write_text("fixture-session=value")
+        self.store = integration.CredentialStore(self.path)
+        self.store.resolve("fixture", "original-password")
+        config = {
+            integration.CONF_CREDENTIALS_FILE: str(self.path),
+            integration.CONF_ENV_FILE: str(self.env_path),
+            integration.CONF_COOKIES_FILE: str(self.cookie_path),
+        }
+        with patch.object(integration.discovery, "async_load_platform", AsyncMock()):
+            await integration.async_setup(self.hass, {integration.DOMAIN: config})
+
+    async def call_service(self, name, data, user) -> Any:
+        return await self.hass.services.async_call(
+            integration.DOMAIN,
+            name,
+            data,
+            context=Context(user_id=user.id),
+            blocking=True,
+            return_response=True,
+        )
+
+    async def test_non_admin_cannot_change_credentials_or_login(self) -> None:
+        original = self.path.read_bytes()
+        cookies = self.cookie_path.read_bytes()
+        with (
+            patch.object(integration, "_login_http", AsyncMock()) as network,
+            patch.object(
+                integration, "_login_with_host_browser", AsyncMock()
+            ) as browser,
+        ):
+            for name, data in (
+                (
+                    "save_credentials",
+                    {"username": "changed", "password": "replacement"},
+                ),
+                ("forget_password", {}),
+                ("login", {"username": "changed", "password": "replacement"}),
+            ):
+                with self.subTest(service=name), self.assertRaises(Unauthorized):
+                    await self.call_service(name, data, self.reader)
+                self.assertEqual(self.path.read_bytes(), original)
+                self.assertEqual(self.cookie_path.read_bytes(), cookies)
+            network.assert_not_awaited()
+            browser.assert_not_awaited()
+
+    async def test_implicit_environment_save_also_requires_admin(self) -> None:
+        self.store.forget()
+        self.env_path.write_text(
+            "RUTRACKER_USERNAME=fixture\nRUTRACKER_PASSWORD=environment-password\n"
+        )
+        with patch.object(
+            integration,
+            "_login_http",
+            AsyncMock(return_value={"ok": False, "error": "fixture rejection"}),
+        ) as network:
+            with self.assertRaises(Unauthorized):
+                await self.call_service("login", {}, self.reader)
+            self.assertFalse(self.path.exists())
+            network.assert_not_awaited()
+            result = await self.call_service("login", {}, self.admin)
+        self.assertFalse(result["login_ok"])
+        self.assertTrue(result["password_save_ok"])
+        self.assertEqual(self.store.load().password, "environment-password")
+        network.assert_awaited_once()
+
+    async def test_admin_can_save_login_and_forget_without_touching_cookies(
+        self,
+    ) -> None:
+        cookies = self.cookie_path.read_bytes()
+        with patch.object(
+            integration,
+            "_login_http",
+            AsyncMock(return_value={"ok": False, "error": "fixture rejection"}),
+        ) as network:
+            result = await self.call_service(
+                "save_credentials",
+                {"username": "fixture", "password": "saved-password"},
+                self.admin,
+            )
+            self.assertTrue(result["password_save_ok"])
+            self.assertEqual(self.store.load().password, "saved-password")
+            network.assert_not_awaited()
+            result = await self.call_service(
+                "login",
+                {"username": "fixture", "password": "login-password", "method": "http"},
+                self.admin,
+            )
+            self.assertTrue(result["password_save_ok"])
+            self.assertFalse(result["login_ok"])
+            self.assertEqual(self.store.load().password, "login-password")
+            network.assert_awaited_once()
+            result = await self.call_service("forget_password", {}, self.admin)
+        self.assertTrue(result["ok"])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.cookie_path.read_bytes(), cookies)
 
 
 if __name__ == "__main__":

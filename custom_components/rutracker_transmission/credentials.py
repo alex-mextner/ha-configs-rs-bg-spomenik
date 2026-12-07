@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+MAX_CREDENTIAL_BYTES = 16 * 1024
+
 
 @dataclass(frozen=True, slots=True)
 class Credentials:
@@ -34,8 +36,12 @@ class CredentialStore:
     def load(self) -> Credentials | None:
         """Read a validated pair, or return None when none was saved."""
         try:
-            with self.path.open(encoding="utf-8") as source:
-                value = json.loads(source.read(16385))
+            with self.path.open("rb") as source:
+                payload = source.read(MAX_CREDENTIAL_BYTES + 1)
+            if len(payload) > MAX_CREDENTIAL_BYTES:
+                message = "Saved credentials exceed the storage limit."
+                raise ValueError(message)
+            value = json.loads(payload.decode("utf-8"))
         except FileNotFoundError:
             return None
         except (UnicodeError, json.JSONDecodeError):
@@ -100,24 +106,29 @@ class CredentialStore:
         return credentials
 
     def _save(self, credentials: Credentials) -> None:
+        payload = (
+            json.dumps(
+                {
+                    "version": 1,
+                    "username": credentials.username,
+                    "password": credentials.password,
+                    "saved_at": credentials.saved_at,
+                }
+            )
+            + "\n"
+        ).encode("utf-8")
+        if len(payload) > MAX_CREDENTIAL_BYTES:
+            message = "Saved credentials exceed the storage limit."
+            raise ValueError(message)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(
             prefix=f".{self.path.name}.", dir=self.path.parent
         )
         temporary_path = Path(temporary)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as destination:
+            with os.fdopen(fd, "wb") as destination:
                 os.fchmod(destination.fileno(), 0o600)
-                json.dump(
-                    {
-                        "version": 1,
-                        "username": credentials.username,
-                        "password": credentials.password,
-                        "saved_at": credentials.saved_at,
-                    },
-                    destination,
-                )
-                destination.write("\n")
+                destination.write(payload)
                 destination.flush()
                 os.fsync(destination.fileno())
             temporary_path.replace(self.path)

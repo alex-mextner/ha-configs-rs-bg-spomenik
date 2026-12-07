@@ -44,6 +44,37 @@ class SessionStatusTest(unittest.TestCase):
         )
         self.assertEqual(auth.classify_session(200, "hello")[0], "unverified")
 
+    def test_login_controls_take_precedence_over_logout_evidence(self) -> None:
+        fields = '<input name="login_username"><input name="login_password">'
+        for suffix in (
+            " Help mentions login.php?logout=1",
+            '<a href="login.php?logout=true">Exit</a>',
+        ):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    auth.classify_session(200, fields + suffix)[0], "expired"
+                )
+
+    def test_logout_evidence_requires_an_actual_navigation_control(self) -> None:
+        for body in (
+            "Instructions: open login.php?logout=1",
+            "<p>Use ?logout=true to exit.</p>",
+            '<script>const next = "login.php?logout=1";</script>',
+            "<script>const html = '<a href=login.php?logout=1>Exit</a>';</script>",
+            '<p title="login.php?logout=1">Help</p>',
+            '<!-- <a href="login.php?logout=1">Exit</a> -->',
+            '<a href="login.php?notlogout=1">Help</a>',
+            '<a href="javascript:login.php?logout=1">Help</a>',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(auth.classify_session(200, body)[0], "unverified")
+        for body in (
+            '<A HREF="login.php?logout=true&amp;sid=fixture">Exit</A>',
+            '<form action="login.php?logout=1"><button>Exit</button></form>',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(auth.classify_session(200, body)[0], "authenticated")
+
     def test_network(self) -> None:
         self.assertEqual(auth.classify_session(None)[0], "network_error")
 

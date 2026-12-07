@@ -40,6 +40,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import discovery
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.service import async_register_admin_service
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -182,9 +183,25 @@ RESULT_SELECTION_SCHEMA = vol.Schema({vol.Required("result_id"): cv.string})
 TORRENT_SCHEMA = vol.Schema(
     {vol.Required("torrent_id"): vol.All(vol.Coerce(int), vol.Range(min=0))}
 )
+
+
+def _validate_file_index_input(value: Any) -> Any:
+    """Reject booleans and fractional indices before integer conversion."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float, str))
+        or (isinstance(value, float) and not value.is_integer())
+    ):
+        message = "File indices must be whole numbers"
+        raise vol.Invalid(message)
+    return value
+
+
 FILE_SELECTION_SCHEMA = TORRENT_SCHEMA.extend(
     {
-        vol.Required("wanted"): [vol.All(vol.Coerce(int), vol.Range(min=0))],
+        vol.Required("wanted"): [
+            vol.All(_validate_file_index_input, vol.Coerce(int), vol.Range(min=0))
+        ],
         vol.Optional("start", default=False): cv.boolean,
     }
 )
@@ -412,13 +429,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         schema=STATUS_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         "forget_password",
         handle_forget_password,
         supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         "save_credentials",
         handle_save_credentials,
@@ -439,7 +458,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             schema=schema,
             supports_response=SupportsResponse.ONLY,
         )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_LOGIN,
         handle_login,
@@ -509,36 +529,44 @@ async def _handle_select_files(
 ) -> dict[str, Any]:
     torrent_id = call.data["torrent_id"]
     session = async_get_clientsession(hass)
-    try:
-        files = await _torrent_files(hass, torrent_id)
-        wanted = call.data["wanted"]
-        _validate_file_selection(files, wanted)
-        selected = sorted(set(wanted))
-        unwanted = [index for index in range(len(files)) if index not in selected]
-        await _transmission_rpc(hass, session, "torrent_stop", {"ids": [torrent_id]})
-        await _transmission_rpc(
-            hass,
-            session,
-            "torrent_set",
-            {"ids": [torrent_id], "files_wanted": selected, "files_unwanted": unwanted},
-        )
-        confirmed = await _torrent_files(hass, torrent_id)
-        _confirm_file_selection(confirmed, selected)
-        start = bool(call.data.get("start", False))
-        if start:
+    lock = hass.data[DOMAIN].setdefault("file_selection_lock", asyncio.Lock())
+    async with lock:
+        try:
+            files = await _torrent_files(hass, torrent_id)
+            wanted = call.data["wanted"]
+            _validate_file_selection(files, wanted)
+            selected = sorted(set(wanted))
+            unwanted = [index for index in range(len(files)) if index not in selected]
             await _transmission_rpc(
-                hass, session, "torrent_start", {"ids": [torrent_id]}
+                hass, session, "torrent_stop", {"ids": [torrent_id]}
             )
-    except (ValueError, RuntimeError, aiohttp.ClientError, TimeoutError) as err:
-        return {"ok": False, "torrent_id": torrent_id, "error": str(err)}
-    else:
-        return {
-            "ok": True,
-            "torrent_id": torrent_id,
-            "wanted": selected,
-            "started": start,
-            "files": confirmed,
-        }
+            await _transmission_rpc(
+                hass,
+                session,
+                "torrent_set",
+                {
+                    "ids": [torrent_id],
+                    "files_wanted": selected,
+                    "files_unwanted": unwanted,
+                },
+            )
+            confirmed = await _torrent_files(hass, torrent_id)
+            _confirm_file_selection(confirmed, selected)
+            start = bool(call.data.get("start", False))
+            if start:
+                await _transmission_rpc(
+                    hass, session, "torrent_start", {"ids": [torrent_id]}
+                )
+        except (ValueError, RuntimeError, aiohttp.ClientError, TimeoutError) as err:
+            return {"ok": False, "torrent_id": torrent_id, "error": str(err)}
+        else:
+            return {
+                "ok": True,
+                "torrent_id": torrent_id,
+                "wanted": selected,
+                "started": start,
+                "files": confirmed,
+            }
 
 
 async def _handle_verify(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
