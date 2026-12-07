@@ -47,7 +47,12 @@ class CatalogTests(unittest.TestCase):
         self.states = {
             "vacuum.robot_vacuum": Item(
                 state="docked",
-                attributes={"friendly_name": "Борис", "selected_map_id": 7},
+                attributes={
+                    "friendly_name": "Борис",
+                    "selected_map_id": 7,
+                    "map_count": 1,
+                    "maps": [{"id": 7, "name": "Floor1"}],
+                },
             ),
             "camera.robot_map": Item(
                 state="idle",
@@ -90,6 +95,49 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("Зал", robot.rooms[0].aliases)
         self.assertEqual(robot.rooms[0].id, 1)
         self.assertTrue(robot.ready)
+
+    def test_bound_floor_preserves_configured_legacy_name_as_alias(self) -> None:
+        config = {"vacuum.robot_vacuum": {"floor": "Основной этаж"}}
+        robot = self.catalog(config)[0]
+        self.assertEqual(robot.floor, "Первый этаж")
+        self.assertIn("Основной этаж", robot.floor_aliases)
+
+    def test_map_room_aliases_override_legacy_numeric_key_spellings(self) -> None:
+        for legacy_key, map_key in (("1", 1), (1, "1")):
+            with self.subTest(legacy_key=legacy_key, map_key=map_key):
+                config = {
+                    "vacuum.robot_vacuum": {
+                        "room_aliases": {legacy_key: ["Старое имя"]},
+                        "maps": {"7": {"room_aliases": {map_key: ["Новое имя"]}}},
+                    }
+                }
+                aliases = self.catalog(config)[0].rooms[0].aliases
+                self.assertIn("Новое имя", aliases)
+                self.assertNotIn("Старое имя", aliases)
+
+    def test_dock_buttons_use_the_installed_native_global_keys(self) -> None:
+        for key in ("self_clean", "manual_drying"):
+            entry = Item(**vars(self.entries[0]))
+            entry.entity_id = f"button.robot_{key}"
+            entry.domain = "button"
+            entry.unique_id = f"mac_{key}"
+            entry.translation_key = key
+            self.entries.append(entry)
+            self.states[entry.entity_id] = Item(state="unknown", attributes={})
+            segment = Item(**vars(entry))
+            segment.entity_id = f"button.robot_room_1_{key}"
+            segment.unique_id = f"mac_room_1_{key}"
+            self.entries.append(segment)
+            self.states[segment.entity_id] = self.states[entry.entity_id]
+        buttons = {
+            item["key"]: item
+            for item in self.catalog()[0].controls
+            if item["kind"] == "button" and item["group"] == "dock"
+        }
+        self.assertEqual(set(buttons), {"self_clean", "manual_drying"})
+        for key, item in buttons.items():
+            self.assertEqual(item["entity_id"], f"button.robot_{key}")
+            self.assertTrue(item["available"])
 
     def test_numeric_floor_level_supplies_russian_ordinal_alias(self) -> None:
         self.floors["floor"] = Item(name="1", level=1, aliases=set())
@@ -342,6 +390,137 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.catalog(config)[0].zones, ())
         config["vacuum.robot_vacuum"]["zones"]["table"]["map_id"] = "7"
         self.assertEqual(self.catalog(config)[0].zones[0].name, "Под столом")
+
+    def test_explicit_area_binding_uses_live_ha_name_and_map_floor(self) -> None:
+        self.states["camera.robot_map"].attributes["rooms"][1]["name"] = "Living room"
+        config = {
+            "vacuum.robot_vacuum": {
+                "maps": {"7": {"floor_id": "floor", "room_areas": {"1": "room"}}}
+            }
+        }
+        room = self.catalog(config)[0].rooms[0]
+        self.assertEqual(
+            (room.name, room.source_name, room.area_id, room.floor_id),
+            ("Гостиная", "Living room", "room", "floor"),
+        )
+        self.assertIn("Living room", room.aliases)
+        self.assertIn("Зал", room.aliases)
+        self.areas["room"].name = "Общая комната"
+        self.assertEqual(self.catalog(config)[0].rooms[0].name, "Общая комната")
+        self.areas["room"].floor_id = "elsewhere"
+        invalid = self.catalog(config)[0].rooms[0]
+        self.assertEqual(invalid.binding_status, "invalid")
+        self.assertIsNone(invalid.area_id)
+        self.assertEqual(invalid.name, "Living room")
+
+    def test_alias_auto_binding_requires_one_match_on_the_same_floor(self) -> None:
+        self.states["camera.robot_map"].attributes["rooms"][1]["name"] = "Living room"
+        config = {"vacuum.robot_vacuum": {"room_aliases": {"1": ["Зал"]}}}
+        self.assertEqual(self.catalog(config)[0].rooms[0].area_id, "room")
+        self.areas["upper"] = Item(name="Зал", aliases=set(), floor_id="other-floor")
+        self.assertEqual(self.catalog(config)[0].rooms[0].area_id, "room")
+        self.areas["duplicate"] = Item(name="Зал", aliases=set(), floor_id="floor")
+        room = self.catalog(config)[0].rooms[0]
+        self.assertEqual(room.binding_status, "ambiguous")
+        self.assertIsNone(room.area_id)
+
+    def test_another_map_cannot_inherit_device_floor_or_area_aliases(self) -> None:
+        attrs = self.states["vacuum.robot_vacuum"].attributes
+        attrs.update(
+            selected_map_id=8,
+            map_count=2,
+            maps=[{"id": 7, "name": "Floor1"}, {"id": 8, "name": "Floor2"}],
+        )
+        self.states["camera.robot_map"].attributes["saved_map_id"] = 8
+        config = {
+            "vacuum.robot_vacuum": {
+                "maps": {"7": {"floor_id": "floor"}},
+                "floor": "Первый этаж",
+                "floor_aliases": ["Внизу"],
+                "room_aliases": {"1": ["Нижний зал"]},
+            }
+        }
+        robot = self.catalog(config)[0]
+        self.assertEqual(robot.source_map_id, "8")
+        self.assertIsNone(robot.floor_id)
+        self.assertEqual(robot.floor, "")
+        self.assertIsNone(robot.rooms[0].area_id)
+        self.assertEqual(robot.rooms[0].binding_status, "unbound")
+        self.assertNotIn("Зал", robot.rooms[0].aliases)
+        self.assertNotIn("Нижний зал", robot.rooms[0].aliases)
+        self.assertNotIn("Внизу", robot.floor_aliases)
+        self.floors["upper"] = Item(name="Второй этаж", aliases=set())
+        self.areas["upper_room"] = Item(
+            name="Гостиная", aliases={"Верхний зал"}, floor_id="upper"
+        )
+        config["vacuum.robot_vacuum"]["maps"]["8"] = {"floor_id": "upper"}
+        bound = self.catalog(config)[0]
+        self.assertEqual(bound.floor_id, "upper")
+        self.assertEqual(bound.rooms[0].area_id, "upper_room")
+        self.assertIn("Верхний зал", bound.rooms[0].aliases)
+        self.assertNotIn("Зал", bound.rooms[0].aliases)
+
+    def test_device_floor_needs_single_map_evidence(self) -> None:
+        attrs = self.states["vacuum.robot_vacuum"].attributes
+        attrs.pop("maps")
+        self.assertIsNone(self.catalog()[0].floor_id)
+        self.assertIsNone(self.catalog()[0].rooms[0].area_id)
+
+    def test_native_suction_options_do_not_confuse_quiet_with_fan_silent(self) -> None:
+        entry = Item(**vars(self.entries[2]))
+        entry.entity_id = "select.robot_suction_level"
+        entry.unique_id = "mac_suction_level"
+        entry.translation_key = "suction_level"
+        self.entries.append(entry)
+        self.states[entry.entity_id] = Item(
+            state="quiet",
+            attributes={"options": ["quiet", "standard", "strong", "turbo"]},
+        )
+        self.states["vacuum.robot_vacuum"].attributes["fan_speed_list"] = [
+            "silent",
+            "standard",
+            "strong",
+            "turbo",
+        ]
+        robot = self.catalog()[0]
+        self.assertEqual(robot.suction_levels[0], "quiet")
+        self.assertEqual(robot.fan_speeds[0], "silent")
+        self.assertEqual(robot.suction_entity_id, entry.entity_id)
+        self.assertEqual(robot.suction_level, "quiet")
+        self.states[entry.entity_id].state = "unavailable"
+        self.assertEqual(self.catalog()[0].suction_levels, ())
+
+    def test_actual_mask_revision_is_required_when_backend_supplies_identities(
+        self,
+    ) -> None:
+        arguments = (
+            self.entries,
+            self.states.get,
+            self.devices,
+            self.areas,
+            self.floors,
+        )
+        missing = self.module.build_catalog(*arguments, config={}, map_identities={})[0]
+        self.assertFalse(missing.ready)
+        identity = {
+            "source_map_id": "7",
+            "revision": "one",
+            "map_index": 1,
+            "mask": {"width": 3, "height": 2, "grid_size": 50, "sha256": "a" * 64},
+        }
+        first = self.module.build_catalog(
+            *arguments, config={}, map_identities={"vacuum.robot_vacuum": identity}
+        )[0]
+        self.assertTrue(first.ready)
+        self.assertEqual(
+            first.map_data_url,
+            "/api/camera_map_data_proxy/camera.robot_map?saved=true&index=1",
+        )
+        identity["revision"] = "two"
+        changed = self.module.build_catalog(
+            *arguments, config={}, map_identities={"vacuum.robot_vacuum": identity}
+        )[0]
+        self.assertNotEqual(first.map_id, changed.map_id)
 
 
 if __name__ == "__main__":

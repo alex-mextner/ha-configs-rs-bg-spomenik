@@ -31,7 +31,7 @@ class VacuumVoiceSensor(SensorEntity):
     _attr_unique_id = "vacuum_voice"
     _attr_should_poll = False
     _attr_icon = "mdi:robot-vacuum"
-    _unrecorded_attributes = frozenset({"robots", "queue"})
+    _unrecorded_attributes = frozenset({"robots", "queue", "last_voice_request"})
 
     def __init__(self, router: Any) -> None:
         """Bind the event-driven router snapshot."""

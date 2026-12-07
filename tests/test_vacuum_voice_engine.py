@@ -122,6 +122,80 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(self.backend.calls, [])
 
+    async def _finish_first_owned_job(self, *, confirmed: bool = True) -> None:
+        await self.engine.task_event(
+            "vacuum.test",
+            {
+                "completed": False,
+                "status": "SEGMENT_CLEANING",
+                "cleaning_mode": "SWEEPING",
+                "active_segments": [1],
+            },
+        )
+        await self.engine.task_event("vacuum.test", {"completed": True})
+        if confirmed:
+            await self.engine.history_event(
+                "vacuum.test",
+                {"new": {"timestamp": self.engine.started_at, "completed": True}},
+            )
+
+    async def test_terminal_snapshot_retains_owner_without_pending_tasks(self) -> None:
+        for terminal in ("halted", "cancelled", "unconfirmed", "completed"):
+            with self.subTest(terminal=terminal):
+                self.engine.close()
+                self.backend = FakeBackend(self.core)
+                if terminal == "unconfirmed":
+                    self.backend.robots = (
+                        replace(self.backend.robots[0], history_entity_id=None),
+                    )
+                self.engine = self.module.Engine(self.backend)
+                self.assertIsNone(self.engine.snapshot()["queue_robot_entity_id"])
+                await self.engine.submit(self.tasks[:1], dry_run=False)
+                if terminal == "halted":
+                    await self.engine.robot_state("vacuum.test", "error")
+                elif terminal == "cancelled":
+                    await self.engine.cancel_and_wait("vacuum.test")
+                else:
+                    await self._finish_first_owned_job(
+                        confirmed=terminal == "completed"
+                    )
+                snapshot = self.engine.snapshot()
+                self.assertEqual(snapshot["queue"], [])
+                self.assertEqual(snapshot["queue_robot_entity_id"], "vacuum.test")
+                self.assertEqual(snapshot["queue_status"], terminal)
+                self.backend.robots += (
+                    replace(self.backend.robots[0], entity_id="vacuum.other"),
+                )
+                other = [replace(self.tasks[0], robot_entity_id="vacuum.other")]
+                await self.engine.submit(other, dry_run=True)
+                self.assertEqual(self.engine.snapshot(), snapshot)
+                await self.engine.submit(
+                    [replace(other[0], map_id="stale")], dry_run=False
+                )
+                self.assertEqual(self.engine.snapshot(), snapshot)
+                result = await self.engine.submit(other, dry_run=False)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(
+                    self.engine.snapshot()["queue_robot_entity_id"], "vacuum.other"
+                )
+
+    async def test_queue_snapshot_owner_follows_the_current_robot(self) -> None:
+        self.backend.robots += (
+            replace(self.backend.robots[0], entity_id="vacuum.other"),
+        )
+        tasks = [self.tasks[0], replace(self.tasks[1], robot_entity_id="vacuum.other")]
+        await self.engine.submit(tasks, dry_run=False)
+        self.assertEqual(self.engine.snapshot()["queue_robot_entity_id"], "vacuum.test")
+        await self._finish_first_owned_job()
+        self.assertEqual(
+            self.engine.snapshot()["queue_robot_entity_id"], "vacuum.other"
+        )
+        await self.engine.robot_state("vacuum.other", "error")
+        self.assertEqual(self.engine.snapshot()["queue"], [])
+        self.assertEqual(
+            self.engine.snapshot()["queue_robot_entity_id"], "vacuum.other"
+        )
+
     async def test_dispatch_rejection_never_reports_success(self) -> None:
         self.backend.fail = True
         result = await self.engine.submit(self.tasks, dry_run=False)
@@ -406,6 +480,72 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response["ok"])
         self.assertTrue(submitted["ok"], submitted)
         self.assertEqual(len(self.backend.calls), 1)
+
+    async def test_stale_named_cancel_preserves_a_new_other_robot_queue(self) -> None:
+        self.backend.robots += (
+            replace(self.backend.robots[0], entity_id="vacuum.other", name="Федор"),
+        )
+        await self.engine.submit(self.tasks, dry_run=False)
+        self.engine.cancel("vacuum.test")
+        other = [replace(task, robot_entity_id="vacuum.other") for task in self.tasks]
+        accepted = await self.engine.submit(other, dry_run=False)
+        self.assertTrue(accepted["ok"], accepted)
+        before = self.engine.snapshot()
+        generation = self.engine.generation
+        dispatched = list(self.backend.calls)
+        result = await self.engine.cancel_and_wait("vacuum.test")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.engine.snapshot(), before)
+        self.assertEqual(self.engine.generation, generation)
+        self.assertEqual(self.backend.calls, dispatched)
+        global_result = await self.engine.cancel_and_wait()
+        self.assertEqual(global_result["status"], "cancelled")
+        self.assertEqual(self.engine.tasks, [])
+        self.assertEqual(self.backend.calls, dispatched)
+
+    async def test_cancel_rechecks_queue_after_awaiting_authorization(self) -> None:
+        self.backend.robots += (
+            replace(self.backend.robots[0], entity_id="vacuum.other", name="Федор"),
+        )
+        for replacement in ("vacuum.other", "vacuum.test"):
+            with self.subTest(replacement=replacement):
+                self.engine.close()
+                self.engine = self.module.Engine(self.backend)
+                entered, release = asyncio.Event(), asyncio.Event()
+
+                async def authorize(
+                    _tasks: Any,
+                    context: Any,
+                    *,
+                    entered: asyncio.Event = entered,
+                    release: asyncio.Event = release,
+                ) -> None:
+                    if context == "delayed_cancel":
+                        entered.set()
+                        await release.wait()
+
+                self.backend.authorize = authorize
+                await self.engine.submit(self.tasks, dry_run=False)
+                pending = asyncio.create_task(
+                    self.engine.cancel_and_wait("vacuum.test", context="delayed_cancel")
+                )
+                await asyncio.wait_for(entered.wait(), 1)
+                self.engine.cancel("vacuum.test")
+                next_tasks = [
+                    replace(task, robot_entity_id=replacement) for task in self.tasks
+                ]
+                accepted = await self.engine.submit(next_tasks, dry_run=False)
+                self.assertTrue(accepted["ok"], accepted)
+                before = self.engine.snapshot()
+                generation = self.engine.generation
+                dispatched = list(self.backend.calls)
+                release.set()
+                result = await asyncio.wait_for(pending, 1)
+                self.assertFalse(result["ok"], result)
+                self.assertEqual(result["code"], "queue_changed")
+                self.assertEqual(self.engine.snapshot(), before)
+                self.assertEqual(self.engine.generation, generation)
+                self.assertEqual(self.backend.calls, dispatched)
 
     async def test_pending_cancel_requires_permission_for_pending_targets(self) -> None:
         entered, release = asyncio.Event(), asyncio.Event()

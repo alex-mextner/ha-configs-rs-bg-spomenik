@@ -56,6 +56,18 @@ clean:
     zone:
       selector:
         object:
+    suction_level:
+      description: Необязательная мощность из suction_levels текущего каталога.
+      selector:
+        text:
+    zone_id:
+      description: Устойчивый идентификатор зоны из плана карточки; передается вместе с zone_name.
+      selector:
+        text:
+    zone_name:
+      description: Имя этой зоны в плане и активной очереди.
+      selector:
+        text:
     expected_map_id:
       selector:
         text:
@@ -86,6 +98,10 @@ cancel:
       selector:
         entity:
           domain: vacuum
+    accepted_queue_id:
+      description: Идентификатор принятой очереди из ответа запуска или каталога; устаревшая очередь не отменяется.
+      selector:
+        text:
 enrollment_start:
   name: Начать привязку владельца навыка
   description: Только администратор. Создает отдельный URL на десять минут; уборка через него невозможна.
@@ -105,3 +121,26 @@ enrollment_status:
 enrollment_stop:
   name: Завершить привязку
   description: Только администратор. Удаляет временный URL и стирает наблюденные user_id из памяти.
+
+prepare_voice_pack:
+  name: Подготовить голосовой пакет
+  description: Скачать выбранный архив и автоматически рассчитать размер и контрольную сумму без установки.
+  fields:
+    robot_entity_id:
+      name: Пылесос
+      required: true
+      selector:
+        entity:
+          domain: vacuum
+    url:
+      name: Ссылка на файл
+      required: true
+      selector:
+        text:
+          type: url
+    lang_id:
+      name: Код языка пакета
+      required: true
+      example: RU
+      selector:
+        text:

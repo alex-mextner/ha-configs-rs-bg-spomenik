@@ -5,6 +5,14 @@ vacuum_voice:
       # Verified Floor1 identity; reject another map or a reused camera slot.
       map_entity_id: camera.kolian_map_1
       saved_map_id: "339"
+      maps:
+        "339":
+          floor_id: "1"
+          room_areas:
+            "1": prikhozhaia
+            "2": tualet_1
+            "3": koridor
+            "5": gostinaia
       room_aliases:
         "1": [Прихожая, Вход]
         "2": [Туалет, Санузел]

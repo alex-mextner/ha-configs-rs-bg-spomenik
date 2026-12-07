@@ -52,6 +52,36 @@ class PlannerTests(unittest.TestCase):
             ),
         )
 
+    def test_activation_selector_resolves_a_stable_robot_identity(self) -> None:
+        for selector in ("Бориса", "Борю", "пылесос на первом этаже"):
+            with self.subTest(selector=selector):
+                robot = self.core.activation_robot(selector, self.robots)
+                self.assertEqual(robot.entity_id, "vacuum.robot_downstairs")
+        for selector in ("пылесос", "несуществующий", "Борис на втором этаже"):
+            with (
+                self.subTest(selector=selector),
+                self.assertRaises(self.core.PlanError),
+            ):
+                self.core.activation_robot(selector, self.robots)
+
+    def test_cancellation_target_preserves_explicit_and_global_scope(self) -> None:
+        for command in ("Бориса отмени очередь", "отмени очередь Бориса"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    self.core.cancellation_target(command, self.robots),
+                    (True, "vacuum.robot_downstairs"),
+                )
+        self.assertEqual(
+            self.core.cancellation_target("отмени очередь", self.robots), (True, None)
+        )
+        self.assertEqual(
+            self.core.cancellation_target("Борис убери кухню", self.robots),
+            (False, None),
+        )
+        for command in ("пылесос отмени очередь", "Незнакомый отмени очередь"):
+            with self.subTest(command=command), self.assertRaises(self.core.PlanError):
+                self.core.cancellation_target(command, self.robots)
+
     def test_inflected_robot_and_room_names_resolve(self) -> None:
         task = self.core.plan_text(
             "Алиса, запусти Бориса на сухую уборку в гостиной", self.robots
@@ -601,6 +631,28 @@ class PlannerTests(unittest.TestCase):
                 "zone",
                 zone=[[10, 0, 1, 1]],
             )
+
+    def test_optional_suction_is_validated_against_native_selector_options(
+        self,
+    ) -> None:
+        robot = replace(self.robots[0], suction_levels=("quiet", "standard", "turbo"))
+        task = self.core.structured_task(
+            (robot,), robot.entity_id, "vacuum_only", "all", suction_level="quiet"
+        )
+        self.assertEqual(task.suction_level, "quiet")
+        for value in ("silent", "max", "", 1):
+            with (
+                self.subTest(value=value),
+                self.assertRaises(self.core.PlanError) as error,
+            ):
+                self.core.structured_task(
+                    (robot,), robot.entity_id, "vacuum_only", "all", suction_level=value
+                )
+            self.assertEqual(error.exception.code, "suction_unavailable")
+        unchanged = self.core.structured_task(
+            (robot,), robot.entity_id, "vacuum_only", "all"
+        )
+        self.assertIsNone(unchanged.suction_level)
 
 
 if __name__ == "__main__":

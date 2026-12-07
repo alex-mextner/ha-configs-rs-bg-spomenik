@@ -35,21 +35,25 @@ from homeassistant.helpers.service import async_register_admin_service
 
 from .backend import MODE_OPTIONS, HABackend
 from .catalog import busy_control_is_expected, related
+from .controls import settings_entities
 from .core import (
-    CANCEL_COMMANDS,
     MAX_STEPS,
     MODES,
     STATUS_COMMANDS,
+    CleanTask,
     PlanError,
     Robot,
+    cancellation_target,
     fail,
     plan_text,
     structured_task,
     tokens,
 )
-from .dialogs import Dialogs, DialogsDeniedError
+from .dialogs import Dialogs, DialogsDeniedError, voice_preview, voice_preview_message
 from .engine import Engine, rejected
 from .enrollment import ENROLLMENT_TTL, Enrollment, validate_enrollment_webhook_id
+from .voice_packs import MAX_SIZE as MAX_VOICE_PACK_SIZE
+from .voice_packs import async_prepare_voice_pack
 
 DOMAIN = "vacuum_voice"
 MAX_BODY = 16_384
@@ -62,6 +66,15 @@ ROBOT_SCHEMA = vol.Schema(
         vol.Optional("map_entity_id"): cv.entity_id,
         vol.Optional("saved_map_id"): vol.Coerce(str),
         vol.Optional("room_aliases", default=dict): {vol.Any(str, int): STRINGS},
+        vol.Optional("maps", default=dict): {
+            vol.Coerce(str): {
+                vol.Required("floor_id"): cv.string,
+                vol.Optional("room_areas", default=dict): {vol.Coerce(str): cv.string},
+                vol.Optional("room_aliases", default=dict): {
+                    vol.Any(str, int): STRINGS
+                },
+            }
+        },
         vol.Optional("zones", default=dict): {
             cv.string: {
                 vol.Required("name"): cv.string,
@@ -100,6 +113,9 @@ TASK_FIELDS = {
     vol.Optional("segments"): [int],
     vol.Optional("zone"): list,
     vol.Optional("expected_map_id"): cv.string,
+    vol.Optional("suction_level"): cv.string,
+    vol.Optional("zone_id"): cv.string,
+    vol.Optional("zone_name"): cv.string,
 }
 TASK_SCHEMA = vol.Schema(TASK_FIELDS)
 TEXT_FIELDS = {vol.Required("text"): cv.string}
@@ -125,7 +141,14 @@ SERVICE_SCHEMAS = {
         }
     ),
     "catalog": vol.Schema({}),
-    "cancel": vol.Schema({vol.Optional("robot_entity_id"): cv.entity_id}),
+    "cancel": vol.Schema(
+        {
+            vol.Optional("robot_entity_id"): cv.entity_id,
+            vol.Optional("accepted_queue_id"): vol.All(
+                cv.string, vol.Match(r"^[a-f0-9]{32}$")
+            ),
+        }
+    ),
 }
 
 
@@ -161,6 +184,7 @@ class Router:
                 set(settings["user_ids"]),
                 self.voice,
                 catalog=self.backend.catalog,
+                on_update=self.publish,
             )
 
     @callback
@@ -170,6 +194,7 @@ class Router:
             "map",
             "map_0",
             "cleaning_mode",
+            "suction_level",
             "customized_cleaning",
             "cleangenius",
             "cleaning_history",
@@ -184,6 +209,9 @@ class Router:
                 or any(entry.unique_id.endswith(f"_{key}") for key in keys)
             )
         }
+        self.watched.update(
+            settings_entities(er.async_get(self.hass).entities.values())
+        )
         self.watched.update(
             value["map_entity_id"]
             for value in self.backend.robots.values()
@@ -205,22 +233,88 @@ class Router:
             data = asdict(robot)
             data["named_zones"] = data.pop("zones")
             data["modes"] = list(robot.modes)
+            data["voice_pack"] = self._voice_pack_capability(robot)
             robots.append(data)
         return {
             "configured": bool(robots),
             "robots": robots,
             "dialogs_configured": self.dialogs is not None,
+            "last_voice_request": dict(self.dialogs.last_request)
+            if self.dialogs
+            else {},
             **self.engine.snapshot(),
         }
 
-    async def voice(self, text: str, robots: tuple[Robot, ...]) -> dict[str, Any]:
+    @callback
+    def _voice_pack_capability(self, robot: Robot) -> dict[str, Any]:
+        state = self.hass.states.get(robot.entity_id)
+        current = state.attributes.get("voice_packet_id") if state else None
+        supported = current is not None and self.hass.services.has_service(
+            "dreame_vacuum", "vacuum_install_voice_pack"
+        )
+        return {
+            "supported": supported,
+            "service": "dreame_vacuum.vacuum_install_voice_pack" if supported else None,
+            "prepare_service": "vacuum_voice.prepare_voice_pack" if supported else None,
+            "current_packet_id": str(current) if current is not None else None,
+            "current_language": None,
+            "max_size": MAX_VOICE_PACK_SIZE,
+            "compatibility": "unverified",
+        }
+
+    async def prepare_voice_pack_service(self, call: ServiceCall) -> dict[str, Any]:
+        """Prepare metadata; installation remains an explicit HA action."""
+        return await async_prepare_voice_pack(self.hass, call, self.backend.catalog())
+
+    async def voice(
+        self,
+        text: str,
+        robots: tuple[Robot, ...],
+        *,
+        robot_entity_id: str | None = None,
+        accepted_queue_id: str | None = None,
+    ) -> dict[str, Any]:
         """Only cleaning, queue status and queue cancellation are public commands."""
-        normalized = " ".join(tokens(text))
-        if normalized in STATUS_COMMANDS:
+        command, preview = voice_preview(text)
+        if not preview:
+            control = await self._voice_control(
+                command, robots, robot_entity_id, accepted_queue_id
+            )
+            if control is not None:
+                return control
+        result = await self.command(
+            command, dry_run=preview, robots=robots, robot_entity_id=robot_entity_id
+        )
+        if preview and result.get("ok"):
+            try:
+                result["message"] = voice_preview_message(result["plan"])
+            except PlanError as error:
+                return rejected(error)
+        return result
+
+    async def _voice_control(
+        self,
+        command: str,
+        robots: tuple[Robot, ...],
+        robot_entity_id: str | None,
+        accepted_queue_id: str | None,
+    ) -> dict[str, Any] | None:
+        """Keep named, accepted-plan and explicit global cancellation distinct."""
+        if " ".join(tokens(command)) in STATUS_COMMANDS:
             return {"ok": True, "message": self.engine.message}
-        if normalized in CANCEL_COMMANDS:
-            return await self.engine.cancel_and_wait()
-        return await self.command(text, dry_run=False, robots=robots)
+        try:
+            cancelling, entity_id = cancellation_target(command, robots)
+        except PlanError as error:
+            return rejected(error)
+        if not cancelling:
+            return None
+        if entity_id is not None:
+            return await self.engine.cancel_and_wait(entity_id)
+        if accepted_queue_id is not None:
+            return await self.engine.cancel_and_wait(
+                accepted_queue_id=accepted_queue_id
+            )
+        return await self.engine.cancel_and_wait(robot_entity_id)
 
     async def command(
         self,
@@ -229,11 +323,14 @@ class Router:
         dry_run: bool,
         context: Context | None = None,
         robots: tuple[Robot, ...] | None = None,
+        robot_entity_id: str | None = None,
     ) -> dict[str, Any]:
         """Return a complete validated plan or a precise refusal."""
         try:
             tasks = plan_text(
-                text, self.backend.catalog() if robots is None else robots
+                text,
+                self.backend.catalog() if robots is None else robots,
+                robot_entity_id=robot_entity_id,
             )
         except PlanError as error:
             return rejected(error)
@@ -271,6 +368,9 @@ class Router:
                     record["target_type"],
                     segments=record.get("segments"),
                     zone=record.get("zone"),
+                    suction_level=record.get("suction_level"),
+                    zone_id=record.get("zone_id"),
+                    zone_name=record.get("zone_name"),
                 )
                 expected = record.get("expected_map_id")
                 if (task.target_type == "zone" and not expected) or (
@@ -286,7 +386,9 @@ class Router:
 
     async def _authorized_cancel(self, call: ServiceCall) -> dict[str, Any]:
         return await self.engine.cancel_and_wait(
-            call.data.get("robot_entity_id"), context=call.context
+            call.data.get("robot_entity_id"),
+            accepted_queue_id=call.data.get("accepted_queue_id"),
+            context=call.context,
         )
 
     @callback
@@ -471,6 +573,22 @@ class Router:
         )
 
     @callback
+    def _suction_matches_expected(self, owner: Any) -> bool:
+        current = self.engine.current
+        if current.suction_level is None:
+            return True
+        registry = er.async_get(self.hass)
+        entity_id = related(
+            registry.entities.values(), owner, "select", "suction_level"
+        )
+        state = self.hass.states.get(entity_id) if entity_id else None
+        return bool(
+            state
+            and state.state == current.suction_level
+            and current.suction_level in state.attributes.get("options", ())
+        )
+
+    @callback
     def _raw_control_intervention(self) -> None:
         """Recheck hidden controls even when the vacuum's state string is unchanged."""
         current = self.engine.current
@@ -483,6 +601,9 @@ class Router:
         owner = registry.async_get(current.robot_entity_id)
         if not owner:
             self.engine.halt("Изменены настройки уборки. Очередь остановлена.")
+            return
+        if not self._suction_matches_expected(owner):
+            self.engine.halt("Мощность изменена вручную. Очередь остановлена.")
             return
         for domain, key in (
             ("select", "cleaning_mode"),
@@ -529,6 +650,59 @@ class Router:
             self._schedule_control_check()
 
     @callback
+    def _pending_suction_tasks(self, entity_id: str) -> tuple[CleanTask, ...]:
+        """Find every remaining explicit power selection owned by this entity."""
+        registry = er.async_get(self.hass)
+        return tuple(
+            pending
+            for pending in self.engine.tasks[self.engine.index + 1 :]
+            if pending.suction_level is not None
+            and (owner := registry.async_get(pending.robot_entity_id))
+            and entity_id
+            == related(registry.entities.values(), owner, "select", "suction_level")
+        )
+
+    @callback
+    def _suction_transition(self, entity_id: str, state: Any, old_state: Any) -> bool:
+        # Metadata and native availability transitions remain distinct from edits.
+        if old_state and old_state.state == state.state:
+            return False
+        current = self.engine.current
+        task = (
+            current
+            if current is not None
+            and current.suction_level is not None
+            and self._is_current_control(entity_id, "suction_level")
+            else None
+        )
+        tasks = self._pending_suction_tasks(entity_id)
+        if task is not None:
+            tasks = (task, *tasks)
+        if not tasks:
+            return False
+        if (
+            old_state is None
+            or old_state.state in {"unknown", "unavailable"}
+            or state.state in {"unknown", "unavailable"}
+        ):
+            if task is not None:
+                self._schedule_control_check()
+            return True
+        applying = getattr(self.backend, "is_applying_suction", None)
+        if (
+            task is not None
+            and callable(applying)
+            and applying(task, entity_id, state.state)
+        ):
+            self._schedule_control_check()
+            return True
+        if any(state.state != pending.suction_level for pending in tasks):
+            self.engine.halt("Мощность изменена вручную. Очередь остановлена.")
+        elif task is not None:
+            self._schedule_control_check()
+        return True
+
+    @callback
     def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
         """Preserve explicit changes; settle only native availability transitions."""
         current = self.engine.current
@@ -536,6 +710,8 @@ class Router:
             return
         if entity_id == current.robot_entity_id:
             self._schedule_control_check()
+            return
+        if self._suction_transition(entity_id, state, old_state):
             return
         if old_state and old_state.state == state.state:
             self._mode_options_changed(entity_id, state, old_state)
@@ -715,6 +891,20 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             schema=schema,
             supports_response=SupportsResponse.OPTIONAL,
         )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "prepare_voice_pack",
+        router.prepare_voice_pack_service,
+        vol.Schema(
+            {
+                vol.Required("robot_entity_id"): cv.entity_id,
+                vol.Required("url"): cv.string,
+                vol.Required("lang_id"): cv.string,
+            }
+        ),
+        SupportsResponse.ONLY,
+    )
     for name in ("enrollment_start", "enrollment_status", "enrollment_stop"):
         schema = (
             vol.Schema(
