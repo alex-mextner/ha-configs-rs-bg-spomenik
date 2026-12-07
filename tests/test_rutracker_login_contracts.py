@@ -36,7 +36,12 @@ class LoginContractTests(unittest.IsolatedAsyncioTestCase):
             "error": "Fixture access denial",
             "requires_user_verification": True,
         }
-        for data in ({"method": "http"}, {}):
+        for data in (
+            {"method": "http"},
+            {},
+            rt.LOGIN_SCHEMA({}),
+            rt.LOGIN_SCHEMA({"method": "http"}),
+        ):
             with (
                 self.subTest(data=data),
                 patch.object(
@@ -49,7 +54,9 @@ class LoginContractTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(
                     rt, "_login_http", AsyncMock(return_value=rejected)
                 ) as direct,
-                patch.object(rt, "_login_flaresolverr", AsyncMock()) as alternative,
+                patch.object(
+                    rt, "_login_flaresolverr", AsyncMock(return_value=rejected)
+                ) as alternative,
                 patch.object(rt, "_login_with_host_browser", AsyncMock()) as browser,
                 patch.object(rt, "_store_login_cookies", AsyncMock()) as store,
             ):

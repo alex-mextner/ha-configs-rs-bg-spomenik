@@ -15,7 +15,7 @@ login:
       name: Password
       description: Password is saved privately before login and retained after login failure. Empty reuses the saved password, then RUTRACKER_PASSWORD from /config/.env.
     method:
-      default: auto
+      default: http
       selector:
         select:
           options:
@@ -23,7 +23,7 @@ login:
             - http
             - browser
       name: Login method
-      description: Auto uses normal HTTP login only. Browser login is used only when explicitly selected.
+      description: HTTP is the default and uses normal HTTP login only. Auto uses configured routes. Browser is used only when explicitly selected.
 
 search:
   target:

@@ -180,7 +180,7 @@ LOGIN_SCHEMA = vol.Schema(
     {
         vol.Optional("username", default=""): cv.string,
         vol.Optional("password", default=""): cv.string,
-        vol.Optional("method", default="auto"): vol.In(["auto", "http", "browser"]),
+        vol.Optional("method", default="http"): vol.In(["auto", "http", "browser"]),
     }
 )
 
