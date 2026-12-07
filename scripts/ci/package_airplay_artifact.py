@@ -150,6 +150,10 @@ def package() -> None:
                 "path": "/opt/ha-airplay/ha_airplay_receiver.py",
                 "mode": "0644",
             },
+            "ha_host_airplay_intent.py": {
+                "path": "/home/ultra/.local/bin/ha_host_airplay_intent.py",
+                "mode": "0644",
+            },
             "ha-airplay.service": {
                 "path": "/etc/systemd/system/ha-airplay.service",
                 "mode": "0644",
