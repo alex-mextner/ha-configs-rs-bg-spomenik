@@ -257,6 +257,14 @@
       \  if states.switch.grelka is not none else 0 }}"
   mode: queued
   max: 10
+- id: ap_exp_auto
+  alias: ap exp auto
+  triggers:
+  - trigger: event
+    event_type: ap_exp_go
+  actions:
+  - action: script.ap_exp_pause
+  mode: restart
 - id: studio_ultra_lamp_aqara_single
   alias: Студия — ультра лампа по короткому нажатию
   description: ''
