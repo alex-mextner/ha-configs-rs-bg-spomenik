@@ -503,6 +503,7 @@ class StreamSession:
         self.index = FlvIndex() if container == "flv" else TransportIndex()
         self.size = 0
         self.sequence = 0
+        self.bootstrap_end = 0
         self.closed = False
         self.finished = False
         self.requested = False
@@ -524,6 +525,8 @@ class StreamSession:
 
     def _append_record(self, payload: bytes) -> None:
         self.index.append(self.sequence, payload)
+        if self.parser and not self.bootstrap_end and self.index.points:
+            self.bootstrap_end = self.sequence + 1
         self.chunks.append((self.sequence, payload))
         self.sequence += 1
         self.size += len(payload)
@@ -599,14 +602,24 @@ class StreamSession:
                 )
                 return None
             if self.await_subscriber and not self.subscribed:
-                sequence, payload = self.chunks[0]
-                if sequence:
-                    _LOG.warning("stage=stream_join_unavailable reason=prefix_evicted")
-                    return None
-                return sequence + 1, payload
+                return self._initial_cursor()
             sequence, offset, headers = self.index.points[-1]
             _, payload = self.chunks[sequence - self.chunks[0][0]]
             return sequence + 1, headers + payload[offset:]
+
+    def _initial_cursor(self) -> tuple[int, bytes] | None:
+        sequence, payload = self.chunks[0]
+        if sequence:
+            _LOG.warning("stage=stream_join_unavailable reason=prefix_evicted")
+            return None
+        if not self.parser:
+            return sequence + 1, payload
+        # The acknowledgement follows one successful write of the complete
+        # original prefix, including leading audio and the first full IDR.
+        # A header-only failed write leaves this same bootstrap available.
+        return self.bootstrap_end, b"".join(
+            data for number, data in self.chunks if number < self.bootstrap_end
+        )
 
     def read(self, cursor: int) -> tuple[int, bytes] | None:
         """Disconnect a lagging client before transport packets are skipped."""

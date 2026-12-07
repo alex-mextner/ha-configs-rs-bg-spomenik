@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import sys
 import threading
@@ -125,6 +126,52 @@ class FlvSessionTests(unittest.TestCase):
             output += data
         self.assertEqual(output, original)
         self.assertEqual(session.size, len(original))
+
+    def test_subscription_follows_the_complete_initial_prefix(self) -> None:
+        session = self.session(await_subscriber=True)
+        leading_audio = receiver._flv_tag(8, 0, b"\xaf\x00\x12\x10")
+        first = HEADER + CONFIG + leading_audio + frame()
+        later = frame(850)
+        session.append(first + later)
+        session.finish()
+        output = io.BytesIO()
+        acknowledgements = []
+
+        def acknowledge(active: receiver.StreamSession) -> None:
+            self.assertIs(active, session)
+            acknowledgements.append(output.getvalue())
+            active.subscribed = True
+
+        handler = object.__new__(receiver.StreamHandler)
+        handler.server = SimpleNamespace(relay=SimpleNamespace(subscribed=acknowledge))
+        handler.wfile = output
+        with patch.object(handler, "_stream_headers"):
+            handler._stream(session, session.cursor())
+        self.assertEqual(acknowledgements, [first])
+        self.assertEqual(output.getvalue(), first + later)
+
+    def test_header_only_write_failure_preserves_initial_subscription(self) -> None:
+        session = self.session(await_subscriber=True)
+        original = HEADER + CONFIG + frame(size=70000)
+        session.append(original)
+        output = io.BytesIO()
+        acknowledgements = []
+
+        def fail_after_header(payload: bytes) -> None:
+            output.write(payload[: len(HEADER)])
+            raise ConnectionResetError
+
+        handler = object.__new__(receiver.StreamHandler)
+        handler.server = SimpleNamespace(
+            relay=SimpleNamespace(subscribed=acknowledgements.append)
+        )
+        handler.wfile = SimpleNamespace(write=fail_after_header, flush=lambda: None)
+        with patch.object(handler, "_stream_headers"):
+            handler._stream(session, session.cursor())
+        self.assertEqual(output.getvalue(), HEADER)
+        self.assertEqual(acknowledgements, [])
+        self.assertFalse(session.subscribed)
+        self.assertEqual(session.cursor()[1], original)
 
     def test_partial_record_memory_is_bounded(self) -> None:
         parser = receiver.FlvParser(1024)
