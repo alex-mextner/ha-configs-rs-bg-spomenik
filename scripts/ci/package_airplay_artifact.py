@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 alex-mextner
 """Publish one complete, checksummed native delivery directory from container CI."""
 
 from __future__ import annotations
@@ -23,16 +24,22 @@ REQUIRED = (
     "source-manifest.json",
     "kodi_renderer.cpp",
     "kodi_renderer.h",
+    "kodi_uri_policy.cpp",
+    "kodi_uri_policy.h",
     "uxplay-kodi.patch",
     "receipt.json",
     "native-tests.log",
     "relay-process-tests.log",
+    "avahi-config-check.json",
 )
 
+
+AVAHI_PATCH = "scripts/host/airplay/avahi-end0.conf.patch"
 
 REPOSITORY_FILES = {
     "ha_airplay_receiver.py": "scripts/host/ha_airplay_receiver.py",
     "ha-airplay.service": "scripts/host/airplay/ha-airplay.service",
+    AVAHI_PATCH: AVAHI_PATCH,
     "docs/airplay-receiver-operations.md": "docs/airplay-receiver-operations.md",
     "docs/uxplay-kodi-contract.md": "docs/uxplay-kodi-contract.md",
 }
@@ -48,6 +55,13 @@ SOURCE_FILES = (
     "tests/airplay/eld_encode.cpp",
     "tests/airplay/test_mux_callbacks.py",
     "tests/airplay/test_relay_native.py",
+    "tests/airplay/test_hls_native.py",
+    "tests/airplay/test_hls_uxplay.py",
+    "tests/airplay/test_hls_auth.py",
+    "tests/airplay/test_hls_fcup.py",
+    "tests/airplay/test_mirror_live.py",
+    "tests/airplay/test_native_guards.py",
+    "tests/airplay/test_upstream_guards.py",
     "tests/airplay/test_uxplay_native.py",
     "tests/airplay/test_runtime_manifest.py",
     "tests/airplay_bridge/fixture_receiver.py",
@@ -100,6 +114,13 @@ def package() -> None:
         "relay_process_contract_verified": receipt.get(
             "relay_process_contract_verified", False
         ),
+        "mirror_live_first_frame_verified": receipt.get(
+            "mirror_live_first_frame_verified", False
+        ),
+        "hls_lifecycle_verified": receipt.get("hls_lifecycle_verified", False),
+        "hls_native_to_http_verified": receipt.get(
+            "hls_native_to_http_verified", False
+        ),
         "deployment_approved": False,
         "install_files": {
             "uxplay": {"path": "/opt/ha-airplay/uxplay", "mode": "0755"},
@@ -113,8 +134,10 @@ def package() -> None:
             },
         },
         "external_contracts": [
-            "authenticated POST /kodi/airplay with distinct media ownership "
-            "and power admission"
+            (
+                "authenticated POST /kodi/airplay with distinct media ownership "
+                "and power admission"
+            )
         ],
         "complete": not missing,
         "missing": missing,
