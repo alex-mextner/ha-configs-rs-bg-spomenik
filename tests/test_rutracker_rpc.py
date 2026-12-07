@@ -1,0 +1,59 @@
+"""Transmission 4.1 beta still requires the legacy RPC request envelope."""
+import json
+from types import SimpleNamespace
+import unittest
+from test_rutracker_search import load_search_code
+
+
+class Response:
+    status = 200
+    headers = {}
+    def __init__(self, value): self.value = value
+    async def __aenter__(self): return self
+    async def __aexit__(self, *args): pass
+    async def text(self): return json.dumps(self.value)
+
+
+class RPCBoundary:
+    def __init__(self, value): self.value, self.sent = value, []
+    def post(self, url, **kwargs):
+        self.sent.append(kwargs["json"])
+        return Response(self.value)
+
+
+class RPCCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.module = load_search_code()
+        self.hass = SimpleNamespace(data={"rutracker_transmission": {"config": {"host": "127.0.0.1", "port": 9091, "path": "/transmission/rpc"}}})
+
+    async def test_request_preserves_legacy_field_spelling(self):
+        boundary = RPCBoundary({"result": "success", "arguments": {"torrents": []}})
+        response = await self.module._transmission_rpc(self.hass, boundary, "torrent_get", {"fields": ["id", "fileStats", "downloadDir", "percentDone"], "ids": [4]})
+        self.assertEqual(boundary.sent, [{"method": "torrent-get", "arguments": {"fields": ["id", "fileStats", "downloadDir", "percentDone"], "ids": [4]}}])
+        self.assertEqual(self.module._rpc_payload(response), {"torrents": []})
+
+    async def test_set_argument_mapping_does_not_change_camel_case_arguments(self):
+        boundary = RPCBoundary({"result": "success", "arguments": {}})
+        await self.module._transmission_rpc(self.hass, boundary, "torrent_set", {"ids": [4], "files_wanted": [0], "files_unwanted": [1], "downloadLimited": True})
+        self.assertEqual(boundary.sent[0]["arguments"], {"ids": [4], "files-wanted": [0], "files-unwanted": [1], "downloadLimited": True})
+
+    async def test_no_method_name_is_a_failure(self):
+        with self.assertRaises(RuntimeError):
+            await self.module._transmission_rpc(self.hass, RPCBoundary({"arguments": -1, "result": "no method name"}), "torrent_get", {"fields": ["id"]})
+
+    async def test_add_requires_actual_torrent_acknowledgment(self):
+        async def rpc(*args): return {"result": "success", "arguments": {}}
+        self.module._transmission_rpc = rpc
+        self.module.async_get_clientsession = lambda hass: object()
+        result = await self.module._handle_add(self.hass, SimpleNamespace(data={"magnet": "magnet:?xt=urn:btih:" + "a" * 40, "paused": True}))
+        self.assertFalse(result["ok"])
+
+    async def test_add_rejects_empty_torrent_hash(self):
+        async def rpc(*args): return {"result": "success", "arguments": {"torrent-added": {"id": 4, "hashString": ""}}}
+        self.module._transmission_rpc = rpc
+        self.module.async_get_clientsession = lambda hass: object()
+        result = await self.module._handle_add(self.hass, SimpleNamespace(data={"magnet": "magnet:?xt=urn:btih:" + "a" * 40, "paused": True}))
+        self.assertFalse(result["ok"])
+
+
+if __name__ == "__main__": unittest.main()

@@ -13,7 +13,7 @@ views:
               navigation_path: /transmission
 
           - type: custom:transmission-torrents-card
-            entry_id: 01KVG98KSDY89B6XZBTXCGA56V
+            entry_id: 01M4M1KAXW14QKVHPBG7GN01M1
             total_entity: sensor.transmission_total_torrents
             status_entity: sensor.transmission_status
             download_speed_entity: sensor.transmission_download_speed
@@ -63,18 +63,7 @@ views:
 
       - type: vertical-stack
         cards:
-          - type: entities
-            title: RuTracker.org Login
-            entities:
-              - entity: input_text.rutracker_username
-                name: Username
-              - entity: input_text.rutracker_password
-                name: Password
-              - entity: input_select.rutracker_login_method
-                name: Method
-              - entity: script.rutracker_login_from_input
-                name: Login
-            show_header_toggle: false
+          - type: custom:media-session-card
 
           - type: custom:rutracker-search-card
             query_entity: input_text.rutracker_search_query
