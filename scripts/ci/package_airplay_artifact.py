@@ -32,6 +32,7 @@ REQUIRED = (
     "relay-process-tests.log",
     "avahi-config-check.json",
     "kodi-render-proof.json",
+    "kodi-native-diagnostics.json",
 )
 
 

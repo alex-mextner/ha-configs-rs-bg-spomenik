@@ -76,7 +76,8 @@ jobs:
             libdbus-1-dev binutils util-linux dbus avahi-daemon patch ffmpeg \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-tools \
-            kodi=2:21.2+dfsg-4 kodi-bin=2:21.2+dfsg-4 xvfb xauth libgl1-mesa-dri
+            kodi=2:21.2+dfsg-4 kodi-bin=2:21.2+dfsg-4 xvfb xauth libgl1-mesa-dri \
+            pulseaudio pulseaudio-utils
           useradd --create-home --home-dir /home/kodi-airplay-ci --shell /bin/sh kodi-airplay-ci
           python3 - <<'PY_AVAHI'
           import configparser
