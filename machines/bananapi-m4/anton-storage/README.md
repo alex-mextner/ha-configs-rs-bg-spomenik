@@ -22,7 +22,13 @@ is `/mnt/storage`. The disk contains Anton's encrypted Nextcloud storage.
 - `anton-diskbench.timer` preserves the previous network benchmark schedule.
   The original script writes a disk benchmark only if `/mnt/spd` is mounted;
   that path is not mounted or configured here.
-- `smartmontools.service` records SMART changes in the system journal.
+- `smartmontools.service` monitors only
+  `/dev/disk/by-id/ata-TOSHIBA_HDWD130_X0F13V1AS`, with explicit SAT passthrough.
+  It tracks attributes, reallocated/pending/uncorrectable/CRC counters and the
+  error/self-test logs. Unsupported status/power checks are omitted for this
+  bridge. The policy tolerates an unplugged disk and schedules no self-tests.
+  Changed policy is checked once with state and attribute log writes disabled,
+  then reloaded without restarting the daemon or storage services.
 
 The declaration is `[modules.anton-storage]` in `machine.toml`. The module can
 be checked or applied with the machine installer using `--only anton-storage`.

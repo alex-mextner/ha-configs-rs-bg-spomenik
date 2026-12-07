@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Provision the service without formatting, checking, or repairing its disk.
+# Provision the service without formatting or repairing its filesystem.
 source "$(dirname "$0")/../../lib/common.sh" "$@"
 [[ $(hostname) == bananapi-m4 ]] || { echo "Anton storage belongs on bananapi-m4" >&2; exit 2; }
 source_dir=$DT_DIR/anton-storage
-for program in python3 tailscaled nft smartctl; do
+for program in python3 tailscaled nft smartctl smartd; do
     command -v "$program" >/dev/null || { echo "Missing package command: $program" >&2; exit 2; }
 done
 existing=$(getent group 1002 || true)
@@ -21,6 +21,27 @@ else
 fi
 if [[ ! -d /mnt/storage ]]; then drift 'create /mnt/storage mount point' && install -d -m 555 -o root -g root /mnt/storage; fi
 reload=0
+monitor_changed=0
+if [[ $MODE == install ]] && ! cmp -s "$source_dir/smartd.conf" /etc/smartd.conf; then
+    validation_dir=$(mktemp -d /tmp/anton-smartd-validation.XXXXXX)
+    # One read-only check of the explicitly selected disk. Validation does not
+    # write the running daemon's state/attribute logs or schedule any tests.
+    if ! env -u NOTIFY_SOCKET timeout --signal=TERM --kill-after=5s 30s \
+        smartd --quit=onecheck --configfile="$source_dir/smartd.conf" \
+        --savestates=- --attributelog=- >"$validation_dir/check.log" 2>&1; then
+        cat "$validation_dir/check.log" >&2
+        exit 1
+    fi
+fi
+if ensure_file /etc/smartd.conf 644 root:root <"$source_dir/smartd.conf"; then monitor_changed=1; fi
+if ! systemctl is-enabled -q smartmontools.service; then
+    drift 'enable smartmontools.service' && systemctl enable smartmontools.service
+fi
+if ! systemctl is-active -q smartmontools.service; then
+    drift 'start smartmontools.service' && systemctl start smartmontools.service
+elif [[ $MODE == install && $monitor_changed == 1 ]]; then
+    systemctl reload smartmontools.service
+fi
 if ensure_file /usr/local/libexec/anton-storage-preflight.py 755 root:root <"$source_dir/anton-storage-preflight.py"; then :; fi
 if ensure_file /etc/anton-storage/loopback-filter.nft 644 root:root <"$source_dir/loopback-filter.nft"; then :; fi
 for unit in "$source_dir"/*.service "$source_dir"/*.timer "$source_dir"/*.mount; do
