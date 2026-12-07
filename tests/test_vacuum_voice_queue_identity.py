@@ -8,11 +8,14 @@ import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from runpy import run_path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from test_vacuum_voice_engine import FakeBackend, load_modules
+_support = run_path(str(Path(__file__).with_name("test_vacuum_voice_engine.py")))
+FakeBackend = _support["FakeBackend"]
+load_modules = _support["load_modules"]
 
 FIXTURES = Path(__file__).with_name("fixtures")
 

@@ -4,16 +4,20 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
+from runpy import run_path
 
-import test_vacuum_voice_ha as fixture
+fixture = run_path(str(Path(__file__).with_name("test_vacuum_voice_ha.py")))
 
 
-@unittest.skipUnless(fixture.HA_AVAILABLE, "Actual Home Assistant is exercised in CI")
+@unittest.skipUnless(
+    fixture["HA_AVAILABLE"], "Actual Home Assistant is exercised in CI"
+)
 class QueueIdentityHaTests(unittest.IsolatedAsyncioTestCase):
     """Use the existing native HA fixture without duplicating its test cases."""
 
     async def asyncSetUp(self) -> None:
-        self.fixture = fixture.HomeAssistantTests()
+        self.fixture = fixture["HomeAssistantTests"]()
         await self.fixture.asyncSetUp()
         self.hass = self.fixture.hass
         self.ids = self.fixture.ids
