@@ -135,6 +135,8 @@ int main(int argc, char **argv) {
     if (mode == "uri_policy") return kodi_uri_policy_fixture(argv[2]);
     fixture_audio_ct = (mode == "eld" || mode == "late_eld") ? 8 : 4;
     if (mode == "delayed_join") fixture_delay_us = 5000;
+    // Full-HD input follows its real 30 fps cadence; each IDR still bursts into IPC.
+    if (mode == "video_only_burst") fixture_delay_us = 33333;
     unsigned char compression = fixture_audio_ct;
     unsigned short samples_per_frame = compression == 8 ? 480 : 1024;
     bool screen = true, media = false;
