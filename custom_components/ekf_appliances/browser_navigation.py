@@ -328,6 +328,13 @@ class BrowserNavigation:
         if self._press is not None and self._press.press_id == press_id:
             self._press = None
 
+    def control_targets(self, entities: list[str]) -> set[str]:
+        """Read configured Android entities without changing navigation state."""
+        target = self.resolve()
+        if target is None:
+            return set()
+        return {target.remote_id, target.media_id}.intersection(entities)
+
     def dispatch_pending(self, press: BrowserPress) -> bool:
         """Keep START out of a service's entire batch, including delayed writes."""
         entities = {press.target.remote_id, press.target.media_id}

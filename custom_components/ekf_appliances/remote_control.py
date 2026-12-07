@@ -1004,36 +1004,82 @@ class RemoteController:
             projector_action=False,
         )
 
-    def _browser_dispatch_entities(self, domain: str, payload: dict) -> list[str]:
-        """Use HA target expansion for the native hold's dispatch ownership."""
+    def _browser_dispatch_selection(
+        self, domain: str, payload: dict
+    ) -> tuple[list[str], set[str]]:
+        """Keep native ownership separate from HA's full permission selection."""
+        if domain not in {
+            "remote",
+            "media_player",
+            "androidtv_remote",
+        }:
+            return [], set()
         entities = payload.get("entity_id", [])
         entities = [entities] if isinstance(entities, str) else entities
         indirect = any(
             payload.get(key) for key in ("device_id", "area_id", "floor_id", "label_id")
         )
-        if not indirect and not any(
+        entity_domain = "remote" if domain == "androidtv_remote" else domain
+        if indirect or any(
             entity == "all" or entity.startswith("group.") for entity in entities
         ):
-            return entities
-        from homeassistant.helpers import target as target_helper  # noqa: PLC0415
+            from homeassistant.helpers import target as target_helper  # noqa: PLC0415
 
-        entity_domain = "remote" if domain == "androidtv_remote" else domain
-        selected = target_helper.async_extract_referenced_entity_ids(
-            self.hass, target_helper.TargetSelection(payload)
-        )
-        resolved = selected.referenced | selected.indirectly_referenced
-        if "all" in entities:
-            resolved.discard("all")
-            resolved.update(
-                self.hass.states.async_entity_ids(
-                    None if entity_domain == "homeassistant" else entity_domain
-                )
+            selected = target_helper.async_extract_referenced_entity_ids(
+                self.hass, target_helper.TargetSelection(payload)
             )
+            referenced = selected.referenced | selected.indirectly_referenced
+        else:
+            referenced = set(entities)
+        if "all" in entities:
+            referenced.discard("all")
+            referenced.update(self.hass.states.async_entity_ids(entity_domain))
+        owned = referenced
         if entity_domain in {"remote", "media_player"}:
-            resolved = {
-                entity for entity in resolved if entity.startswith(entity_domain + ".")
+            owned = {
+                entity
+                for entity in referenced
+                if entity.startswith(entity_domain + ".")
             }
-        return sorted(resolved)
+        return sorted(owned), referenced
+
+    async def _async_browser_dispatch_entities(
+        self, domain: str, payload: dict, authorized: set[str]
+    ) -> list[str] | None:
+        """Authorize native side effects while preserving HA's all-target filtering."""
+        raw_entities = payload.get("entity_id", [])
+        raw_entities = [raw_entities] if isinstance(raw_entities, str) else raw_entities
+        target_all = "all" in raw_entities
+
+        def required(selection: tuple[list[str], set[str]]) -> set[str]:
+            controls = self.browser_navigation.control_targets(selection[0])
+            if not controls:
+                return set()
+            return controls if target_all else selection[1]
+
+        selection = self._browser_dispatch_selection(domain, payload)
+        checked, denied = set(authorized), set()
+        for entity in sorted(required(selection) - checked):
+            try:
+                await self._async_check_control(entity)
+            except UnknownUser:
+                raise
+            except Unauthorized:
+                if not target_all:
+                    raise
+                denied.add(entity)
+            checked.add(entity)
+        # Check pure target resolution before refresh can reconcile receiver state,
+        # and again after it: neither a new binding nor a new denied area peer may
+        # inherit permission from the entities checked before an await.
+        selection = self._browser_dispatch_selection(domain, payload)
+        if not required(selection) <= checked:
+            return None
+        self.refresh()
+        selection = self._browser_dispatch_selection(domain, payload)
+        if not required(selection) <= checked:
+            return None
+        return [entity for entity in selection[0] if entity not in denied]
 
     async def async_dispatch(self, data: Mapping[str, Any]) -> dict[str, Any]:
         """Forward a native service with caller context and final shutdown checks."""
@@ -1063,15 +1109,17 @@ class RemoteController:
         }
         if pair is None and any(entity in tv_entities for entity in entities):
             pair = "tv"
+        authorized = set(entities) - {"all"}
         for entity in entities:
-            await self._async_check_control(entity)
-        self.refresh()
-        repeat = _NAVIGATION_REPEAT.get()
-        if repeat is not None and not repeat[0]():
-            return {"sent": False}
-        dispatch = self.browser_navigation.before_dispatch(
-            self._browser_dispatch_entities(domain, payload)
+            if entity != "all":
+                await self._async_check_control(entity)
+        dispatch_entities = await self._async_browser_dispatch_entities(
+            domain, payload, authorized
         )
+        repeat = _NAVIGATION_REPEAT.get()
+        if dispatch_entities is None or (repeat is not None and not repeat[0]()):
+            return {"sent": False}
+        dispatch = self.browser_navigation.before_dispatch(dispatch_entities)
         try:
             if repeat is not None and not repeat[0]():
                 return {"sent": False}

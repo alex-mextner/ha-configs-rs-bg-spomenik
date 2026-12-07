@@ -8,11 +8,11 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntries, ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -583,7 +583,8 @@ class BrowserNavigationScriptTests(UniversalRemoteFixture):
                     release.set()
                     await asyncio.gather(batch, return_exceptions=True)
 
-    async def test_indirect_android_targets_release_before_the_next_key(self) -> None:
+    async def android_area(self) -> tuple[str, str]:
+        """Register a real HA area with the inert native target and a button."""
         self.hass.config_entries = ConfigEntries(self.hass, {})
         self.hass.data[dr.DATA_REGISTRY] = dr.DeviceRegistry(self.hass)
         await dr.async_load(self.hass, load_empty=True)
@@ -622,11 +623,20 @@ class BrowserNavigationScriptTests(UniversalRemoteFixture):
         self.hass.states.async_set(
             "group.browser", "on", {"entity_id": [entity.entity_id]}
         )
+        button = er.async_get(self.hass).async_get_or_create(
+            "button", "test", "shared-button", suggested_object_id="shared_button"
+        )
+        er.async_get(self.hass).async_update_entity(button.entity_id, area_id=area.id)
+        self.hass.states.async_set(button.entity_id, "unknown")
+        return device.id, area.id
+
+    async def test_indirect_android_targets_release_before_the_next_key(self) -> None:
+        device_id, area_id = await self.android_area()
         for number, target in enumerate(
             (
                 {"entity_id": "all"},
-                {"device_id": device.id},
-                {"area_id": area.id},
+                {"device_id": device_id},
+                {"area_id": area_id},
                 {"entity_id": "group.browser"},
             )
         ):
@@ -651,6 +661,194 @@ class BrowserNavigationScriptTests(UniversalRemoteFixture):
                 )
                 self.assertFalse(self.hold.active)
                 self.api.calls.clear()
+
+    async def test_shared_area_button_does_not_release_or_block_native_holds(
+        self,
+    ) -> None:
+        _, area_id = await self.android_area()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def button(_call) -> None:
+            entered.set()
+            await release.wait()
+
+        self.hass.services.async_register("button", "press", button)
+        await self.first()
+        await self.repeat()
+        await self.native_started()
+        pending = self.hass.async_create_task(
+            self.controller.async_dispatch(
+                {
+                    "domain": "button",
+                    "service": "press",
+                    "service_data": {"area_id": area_id},
+                }
+            )
+        )
+        try:
+            async with asyncio.timeout(3):
+                await entered.wait()
+                self.assertTrue(self.hold.active)
+                self.assertEqual(
+                    self.api.calls[-1], ("KEYCODE_DPAD_DOWN", "START_LONG")
+                )
+                self.api.calls.clear()
+                await self.first("left", "during-button")
+                await self.repeat("left", "during-button")
+                await self.native_started()
+                self.assertEqual(
+                    self.api.calls,
+                    [
+                        ("KEYCODE_DPAD_DOWN", "END_LONG"),
+                        ("KEYCODE_DPAD_LEFT", "SHORT"),
+                        ("KEYCODE_DPAD_LEFT", "START_LONG"),
+                    ],
+                )
+                release.set()
+                await pending
+                self.assertTrue(self.hold.active)
+                self.assertEqual(
+                    self.api.calls[-1], ("KEYCODE_DPAD_LEFT", "START_LONG")
+                )
+        finally:
+            release.set()
+            await asyncio.gather(pending, return_exceptions=True)
+
+    async def test_indirect_permission_checks_precede_native_release(self) -> None:
+        device_id, area_id = await self.android_area()
+        permissions = SimpleNamespace(
+            check_entity=lambda entity, _policy: entity != "remote.televizor"
+        )
+        user = SimpleNamespace(is_admin=False, permissions=permissions)
+        self.hass.auth = SimpleNamespace(async_get_user=AsyncMock(return_value=user))
+        await self.first()
+        await self.repeat()
+        await self.native_started()
+        before = list(self.api.calls)
+        for selector in ({"device_id": device_id}, {"area_id": area_id}):
+            with self.subTest(selector=selector), self.assertRaises(Unauthorized):
+                await self.hass.services.async_call(
+                    "ekf_appliances",
+                    "remote_dispatch",
+                    {
+                        "domain": "remote",
+                        "service": "send_command",
+                        "service_data": {**selector, "command": "KEYCODE_DPAD_CENTER"},
+                    },
+                    blocking=True,
+                    context=Context(user_id="limited"),
+                )
+            self.assertEqual(self.api.calls, before)
+            self.assertTrue(self.hold.active)
+        permissions.check_entity = lambda entity, _policy: entity == "remote.televizor"
+        with self.subTest(selector="denied-area-peer"), self.assertRaises(Unauthorized):
+            await self.hass.services.async_call(
+                "ekf_appliances",
+                "remote_dispatch",
+                {
+                    "domain": "remote",
+                    "service": "send_command",
+                    "service_data": {
+                        "area_id": area_id,
+                        "command": "KEYCODE_DPAD_CENTER",
+                    },
+                },
+                blocking=True,
+                context=Context(user_id="limited"),
+            )
+        self.assertEqual(self.api.calls, before)
+        self.assertTrue(self.hold.active)
+        inserted = False
+
+        async def changing_area(_user_id) -> SimpleNamespace:
+            nonlocal inserted
+            if not inserted:
+                inserted = True
+                late = er.async_get(self.hass).async_get_or_create(
+                    "button", "test", "late-denied", suggested_object_id="late_denied"
+                )
+                er.async_get(self.hass).async_update_entity(
+                    late.entity_id, area_id=area_id
+                )
+            return user
+
+        permissions.check_entity = lambda entity, _policy: (
+            entity != "button.late_denied"
+        )
+        self.hass.auth.async_get_user = AsyncMock(side_effect=changing_area)
+        with self.subTest(selector="area-changed-during-auth"):
+            result = await self.hass.services.async_call(
+                "ekf_appliances",
+                "remote_dispatch",
+                {
+                    "domain": "remote",
+                    "service": "send_command",
+                    "service_data": {
+                        "area_id": area_id,
+                        "command": "KEYCODE_DPAD_CENTER",
+                    },
+                },
+                blocking=True,
+                return_response=True,
+                context=Context(user_id="limited"),
+            )
+            self.assertEqual(result, {"sent": False})
+            self.assertEqual(self.api.calls, before)
+            self.assertTrue(self.hold.active)
+        self.hass.auth.async_get_user = AsyncMock(return_value=user)
+        # HA's literal-all handler owns filtering of permitted peers. Forward
+        # that payload unchanged, without releasing the denied browser target.
+        self.hass.states.async_set("remote.permitted_peer", "on")
+        permissions.check_entity = lambda entity, _policy: (
+            entity == "remote.permitted_peer"
+        )
+        self.hass.services.async_register("remote", "send_command", self.capture)
+        with self.subTest(selector="mixed-all"):
+            await self.hass.services.async_call(
+                "ekf_appliances",
+                "remote_dispatch",
+                {
+                    "domain": "remote",
+                    "service": "send_command",
+                    "service_data": {
+                        "entity_id": "all",
+                        "command": "KEYCODE_DPAD_CENTER",
+                    },
+                },
+                blocking=True,
+                context=Context(user_id="limited"),
+            )
+            self.assertIn(
+                (
+                    "remote.send_command",
+                    {"entity_id": "all", "command": "KEYCODE_DPAD_CENTER"},
+                ),
+                self.calls,
+            )
+            self.assertEqual(self.api.calls, before)
+            self.assertTrue(self.hold.active)
+        # A permitted media service keeps its native authorization policy;
+        # releasing a browser hold must not require an unrelated remote grant.
+        permissions.check_entity = lambda entity, _policy: (
+            entity == "media_player.televizor"
+        )
+        with self.subTest(selector="media-only"):
+            await self.hass.services.async_call(
+                "ekf_appliances",
+                "remote_dispatch",
+                {
+                    "domain": "media_player",
+                    "service": "volume_up",
+                    "service_data": {"entity_id": "media_player.televizor"},
+                },
+                blocking=True,
+                context=Context(user_id="limited"),
+            )
+            self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_DOWN", "END_LONG"))
+            self.assertIn(
+                ("media_player.volume_up", {"entity_id": "media_player.televizor"}),
+                self.calls,
+            )
 
     async def test_app_change_during_permission_check_prevents_native_start(
         self,
