@@ -26,6 +26,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = Path("submodules/home-generative-agent")
 COPIED = Path("tests/custom_components/home_generative_agent")
+
+# HA installs its httpx2 alias before pytest loads respx/httpx plugins.
+# The copied snapshots still import the former test-helper package name. Expose
+# only its common module, using the real current helpers, identically for both
+# trees. All pytest plugins remain enabled and all baseline checks stay intact.
+COPIED_PYTEST_BOOTSTRAP = """
+import homeassistant
+import sys
+import types
+from pytest_homeassistant import common
+
+legacy = types.ModuleType("pytest_homeassistant_custom_component")
+legacy.__path__ = []
+legacy.common = common
+sys.modules[legacy.__name__] = legacy
+sys.modules[legacy.__name__ + ".common"] = common
+
+import pytest
+raise SystemExit(pytest.main())
+"""
 GUARDED = [
     str(SOURCE),
     str(COPIED),
@@ -99,8 +119,7 @@ def run_suite(
             [
                 sys.executable,
                 "-c",
-                # HA installs its httpx2 alias before pytest loads respx/httpx plugins.
-                "import homeassistant; import pytest; raise SystemExit(pytest.main())",
+                COPIED_PYTEST_BOOTSTRAP,
                 "-q",
                 "--import-mode=importlib",
                 "--rootdir",
