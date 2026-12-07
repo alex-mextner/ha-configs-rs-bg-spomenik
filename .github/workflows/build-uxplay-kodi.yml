@@ -270,6 +270,7 @@ jobs:
           proof = json.loads((receipt.parent / "kodi-render-proof.json").read_text())
           if not (proof.get("schema") == 1 and proof.get("scenario") == "single_idr_silent_live"
                   and proof.get("source_access_units") == 1
+                  and proof.get("playback_mode") == "realtime_playlist"
                   and proof.get("source_alive") is True and proof.get("source_eof") is False
                   and proof.get("rendered_pattern_present") is True
                   and proof.get("baseline_pattern_present") is False
@@ -277,11 +278,22 @@ jobs:
                   and proof.get("observation", {}).get("native_video") is True
                   and proof.get("observation", {}).get("file_matches") is True):
               raise ValueError("Actual Kodi rendered-frame proof is incomplete")
+          clock = json.loads((receipt.parent / "mirror-timestamps-proof.json").read_text())
+          if not (clock.get("schema") == 1
+                  and clock.get("scenario") == "two_original_aus_irregular_pts"
+                  and clock.get("passed") is True and clock.get("native_clean_eof") is True
+                  and clock.get("source_timestamp_gap_ns") == 850000000
+                  and len(clock.get("source_frame_sha256", [])) == 2
+                  and clock.get("output_frame_sha256") == clock.get("source_frame_sha256")
+                  and len(clock.get("output_frame_pts", [])) == 2
+                  and all(type(value) is int for value in clock["output_frame_pts"])):
+              raise ValueError("Original mirror frame/timestamp proof is incomplete")
           value.update(status="native-callback-contract-verified", deployable=False,
                        runtime_integration_implemented=True, native_callback_contract_verified=True,
                        aac_eld_decode_verified=True, native_to_http_verified=True,
                        relay_process_contract_verified=True, mirror_live_first_frame_verified=True,
                        kodi_rendered_first_frame_verified=True,
+                       mirror_source_timestamps_verified=True,
                        hls_lifecycle_verified=True,
                        hls_native_to_http_verified=True, actual_phone_ui_verified=False)
           receipt.write_text(json.dumps(value, indent=2) + "\n")
