@@ -195,5 +195,143 @@ class LoginContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.private_value, str(raised.exception))
 
 
+class GetContractTests(unittest.IsolatedAsyncioTestCase):
+    """Reject failed or malformed target pages at the existing GET boundary."""
+
+    def setUp(self) -> None:
+        self.cfg = {
+            rt.CONF_FLARESOLVERR_URL: "http://solver.invalid/v1",
+        }
+        self.url = "https://tracker.invalid/forum/index.php"
+        self.session = MagicMock()
+        self.private_value = secrets.token_urlsafe(16)
+
+    async def get_solution(self, solution: dict[str, Any]) -> str:
+        # Exercise only the existing successful-HTTP branch; no real site is called.
+        with (
+            patch.object(
+                rt,
+                "_http_get_text_direct",
+                autospec=True,
+                return_value="<p>cf-browser-verification</p>",
+            ),
+            patch.object(
+                rt, "_flaresolverr_request", AsyncMock(return_value=solution)
+            ) as request,
+        ):
+            try:
+                return await rt._http_get_text(self.session, self.cfg, self.url)
+            finally:
+                request.assert_awaited_once()
+
+    async def test_direct_failures_never_try_an_alternative_route(self) -> None:
+        failures = [
+            rt.TrackerAccessError("blocked", "Fixture HTTP 403"),
+            rt.TrackerAccessError("rate_limited", "Fixture HTTP 429"),
+            rt.TrackerAccessError("requires_user_verification", "Fixture challenge"),
+            RuntimeError("HTTP 503"),
+            RuntimeError("HTTP 503\x08"),
+        ]
+        for error in failures:
+            with self.subTest(error=str(error)):
+                with (
+                    patch.object(
+                        rt, "_http_get_text_direct", autospec=True, side_effect=error
+                    ),
+                    patch.object(
+                        rt,
+                        "_flaresolverr_request",
+                        AsyncMock(
+                            return_value={"status": 200, "response": "Unexpected page"}
+                        ),
+                    ) as alternative,
+                    self.assertRaises(RuntimeError) as raised,
+                ):
+                    await rt._http_get_text(self.session, self.cfg, self.url)
+                self.assertIs(raised.exception, error)
+                alternative.assert_not_awaited()
+
+    async def test_normal_direct_page_is_returned_without_alternative(self) -> None:
+        page = "<p>Normal catalog content</p>"
+        with (
+            patch.object(rt, "_http_get_text_direct", autospec=True, return_value=page),
+            patch.object(rt, "_flaresolverr_request", AsyncMock()) as alternative,
+        ):
+            self.assertEqual(
+                await rt._http_get_text(self.session, self.cfg, self.url), page
+            )
+        alternative.assert_not_awaited()
+
+    async def test_target_http_failures_are_not_successful_pages(self) -> None:
+        for status in (100, 199, 300, 301, 401, 403, 429, 500, 503):
+            with self.subTest(status=status):
+                with self.assertRaises(rt.TrackerAccessError) as raised:
+                    await self.get_solution(
+                        {"status": status, "response": self.private_value}
+                    )
+                self.assertNotIn(self.private_value, str(raised.exception))
+                if status == 403:
+                    self.assertEqual(raised.exception.access_status, "blocked")
+                elif status == 429:
+                    self.assertEqual(raised.exception.access_status, "rate_limited")
+                elif status == 401:
+                    self.assertEqual(raised.exception.access_status, "expired")
+
+    async def test_malformed_target_status_is_rejected(self) -> None:
+        for status in (None, True, "200", 200.5, {}, []):
+            with self.subTest(status=status), self.assertRaises(rt.TrackerAccessError):
+                await self.get_solution({"status": status, "response": "<p>Page</p>"})
+
+    async def test_missing_nontext_or_empty_target_page_is_rejected(self) -> None:
+        for value in (None, True, 1, {}, [], b"text", "", "   "):
+            with self.subTest(value=value), self.assertRaises(rt.TrackerAccessError):
+                await self.get_solution({"status": 200, "response": value})
+        with self.assertRaises(rt.TrackerAccessError):
+            await self.get_solution({"status": 200})
+
+    async def test_target_challenge_and_expired_session_remain_failures(self) -> None:
+        cases = (
+            (
+                (
+                    "<title>Just a moment...</title>"
+                    '<script src="/cdn-cgi/challenge-platform/"></script>'
+                ),
+                {},
+                "requires_user_verification",
+            ),
+            (
+                "<p>Page</p>",
+                {"cf-mitigated": "challenge"},
+                "requires_user_verification",
+            ),
+            (LOGIN_FORM, {}, "expired"),
+        )
+        for page, headers, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaises(rt.TrackerAccessError) as raised:
+                    await self.get_solution(
+                        {"status": 200, "response": page, "headers": headers}
+                    )
+                self.assertEqual(raised.exception.access_status, expected)
+
+    async def test_malformed_target_headers_are_rejected(self) -> None:
+        for headers in ("headers", [], {"cf-mitigated": []}, {1: "value"}):
+            with (
+                self.subTest(headers=headers),
+                self.assertRaises(rt.TrackerAccessError),
+            ):
+                await self.get_solution(
+                    {"status": 200, "response": "<p>Page</p>", "headers": headers}
+                )
+
+    async def test_valid_target_html_is_returned(self) -> None:
+        page = "<p>Catalog content</p>"
+        for status in (200, 201, 206):
+            with self.subTest(status=status):
+                self.assertEqual(
+                    await self.get_solution({"status": status, "response": page}), page
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

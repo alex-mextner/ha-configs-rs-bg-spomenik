@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import inspect as _inspect
 import json
 import logging
 import math
@@ -2301,29 +2300,52 @@ async def _login_flaresolverr(
     }
 
 
-async def _http_get_text(*args: Any, **kwargs: Any) -> str:
-    bound = _inspect.signature(_http_get_text_direct).bind(*args, **kwargs)
-    bound.apply_defaults()
-    session = bound.arguments.get("session")
-    cfg = bound.arguments.get("cfg", {})
-    url = bound.arguments.get("url", "")
-    cookie_header = bound.arguments.get("cookie_header", "")
-    flaresolverr_url = cfg.get(CONF_FLARESOLVERR_URL, "").strip()
-
-    try:
-        text = await _http_get_text_direct(*args, **kwargs)
-    except RuntimeError as err:
-        if (
-            flaresolverr_url
-            and session is not None
-            and re.search(r"HTTP\s+(403|429|503)\x08", str(err))
-        ):
-            solution = await _flaresolverr_request(
-                session, cfg, url, cookie_header=cookie_header
+def _validated_solver_page(solution: dict[str, Any]) -> str:
+    """Refuse failed or malformed target pages despite a successful solver envelope."""
+    status = solution.get("status")
+    text = solution.get("response")
+    headers = solution.get("headers")
+    if (
+        type(status) is not int
+        or not isinstance(text, str)
+        or not text.strip()
+        or (
+            headers is not None
+            and (
+                not isinstance(headers, dict)
+                or any(
+                    not isinstance(key, str) or not isinstance(value, str)
+                    for key, value in headers.items()
+                )
             )
-            return solution.get("response", "")
-        raise
+        )
+    ):
+        message = "FlareSolverr returned an invalid target response"
+        access_status = "unverified"
+        raise TrackerAccessError(access_status, message)
+    state, message = classify_session(status, text, headers)
+    if state in {"requires_user_verification", "blocked", "expired"}:
+        raise TrackerAccessError(state, message)
+    if status == HTTPStatus.TOO_MANY_REQUESTS:
+        message = "RuTracker ограничил частоту запросов. Повторите позже."
+        access_status = "rate_limited"
+        raise TrackerAccessError(access_status, message)
+    if not HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES:
+        message = f"FlareSolverr target returned HTTP {status}"
+        access_status = "unverified"
+        raise TrackerAccessError(access_status, message)
+    return text
 
+
+async def _http_get_text(
+    session: aiohttp.ClientSession,
+    cfg: dict[str, Any],
+    url: str,
+    cookie_header: str = "",
+) -> str:
+    # Access denials and transport errors keep their original meaning and route.
+    text = await _http_get_text_direct(session, cfg, url, cookie_header)
+    flaresolverr_url = cfg.get(CONF_FLARESOLVERR_URL, "").strip()
     if (
         flaresolverr_url
         and session is not None
@@ -2332,5 +2354,5 @@ async def _http_get_text(*args: Any, **kwargs: Any) -> str:
         solution = await _flaresolverr_request(
             session, cfg, url, cookie_header=cookie_header
         )
-        return solution.get("response", "")
+        return _validated_solver_page(solution)
     return text
