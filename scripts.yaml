@@ -22,24 +22,28 @@ vkliuchi_serialy:
   alias: Включи сериалы
   mode: single
   sequence:
-    - action: media_player.turn_on
-      target: { entity_id: media_player.projector }
+  - action: media_player.turn_on
+    target:
+      entity_id: media_player.projector
 vkliuchi_hromkast:
   alias: Включи хромкаст
   mode: single
   sequence:
-    - action: media_player.turn_on
-      target: { entity_id: media_player.ue48j5500_ue48j5500 }
+  - action: media_player.turn_on
+    target:
+      entity_id: media_player.ue48j5500_ue48j5500
 tv_pause:
   alias: TV pause
   sequence:
-    - action: media_player.media_pause
-      target: { entity_id: media_player.ue48j5500_ue48j5500 }
+  - action: media_player.media_pause
+    target:
+      entity_id: media_player.ue48j5500_ue48j5500
 tv_play:
   alias: TV play
   sequence:
-    - action: media_player.media_play
-      target: { entity_id: media_player.ue48j5500_ue48j5500 }
+  - action: media_player.media_play
+    target:
+      entity_id: media_player.ue48j5500_ue48j5500
 ap_exp_pause:
   alias: ap exp pause
   sequence:
