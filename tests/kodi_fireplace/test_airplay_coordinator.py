@@ -32,6 +32,9 @@ class AirplayNative(Native):
         super().__init__()
         self.allow_enable = True
         self.on_addon_read = None
+        self.prompt = None
+        self.prompt_recognized = True
+        self.on_prompt_read = None
         versions = {
             "kodi.binary.global.main": ("2.0.0", "2.0.2"),
             "kodi.binary.global.general": ("1.0.4", "1.0.5"),
@@ -58,26 +61,51 @@ class AirplayNative(Native):
         }
 
     def addon_rpc(self, method, params) -> Any:
+        if params.get("addonid") != "inputstream.ha-airplay":
+            message = "Unexpected addon identity"
+            raise AssertionError(message)
         if method == "Addons.GetAddonDetails":
             result = deepcopy(self.addon)
             if self.on_addon_read:
                 self.on_addon_read()
             return {"addon": result}
-        if method == "Addons.SetAddonEnabled" and self.allow_enable:
+        if method != "Addons.SetAddonEnabled":
+            message = "Unexpected addon method"
+            raise AssertionError(message)
+        if self.allow_enable:
             self.addon["enabled"] = params["enabled"]
+        return "OK"
+
+    def gui_rpc(self, method, params) -> Any:
+        if method == "GUI.GetProperties":
+            return {"currentwindow": {"id": 10100 if self.prompt else 10000}}
+        if method == "XBMC.GetInfoLabels":
+            result = {
+                "Control.GetLabel(1)": self.prompt[0],
+                "Control.GetLabel(9)": self.prompt[1],
+            }
+            if self.on_prompt_read:
+                self.on_prompt_read()
+            return result
+        if method == "XBMC.GetInfoBooleans":
+            return dict.fromkeys(params["booleans"], self.prompt_recognized)
+        if method == "Input.Back":
+            self.prompt = None
         return "OK"
 
     def actors(self) -> list[tuple[str, dict[str, Any]]]:
         return [
             (method, params)
             for method, params in super().actors()
-            if not method.startswith("Addons.Get")
+            if not method.startswith(("Addons.Get", "GUI.Get", "XBMC.Get"))
         ]
 
     def rpc(self, method, params, deadline) -> Any:
         result = super().rpc(method, params, deadline)
         if method.startswith("Addons."):
             return self.addon_rpc(method, params)
+        if method.startswith(("GUI.", "XBMC.")) or method == "Input.Back":
+            return self.gui_rpc(method, params)
         if method == "Player.Open" and self.file.endswith(".m3u"):
             self.file = self.file.removesuffix(".m3u") + "." + self.media_extension
         if method == "Player.Stop":
@@ -214,20 +242,21 @@ class AirplayCoordinatorTests(unittest.TestCase):
         self.assertIsNone(self.native.file)
 
     def test_unexpected_consumer_identity_or_dependency_cannot_enable(self) -> None:
-        for changes in (
-            {"version": "21.3.7.2"},
-            {"path": "/unrelated/inputstream.ha-airplay/"},
-            {"dependencies": [{"addonid": "unrelated.service", "optional": False}]},
+        for index, changes in enumerate(
+            (
+                {"version": "21.3.7.2"},
+                {"path": "/unrelated/inputstream.ha-airplay/"},
+                {"dependencies": [{"addonid": "unrelated.service", "optional": False}]},
+            )
         ):
             with self.subTest(changes=changes):
-                original = deepcopy(self.native.addon)
+                self.path = Path(self.temporary.name) / f"invalid-addon-{index}.json"
+                self.power, self.native = Power(), AirplayNative()
+                self.coordinator = self.make()
                 self.native.addon.update(changes, enabled=False)
                 with self.assertRaises(CastRejected):
                     self.activate_framed()
                 self.assertEqual(self.native.actors(), [])
-                self.native.addon = original
-                self.path = self.path.with_name(self.path.stem + "-next.json")
-                self.coordinator = self.make()
 
     def test_new_off_during_consumer_read_prevents_enable_and_open(self) -> None:
         self.on()
@@ -248,6 +277,89 @@ class AirplayCoordinatorTests(unittest.TestCase):
         with self.assertRaises(CastRejected):
             self.activate_framed()
         self.assertEqual(self.native.actors(), [])
+
+    def install_prompt(self) -> None:
+        self.native.addon["enabled"] = False
+        self.native.prompt = (
+            "Disabled add-ons",
+            "Would you like to enable this add-on?\nHome Assistant AirPlay inputstream",
+        )
+
+    def test_exact_first_discovery_prompt_is_closed_before_api_enable(self) -> None:
+        self.install_prompt()
+        self.activate_framed()
+        self.assertEqual(
+            [method for method, _ in self.native.actors()],
+            ["Input.Back", "Addons.SetAddonEnabled", "Player.Open"],
+        )
+        self.assertIsNone(self.native.prompt)
+        self.assertTrue(self.native.addon["enabled"])
+
+    def test_already_enabled_consumer_can_close_its_pending_startup_prompt(
+        self,
+    ) -> None:
+        self.install_prompt()
+        self.native.addon["enabled"] = True
+        self.activate_framed()
+        self.assertEqual(
+            [method for method, _ in self.native.actors()],
+            ["Input.Back", "Player.Open"],
+        )
+        self.assertTrue(self.native.addon["enabled"])
+
+    def test_new_off_during_second_prompt_snapshot_prevents_back(self) -> None:
+        self.on()
+        self.install_prompt()
+        reads = []
+
+        def off_after_second_read() -> None:
+            reads.append(True)
+            if len(reads) == 2:
+                self.power.value = replace(
+                    self.power.value, revision="new-off", target=False
+                )
+
+        self.native.on_prompt_read = off_after_second_read
+        with self.assertRaises(CastRejected):
+            self.activate_framed()
+        self.assertEqual(self.native.actors(), [])
+        self.assertIsNotNone(self.native.prompt)
+
+    def test_unrelated_yes_no_dialog_is_preserved(self) -> None:
+        self.install_prompt()
+        self.native.prompt = (
+            "Remove add-on",
+            "Remove this add-on?\nAnother inputstream",
+        )
+        self.native.prompt_recognized = False
+        with self.assertRaises(CastRejected):
+            self.activate_framed()
+        self.assertEqual(self.native.actors(), [])
+        self.assertIsNotNone(self.native.prompt)
+
+    def test_other_addon_startup_dialog_is_preserved(self) -> None:
+        self.install_prompt()
+        self.native.prompt = (
+            "Disabled add-ons",
+            "Would you like to enable this add-on?\nAnother inputstream",
+        )
+        with self.assertRaises(CastRejected):
+            self.activate_framed()
+        self.assertEqual(self.native.actors(), [])
+        self.assertIsNotNone(self.native.prompt)
+
+    def test_new_off_during_prompt_read_prevents_back_enable_and_open(self) -> None:
+        self.on()
+        self.install_prompt()
+        self.native.on_prompt_read = lambda: setattr(
+            self.power,
+            "value",
+            replace(self.power.value, revision="new-off", target=False),
+        )
+        with self.assertRaises(CastRejected):
+            self.activate_framed()
+        self.assertEqual(self.native.actors(), [])
+        self.assertIsNotNone(self.native.prompt)
 
     def test_playlist_itself_cannot_be_claimed_as_a_playing_transport(self) -> None:
         lease = self.coordinator.reserve_airplay(SESSION, URL)

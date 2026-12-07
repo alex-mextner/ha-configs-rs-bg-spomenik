@@ -5,17 +5,29 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any
+import time
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ha_youtube_cast import CastRequest, reject
 from ha_youtube_cast_backend import canonical_uuid, digest
 from ha_youtube_cast_power import remaining
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 SESSION_ID = re.compile(r"[0-9a-f]{16}")
 AIRPLAY_ORIGIN = "http://127.0.0.1:8798/airplay/"
 AIRPLAY_INPUTSTREAM = "inputstream.ha-airplay"
 AIRPLAY_INPUTSTREAM_VERSION = "21.3.7.1"
+AIRPLAY_INPUTSTREAM_NAME = "Home Assistant AirPlay inputstream"
+AIRPLAY_PROMPT_LINES = 2
+KODI_DIALOG_CONFIRM = 10100
+AIRPLAY_PROMPT_HEADING = "String.IsEqual(Control.GetLabel(1),$LOCALIZE[24039])"
+AIRPLAY_PROMPT_QUESTION = (
+    'String.IsEqual(Control.GetLabel(9),"$LOCALIZE[24059]\n'
+    'Home Assistant AirPlay inputstream")'
+)
 AIRPLAY_INPUTSTREAM_DEPENDENCIES = {
     "kodi.binary.global.main": ("2.0.0", "2.0.2"),
     "kodi.binary.global.general": ("1.0.4", "1.0.5"),
@@ -24,6 +36,77 @@ AIRPLAY_INPUTSTREAM_DEPENDENCIES = {
     "kodi.binary.global.tools": ("1.0.0", "1.0.4"),
     "kodi.binary.instance.inputstream": ("3.3.0", "3.3.0"),
 }
+
+
+def _private_prompt_labels(labels: Any, checks: Any) -> tuple[str, str]:
+    if not isinstance(labels, dict) or not isinstance(checks, dict):
+        reject("airplay_inputstream_prompt_invalid")
+    heading, body = labels.get("Control.GetLabel(1)"), labels.get("Control.GetLabel(9)")
+    if not isinstance(heading, str) or not isinstance(body, str):
+        reject("airplay_inputstream_prompt_invalid")
+    lines = body.split("\n")
+    if (
+        len(lines) != AIRPLAY_PROMPT_LINES
+        or lines[1] != AIRPLAY_INPUTSTREAM_NAME
+        or checks.get(AIRPLAY_PROMPT_HEADING) is not True
+        or checks.get(AIRPLAY_PROMPT_QUESTION) is not True
+    ):
+        reject("airplay_inputstream_prompt_unrecognized")
+    return heading, body
+
+
+def _inputstream_prompt_snapshot(
+    rpc: Callable, deadline: float
+) -> tuple[str, str] | None:
+    properties = rpc("GUI.GetProperties", {"properties": ["currentwindow"]}, deadline)
+    window = properties.get("currentwindow") if isinstance(properties, dict) else None
+    if not isinstance(window, dict) or type(window.get("id")) is not int:
+        reject("airplay_inputstream_window_invalid")
+    if window["id"] != KODI_DIALOG_CONFIRM:
+        return None
+    labels = rpc(
+        "XBMC.GetInfoLabels",
+        {"labels": ["Control.GetLabel(1)", "Control.GetLabel(9)"]},
+        deadline,
+    )
+    checks = rpc(
+        "XBMC.GetInfoBooleans",
+        {"booleans": [AIRPLAY_PROMPT_HEADING, AIRPLAY_PROMPT_QUESTION]},
+        deadline,
+    )
+    return _private_prompt_labels(labels, checks)
+
+
+def settle_airplay_inputstream_prompt(
+    rpc: Callable, deadline: float, may_dispatch: Callable[[], None]
+) -> bool:
+    """
+    Cancel only Kodi's identified first-discovery prompt, then use normal enablement.
+
+    Kodi21.2 ConfigureAndEnableAddons asks about newly installed disabled addons.
+    Back closes that specific prompt without opening its optional settings window;
+    the caller enables this exact addon through the public API and reads it back.
+    """
+    prompt = _inputstream_prompt_snapshot(rpc, deadline)
+    if prompt is None:
+        return False
+    may_dispatch()
+    if _inputstream_prompt_snapshot(rpc, deadline) != prompt:
+        reject("airplay_inputstream_prompt_changed")
+    may_dispatch()
+    if rpc("Input.Back", {}, deadline) != "OK":
+        reject("airplay_inputstream_prompt_close_failed")
+    until = min(deadline, time.monotonic() + 2.0)
+    while True:
+        current = _inputstream_prompt_snapshot(rpc, until)
+        if current is None:
+            return True
+        if current != prompt:
+            reject("airplay_inputstream_prompt_changed")
+        wait = until - time.monotonic()
+        if wait <= 0:
+            reject("airplay_inputstream_prompt_close_timeout")
+        time.sleep(min(wait, 0.05))
 
 
 def _inputstream_dependencies(value: Any) -> bool:
@@ -218,23 +301,35 @@ class AirplayIntent:
             deadline,
         )
 
-    def _ensure_airplay_inputstream(
+    def _airplay_inputstream_guard(
         self, session_id: str, lease: str, deadline: float
     ) -> None:
-        """Enable only the installed private consumer after ordinary Kodi startup."""
-        if _inputstream_enabled(self._airplay_inputstream_details(deadline)):
-            return
         self._require_airplay(session_id, lease, deadline)
         power = self._power(deadline)
         if not power.ready:
             reject("power_not_ready")
         self._baseline(power, deadline)
+
+    def _ensure_airplay_inputstream(
+        self, session_id: str, lease: str, deadline: float
+    ) -> None:
+        """Enable only the installed private consumer after ordinary Kodi startup."""
+        enabled = _inputstream_enabled(self._airplay_inputstream_details(deadline))
+
+        def guard() -> None:
+            self._airplay_inputstream_guard(session_id, lease, deadline)
+
+        if settle_airplay_inputstream_prompt(self.raw_rpc, deadline, guard):
+            enabled = _inputstream_enabled(self._airplay_inputstream_details(deadline))
+        if enabled:
+            return
+        guard()
         result = self.raw_rpc(
             "Addons.SetAddonEnabled",
             {"addonid": AIRPLAY_INPUTSTREAM, "enabled": True},
             deadline,
         )
-        self._require_airplay(session_id, lease, deadline)
+        guard()
         if result != "OK" or not _inputstream_enabled(
             self._airplay_inputstream_details(deadline)
         ):

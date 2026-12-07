@@ -329,3 +329,10 @@ is insufficient for this expanded scope. The reviewed rollout must preserve
 all other addons and database/settings files, require a fresh OFF/idle state,
 and validate the actual addon discovery/enabling contract without starting
 Kodi solely for installation. No addon or service is installed by these docs.
+
+Kodi may show its localized first-discovery prompt for a manually installed addon.
+The host and real-Kodi fixture share a bounded handler for that exact private-addon
+prompt: verify the dialog, localized heading/question and exact addon name, refresh
+power and lease authority, then use Back to close it before the normal enable API.
+Unrelated dialogs are left untouched. Enablement still requires verified readback
+before the exact session can be opened; this is not a general UI-dismissal routine.
