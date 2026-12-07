@@ -650,52 +650,57 @@ class Router:
             self._schedule_control_check()
 
     @callback
-    def _pending_suction_task(self, entity_id: str) -> CleanTask | None:
-        """Find a future explicit power selection owned by this native entity."""
+    def _pending_suction_tasks(self, entity_id: str) -> tuple[CleanTask, ...]:
+        """Find every remaining explicit power selection owned by this entity."""
         registry = er.async_get(self.hass)
-        return next(
-            (
-                pending
-                for pending in self.engine.tasks[self.engine.index + 1 :]
-                if pending.suction_level is not None
-                and (owner := registry.async_get(pending.robot_entity_id))
-                and entity_id
-                == related(registry.entities.values(), owner, "select", "suction_level")
-            ),
-            None,
+        return tuple(
+            pending
+            for pending in self.engine.tasks[self.engine.index + 1 :]
+            if pending.suction_level is not None
+            and (owner := registry.async_get(pending.robot_entity_id))
+            and entity_id
+            == related(registry.entities.values(), owner, "select", "suction_level")
         )
 
-    @callback
     def _suction_transition(self, entity_id: str, state: Any, old_state: Any) -> bool:
-        # Metadata changes are not manual power edits, including while the
-        # current dispatch is still preparing its requested mode and power.
+        # Metadata and native availability transitions remain distinct from edits.
         if old_state and old_state.state == state.state:
             return False
         current = self.engine.current
-        task = current if self._is_current_control(entity_id, "suction_level") else None
-        if task is None or task.suction_level is None:
-            # A later step may set power on this robot or another one. Preserve
-            # an explicit manual edit before that queued selection overwrites it.
-            task = self._pending_suction_task(entity_id)
-        if task is None or task.suction_level is None:
+        task = (
+            current
+            if current is not None
+            and current.suction_level is not None
+            and self._is_current_control(entity_id, "suction_level")
+            else None
+        )
+        tasks = self._pending_suction_tasks(entity_id)
+        if task is not None:
+            tasks = (task, *tasks)
+        if not tasks:
             return False
         if (
             old_state is None
             or old_state.state in {"unknown", "unavailable"}
             or state.state in {"unknown", "unavailable"}
         ):
-            # Native mode/availability updates are not explicit power edits.
-            # A required current value still has to pass the settled raw check.
-            if task is current:
+            if task is not None:
                 self._schedule_control_check()
             return True
-        if state.state != task.suction_level:
+        applying = getattr(self.backend, "is_applying_suction", None)
+        if (
+            task is not None
+            and callable(applying)
+            and applying(task, entity_id, state.state)
+        ):
+            self._schedule_control_check()
+            return True
+        if any(state.state != pending.suction_level for pending in tasks):
             self.engine.halt("Мощность изменена вручную. Очередь остановлена.")
-        elif task is current:
+        elif task is not None:
             self._schedule_control_check()
         return True
 
-    @callback
     def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
         """Preserve explicit changes; settle only native availability transitions."""
         current = self.engine.current

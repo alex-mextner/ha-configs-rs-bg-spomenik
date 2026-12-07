@@ -41,6 +41,9 @@ class HABackend:
     def __init__(self, hass: HomeAssistant, robots: dict[str, Any]) -> None:
         """Bind the authenticated Home Assistant service boundary."""
         self.hass, self.robots = hass, robots
+        self._suction_application: (
+            tuple[CleanTask, str, str, Callable[[], bool]] | None
+        ) = None
 
     @callback
     def catalog(self) -> tuple[Robot, ...]:
@@ -268,6 +271,19 @@ class HABackend:
             return
         await self.dispatch(task, valid, context=context)
 
+    def is_applying_suction(self, task: CleanTask, entity_id: str, target: str) -> bool:
+        """Identify only the active, still-owned native power application."""
+        application = self._suction_application
+        if application is None:
+            return False
+        owner, control_entity, value, valid = application
+        return (
+            owner is task
+            and control_entity == entity_id
+            and value == target
+            and valid()
+        )
+
     async def _set_control(  # noqa: PLR0913 - control confirmation boundary
         self,
         entity_id: str,
@@ -281,6 +297,7 @@ class HABackend:
     ) -> None:
         """Confirm one native selector under the engine's existing start deadline."""
         confirmed = asyncio.Event()
+        application = None
 
         @callback
         def changed(_event: Any) -> None:
@@ -298,6 +315,9 @@ class HABackend:
                 self.preflight(task)
             else:
                 self._same_controls(transition, self._mode_transition_robot(task))
+            if control == "suction":
+                application = (task, entity_id, target, valid)
+                self._suction_application = application
             await self.hass.services.async_call(
                 "select",
                 "select_option",
@@ -316,6 +336,8 @@ class HABackend:
                 fail("cancelled", "Очередь отменена до запуска.")
             self.preflight(task)
         finally:
+            if application is not None and self._suction_application is application:
+                self._suction_application = None
             unsubscribe()
 
     async def dispatch(
