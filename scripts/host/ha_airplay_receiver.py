@@ -611,6 +611,9 @@ class HostActions:
                 return
             session.failures = 0
             if result["ok"] is not True or result["status"] in _HOST_TERMINAL:
+                _LOG.info(
+                    "stage=host_revoked status=%s ok=%s", result["status"], result["ok"]
+                )
                 self.relay.revoke(session)
         except Exception as error:  # noqa: BLE001 - one malformed local response must not kill the worker.
             self._failed(operation, session, error)
@@ -1058,11 +1061,15 @@ class NativeSocket:
         pid, uid, _gid = struct.unpack("3i", credentials)
         if uid != os.getuid() or pid != self.child_pid():
             return
+        reason, error_number = "unexpected_exception", 0
         try:
-            self._packets(connection, pid)
-        except OSError:
-            pass
+            reason = self._packets(connection, pid)
+        except OSError as error:
+            reason, error_number = "receive_error", error.errno or 0
         finally:
+            _LOG.info(
+                "stage=native_peer_finished reason=%s errno=%d", reason, error_number
+            )
             with self.peer_lock:
                 if self.connection == (pid, connection):
                     self.connection = None
@@ -1078,22 +1085,26 @@ class NativeSocket:
         except (ValueError, UnicodeError):
             return False
 
-    def _packets(self, connection: socket.socket, pid: int) -> None:
+    def _packets(self, connection: socket.socket, pid: int) -> str:
+        """Name only fixed transport outcomes; never include packet contents."""
         hello = False
         while not self.stopping.is_set():
             packet, _ancillary, flags, _address = connection.recvmsg(65536)
-            if not packet or flags & socket.MSG_TRUNC:
-                return
+            if not packet:
+                return "peer_eof"
+            if flags & socket.MSG_TRUNC:
+                return "truncated_packet"
             if not hello:
                 hello = self._hello(packet)
                 if not hello:
-                    return
+                    return "invalid_hello"
                 with self.peer_lock:
                     self.connection = (pid, connection)
             elif packet[:1] == b"J":
                 self.relay.event(packet[1:], pid)
             elif packet[:1] == b"T":
                 self.relay.transport(packet[1:], pid)
+        return "server_stopping"
 
     def close(self) -> None:
         """Stop accepting connections without touching other receiver processes."""

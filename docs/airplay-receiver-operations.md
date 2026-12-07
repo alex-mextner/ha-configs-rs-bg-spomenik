@@ -183,7 +183,7 @@ The systemd unit uses `PrivateTmp`; while the service is running, its exact log
 can be read through `/proc/<MainPID>/root/tmp/...` by the operator. Journald also
 receives the same safe progress. Temporary logs are not permanent storage.
 
-Host-action replies log the operation, validated status and success flag, without private tokens or stream identifiers. Stream diagnostics distinguish a successful join, missing random access, eviction of the last retained keyframe, failed native subscription receipt, and bytes served before disconnect. These stages separate Kodi admission or joining failures from native source/mux errors.
+Host-action replies log the operation, validated status and success flag, without private tokens or stream identifiers. Terminal host revocation and private IPC closure have separate fixed reason diagnostics, so a host playback timeout can be distinguished from a native peer disconnect. IPC diagnostics include only a fixed reason and numeric errno, never packet contents. Stream diagnostics distinguish a successful join, missing random access, eviction of the last retained keyframe, failed native subscription receipt, and bytes served before disconnect. These stages separate Kodi admission or joining failures from native source/mux errors.
 
 CI source preparation, dependency recording and packaging also create private
 per-run logs automatically. The delivery retains the source, runtime-closure and

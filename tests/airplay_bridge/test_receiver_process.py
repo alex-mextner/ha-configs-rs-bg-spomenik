@@ -290,6 +290,7 @@ class ReceiverProcessTests(unittest.TestCase):
         self.assertIn(
             "stage=host_outcome operation=start status=playing ok=False", output
         )
+        self.assertIn("stage=host_revoked status=playing ok=False", output)
         self.assertNotIn(NONCE, output)
         self.assertNotIn("fixture-only-token", output)
         self.assertNotIn("/airplay/", output)
@@ -413,6 +414,10 @@ class ReceiverProcessTests(unittest.TestCase):
         self.control.shutdown(socket.SHUT_WR)
         wait_until(lambda: not Path(f"/proc/{self.child_pid}").exists())
         self.assertEqual(self._health()["buffer_bytes"], len(TS + tail))
+        self.assertIn(
+            "stage=native_peer_finished reason=peer_eof errno=0",
+            (self.base / "process.log").read_text(),
+        )
         with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP
             self.url + "/airplay/" + NONCE + ".ts", timeout=2
         ) as stream:
