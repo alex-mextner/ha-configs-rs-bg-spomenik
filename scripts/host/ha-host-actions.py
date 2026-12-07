@@ -54,6 +54,7 @@ def _bootstrap_host_modules() -> None:
             "ha_host_ambient_media",
             "ha_host_dnsmasq",
             "ha_host_fireplace",
+            "ha_host_photo_gallery",
             "ha_host_media",
             "ha_host_audit",
             "ha_host_http",
@@ -69,6 +70,7 @@ import ha_host_dnsmasq as _dhcp  # noqa: E402 - verified isolated bundle
 import ha_host_fireplace as _fireplace_http  # noqa: E402 - verified isolated bundle
 import ha_host_http as _http  # noqa: E402 - verified isolated bundle
 import ha_host_media as _media  # noqa: E402 - verified isolated bundle
+import ha_host_photo_gallery as _photo_gallery  # noqa: E402 - verified isolated bundle
 import ha_youtube_cast_bridge as _phone_bridge  # noqa: E402 - verified isolated bundle
 from ha_host_audit import (  # noqa: E402 - verified isolated bundle
     _AUDIT,
@@ -2264,7 +2266,12 @@ kodi_fireplace = _fireplace_endpoints.command
 kodi_fireplace_status = _fireplace_endpoints.status
 kodi_youtube_manifest = _fireplace_endpoints.manifest
 
+_photo_gallery_endpoints = _photo_gallery.PhotoGallery(
+    CONFIG_DIR, kodi_jsonrpc, InvalidInput, audit=_audit, running=kodi_running
+)
+
 ROUTES = {
+    ("POST", "/kodi/photo-gallery"): _photo_gallery_endpoints.command,
     ("POST", "/media/ambient/order"): ambient_media_order,
     ("GET", "/kodi/youtube/manifest"): kodi_youtube_manifest,
     ("GET", "/kodi/fireplace"): kodi_fireplace_status,
@@ -2298,6 +2305,7 @@ ROUTES = {
 }
 
 BODY_ROUTES = {
+    ("POST", "/kodi/photo-gallery"),
     ("POST", "/media/ambient/order"),
     ("POST", "/kodi/fireplace"),
     ("POST", "/network/update"),

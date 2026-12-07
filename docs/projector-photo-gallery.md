@@ -1,0 +1,67 @@
+# Projector family photo gallery
+
+Launch `script.family_photos_projector` (Фотографии на проекторе). Next, previous,
+and stop use `script.projector_gallery_next`, `script.projector_gallery_previous`,
+and `script.projector_gallery_stop`. Stop also cancels pending launch; bounded preparation may finish without
+starting devices. An already dispatched Open is reconciled after its reply and
+only the cancelled session is stopped.
+The existing paired projector/Kodi start action handles power. Manual power-off
+cancels pending playback. Stop does not undo a power-on already sent; use the
+existing projector power control to switch the room off. Launch writes intent immediately; a serialized worker skips superseded or
+cancelled queued requests. The public wrapper and worker both admit at most ten
+concurrent requests, so excess clicks cannot replace accepted intent. Empty
+selections notify before power-on.
+
+## Original capture boundary
+
+Only original EXIF DateTimeOriginal from 2025-10-15 00:00 Europe/Belgrade
+(2025-10-14 22:00 UTC) is admitted. Import, file modification and catalog fallback
+dates are never authoritative. Every search page applies the cutoff and every
+candidate must independently pass original-file EXIF verification. Undated,
+older, future, hidden, archived and trashed files are omitted. Apple and DJI
+date spellings work; absent OffsetTimeOriginal means Belgrade wall time.
+EXIF beyond the first 1 MiB is omitted, including affected HEIF files.
+
+## Private configuration and cache
+
+Host bridge POST /kodi/photo-gallery accepts only prepare/status, the existing
+host token, and a correlated request ID. It cannot power devices or change the
+cutoff. Install photo-gallery.json mode 0600 in ~/.config/ha-host-actions with
+sources: [{url, api_key}], one per owner, at most two. URLs must use a numeric
+LAN IP address; source resolution never invokes DNS. Dedicated Immich keys need
+asset.read, asset.view and asset.download. Secrets never reach Kodi or frontend.
+The existing Immich Kiosk and its album remain independent.
+
+Preparation considers at most 10 pages of 200 candidates per owner, returns up
+to 60 randomized verified JPEG previews, and allows 75 seconds with 6-second
+network timeouts. Original prefixes are capped at 1 MiB, previews at 4 MiB,
+and the private cache at 128 MiB. Finished owned generations are removed;
+active or uncertain playback is preserved. Empty sources never reuse old cache.
+Directories use 0700; files use 0600. Status checks Kodi's actual picture path
+against the exact immutable session manifest before next/previous/stop.
+
+
+The gallery controls picture player 2 only; existing guinea pigs, fireplace and
+TV actions use video player 1. It fences its own pending requests and checks the
+exact current picture before a control command. Kodi's standard
+[Player.Stop API](https://kodi.wiki/view/JSON-RPC_API/v13#Player.Stop) accepts only
+playerid, without an expected item or compare-and-swap condition. A completely
+independent Kodi picture takeover between the observation and command cannot be
+excluded atomically. The existing host media-intent coordinator is video-only;
+it is not presented as a picture lock. No other managed picture producer exists
+in the current household configuration.
+
+## Deployment and verification
+
+Install the sibling host module and only the scoped bridge import/route changes,
+preserving other live edits. Restart ha-host-actions.service. Install the HA
+package, check configuration and use supported reload services without HA restart.
+Add UI actions beside fireplace/guinea pigs via Lovelace API. Preserve the existing
+Yandex inclusion list through its supported options flow; YAML names alone do
+not expose new scripts. The gallery entity explicitly maps Yandex turn_off to
+its cancellation/stop script; it must not inherit the script domain's on-only
+default. Read-only prepare and manifest inspection can verify
+real photographs without lighting the room. Actual Kodi Player.Open validation
+requires a visible projector run and must be reported separately.
+
+Targeted host selection and HA script regressions run in the existing Kodi CI.

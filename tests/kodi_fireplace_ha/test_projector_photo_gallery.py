@@ -1,0 +1,405 @@
+# Copyright (C) 2026 alex-mextner
+"""Exercise cancellation in the actual gallery YAML with HA's Script engine."""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+from homeassistant import loader
+from homeassistant.core import Context, HomeAssistant, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import frame
+from homeassistant.helpers.script import Script, script_stack_cv
+from test_living_room_fireplace import load_package, short_timeouts
+
+ROOT = Path(__file__).resolve().parents[2]
+REQUEST = "input_text.projector_gallery_request"
+ACTIVE = "input_text.projector_gallery_active_request"
+PROJECTOR = "media_player.projector"
+
+
+class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
+    """Keep YAML and cancellation real; stub only service/device boundaries."""
+
+    async def asyncSetUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.hass = HomeAssistant(self.temp.name)
+        loader.async_setup(self.hass)
+        frame.async_setup(self.hass)
+        self.calls, self.scripts = [], {}
+        self.preparing, self.release = asyncio.Event(), asyncio.Event()
+        self.intent_written = asyncio.Event()
+        self.release.set()
+        self.open_entered, self.open_release = asyncio.Event(), asyncio.Event()
+        self.status_entered, self.status_release = asyncio.Event(), asyncio.Event()
+        self.open_release.set()
+        self.status_release.set()
+        self.block_first_status = False
+        self.prepare_error = False
+        self.open_is_owned = True
+        self.open_response_error = False
+        self.open_rejected = False
+        self.playing_request = None
+        self.delayed_status = 0
+        self.available, self.active = True, False
+        self.hass.states.async_set(REQUEST, "")
+        self.hass.states.async_set(ACTIVE, "")
+        self.hass.states.async_set(
+            PROJECTOR, "off", {"power_intent_revision": "epoch:0"}
+        )
+        self.hass.states.async_set("media_player.home", "idle")
+        self.hass.states.async_set("sensor.kodi_service_state", "on")
+        self.hass.states.async_set("binary_sensor.projector_hdmi_connected", "on")
+        for domain, service in [
+            ("rest_command", "host_projector_photo_gallery"),
+            ("rest_command", "host_projector_photo_gallery_status"),
+            ("input_text", "set_value"),
+            ("script", "projector_start_for_playback"),
+            ("script", "turn_off"),
+            ("kodi", "call_method"),
+            ("persistent_notification", "create"),
+            ("persistent_notification", "dismiss"),
+        ]:
+            self.hass.services.async_register(
+                domain,
+                service,
+                self.boundary,
+                supports_response=SupportsResponse.OPTIONAL,
+            )
+        package = load_package(ROOT / "packages/projector_photo_gallery.yaml")
+        for name, config in package["script"].items():
+            self.register_script(name, config)
+
+    def register_script(self, name: str, config: dict) -> None:
+        sequence = short_timeouts(config["sequence"])
+
+        def shorten_delays(value: Any) -> None:
+            if isinstance(value, dict):
+                if "delay" in value:
+                    value["delay"] = {"milliseconds": 1}
+                for child in value.values():
+                    shorten_delays(child)
+            elif isinstance(value, list):
+                for child in value:
+                    shorten_delays(child)
+
+        shorten_delays(sequence)
+        script = Script(
+            self.hass,
+            cv.SCRIPT_SCHEMA(sequence),
+            name,
+            "script",
+            script_mode=config.get("mode", "single"),
+        )
+        self.scripts[name] = script
+
+        async def run(call: Any) -> Any:
+            if stack := script_stack_cv.get():
+                script_stack_cv.set(stack.copy())
+            await script.async_run(dict(call.data), context=call.context)
+            return {} if call.return_response else None
+
+        self.hass.services.async_register(
+            "script", name, run, supports_response=SupportsResponse.OPTIONAL
+        )
+
+    async def boundary(self, call: Any) -> Any:
+        action, data = f"{call.domain}.{call.service}", dict(call.data)
+        self.calls.append((action, data))
+        handlers = {
+            "input_text.set_value": self.set_text,
+            "script.turn_off": self.stop_script,
+            "script.projector_start_for_playback": self.power_on,
+            "rest_command.host_projector_photo_gallery": self.photo_request,
+            "rest_command.host_projector_photo_gallery_status": self.photo_request,
+            "kodi.call_method": self.kodi_command,
+        }
+        result = await handlers.get(action, self.ignore)(data)
+        return result if call.return_response else None
+
+    async def ignore(self, _data: dict) -> dict:
+        return {}
+
+    async def set_text(self, data: dict) -> None:
+        entity = data["entity_id"]
+        for target in entity if isinstance(entity, list) else [entity]:
+            self.hass.states.async_set(target, data["value"])
+            if target == REQUEST and data["value"]:
+                self.intent_written.set()
+
+    async def stop_script(self, data: dict) -> None:
+        entity = data["entity_id"]
+        for target in entity if isinstance(entity, list) else [entity]:
+            await self.scripts[target.removeprefix("script.")].async_stop()
+
+    async def power_on(self, _data: dict) -> dict:
+        self.hass.states.async_set(
+            PROJECTOR,
+            "idle",
+            {"power_intent_revision": "epoch:1", "last_power_intent": True},
+        )
+        return {"ready": True}
+
+    async def photo_request(self, data: dict) -> dict:
+        request = data["gallery_request_id"]
+        if data.get("gallery_action", "status") == "prepare":
+            self.preparing.set()
+            await self.release.wait()
+            if self.prepare_error:
+                error_message = "Bridge unavailable"
+                raise HomeAssistantError(error_message)
+            return {
+                "status": 200,
+                "content": {
+                    "ok": self.available,
+                    "request_id": request,
+                    "count": 1 if self.available else 0,
+                    "directory": "/private/verified-session",
+                    "error": "no_eligible_photos" if not self.available else None,
+                },
+            }
+        if self.block_first_status:
+            self.block_first_status = False
+            self.status_entered.set()
+            await self.status_release.wait()
+        if self.delayed_status:
+            self.delayed_status -= 1
+            return {
+                "status": 200,
+                "content": {"ok": True, "active": False, "request_id": request},
+            }
+        owned = self.active and self.playing_request in (None, request)
+        return {
+            "status": 200,
+            "content": {"ok": True, "active": owned, "request_id": request},
+        }
+
+    async def kodi_command(self, data: dict) -> None:
+        if data["method"] == "Player.Open":
+            self.open_entered.set()
+            request = self.hass.states.get(REQUEST).state
+            await self.open_release.wait()
+            if self.open_rejected:
+                error_message = "Open rejected before playback"
+                raise HomeAssistantError(error_message)
+            self.active = self.open_is_owned
+            self.playing_request = request if self.active else "foreign"
+            if self.open_response_error:
+                error_message = "Open response lost after dispatch"
+                raise HomeAssistantError(error_message)
+        elif data["method"] == "Player.Stop":
+            self.active = False
+
+    async def asyncTearDown(self) -> None:
+        self.release.set()
+        self.open_release.set()
+        self.status_release.set()
+        for script in self.scripts.values():
+            await script.async_stop()
+        await self.hass.async_stop()
+        self.temp.cleanup()
+
+    async def call(self, script: str) -> None:
+        await self.hass.services.async_call(
+            "script", script, {}, blocking=True, context=Context()
+        )
+
+    def power_calls(self) -> list:
+        return [
+            data
+            for action, data in self.calls
+            if action == "script.projector_start_for_playback"
+        ]
+
+    def kodi_calls(self) -> list:
+        return [data for action, data in self.calls if action == "kodi.call_method"]
+
+    async def test_empty_selection_never_powers_devices(self) -> None:
+        self.available = False
+        await self.call("family_photos_projector")
+        self.assertFalse(self.power_calls())
+        self.assertFalse(self.kodi_calls())
+        self.assertTrue(
+            any(action == "persistent_notification.create" for action, _ in self.calls)
+        )
+
+    async def test_manual_off_during_prepare_wins(self) -> None:
+        self.release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.preparing.wait()
+        self.hass.states.async_set(
+            PROJECTOR, "off", {"power_intent_revision": "epoch:off"}
+        )
+        self.release.set()
+        await launch
+        self.assertFalse(self.power_calls())
+        self.assertFalse(self.kodi_calls())
+
+    async def test_stop_cancels_pending_launch_and_preserves_unrelated_media(
+        self,
+    ) -> None:
+        self.release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.preparing.wait()
+        await self.call("projector_gallery_stop")
+        self.release.set()
+        await launch
+        self.assertEqual(self.hass.states.get(REQUEST).state, "")
+        self.assertFalse(self.power_calls())
+        self.assertFalse(self.kodi_calls())
+
+    async def test_stop_during_replacement_stops_only_owned_active_session(
+        self,
+    ) -> None:
+        self.hass.states.async_set(ACTIVE, "previous-gallery")
+        self.active = True
+        self.release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.preparing.wait()
+        await self.call("projector_gallery_stop")
+        self.release.set()
+        await launch
+        self.assertFalse(self.power_calls())
+        self.assertEqual(
+            [call["method"] for call in self.kodi_calls()], ["Player.Stop"]
+        )
+
+    async def test_prepared_gallery_reaches_native_open(self) -> None:
+        await self.call("family_photos_projector")
+        self.assertEqual(len(self.power_calls()), 1)
+        self.assertEqual(
+            [call["method"] for call in self.kodi_calls()], ["Player.Open"]
+        )
+        self.assertEqual(
+            self.hass.states.get(ACTIVE).state, self.hass.states.get(REQUEST).state
+        )
+
+    async def test_delayed_picture_confirmation_is_polled(self) -> None:
+        self.delayed_status = 3
+        await self.call("family_photos_projector")
+        self.assertEqual(self.delayed_status, 0)
+        self.assertEqual(
+            self.hass.states.get(ACTIVE).state, self.hass.states.get(REQUEST).state
+        )
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()], ["Player.Open"]
+        )
+
+    async def test_failed_replacement_keeps_previous_session_controllable(self) -> None:
+        self.hass.states.async_set(ACTIVE, "previous-gallery")
+        self.active, self.playing_request = True, "previous-gallery"
+        self.open_rejected = True
+        with self.assertRaises(HomeAssistantError):
+            await self.call("family_photos_projector")
+        self.assertEqual(self.hass.states.get(ACTIVE).state, "previous-gallery")
+        self.assertTrue(self.active)
+        await self.call("projector_gallery_stop")
+        self.assertFalse(self.active)
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()],
+            ["Player.Open", "Player.Stop"],
+        )
+
+    async def test_launch_after_stopping_preparation_is_accepted(self) -> None:
+        self.release.clear()
+        old_launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.preparing.wait()
+        await self.call("projector_gallery_stop")
+        self.intent_written.clear()
+        new_launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.intent_written.wait()
+        self.release.set()
+        await asyncio.gather(old_launch, new_launch)
+        self.assertEqual(len(self.power_calls()), 1)
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()], ["Player.Open"]
+        )
+
+    async def test_stop_invalidates_already_queued_launches(self) -> None:
+        self.release.clear()
+        first = asyncio.create_task(self.call("family_photos_projector"))
+        await self.preparing.wait()
+        self.intent_written.clear()
+        second = asyncio.create_task(self.call("family_photos_projector"))
+        await self.intent_written.wait()
+        await self.call("projector_gallery_stop")
+        self.release.set()
+        await asyncio.gather(first, second)
+        self.assertFalse(self.power_calls())
+        self.assertFalse(self.kodi_calls())
+        stopped = [
+            data["entity_id"]
+            for action, data in self.calls
+            if action == "script.turn_off"
+        ]
+        self.assertNotIn("script.projector_gallery_launch", stopped)
+        self.assertNotIn("script.family_photos_projector", stopped)
+
+    async def test_bridge_failure_notifies_before_power(self) -> None:
+        self.prepare_error = True
+        await self.call("family_photos_projector")
+        self.assertFalse(self.power_calls())
+        self.assertFalse(self.kodi_calls())
+        self.assertTrue(
+            any(action == "persistent_notification.create" for action, _ in self.calls)
+        )
+
+    async def test_stop_reconciles_open_that_completes_after_stop(self) -> None:
+        self.open_release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.open_entered.wait()
+        await self.call("projector_gallery_stop")
+        self.open_release.set()
+        await launch
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()],
+            ["Player.Open", "Player.Stop"],
+        )
+        self.assertFalse(self.active)
+
+    async def test_cancelled_open_does_not_stop_replacing_foreign_media(self) -> None:
+        self.open_is_owned = False
+        self.open_release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.open_entered.wait()
+        await self.call("projector_gallery_stop")
+        self.open_release.set()
+        await launch
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()], ["Player.Open"]
+        )
+
+    async def test_stop_is_independent_of_waiting_next(self) -> None:
+        self.hass.states.async_set(ACTIVE, "existing-gallery")
+        self.hass.states.async_set(REQUEST, "pending-gallery")
+        self.active = True
+        self.block_first_status = True
+        self.status_release.clear()
+        next_task = asyncio.create_task(self.call("projector_gallery_next"))
+        await self.status_entered.wait()
+        await self.call("projector_gallery_stop")
+        self.status_release.set()
+        await next_task
+        self.assertEqual(self.hass.states.get(REQUEST).state, "")
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()], ["Player.Stop"]
+        )
+
+    async def test_cancelled_open_with_lost_response_is_reconciled(self) -> None:
+        self.open_response_error = True
+        self.open_release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.open_entered.wait()
+        await self.call("projector_gallery_stop")
+        self.open_release.set()
+        await launch
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()],
+            ["Player.Open", "Player.Stop"],
+        )
+        self.assertFalse(self.active)

@@ -59,6 +59,7 @@ HOST_MODULES = (
     "ha_host_media.py",
     "ha_host_http.py",
     "ha_host_fireplace.py",
+    "ha_host_photo_gallery.py",
     "ha_host_media_intent.py",
     "ha_host_airplay.py",
     "ha_host_airplay_intent.py",
