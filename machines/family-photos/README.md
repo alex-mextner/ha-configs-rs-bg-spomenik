@@ -46,6 +46,7 @@ The Docker local CIFS driver receives the restricted read-only SMB credential th
 
 - `backup/`: daily database-copy service and receiver. At 03:00 Europe/Belgrade the owned timer creates a fresh pg_dump and copies it to the Odroid system disk. Built-in Immich backup rotation is disabled so no backup is automatically deleted. Both ends verify gzip, SQL structure and SHA-256. Existing copies are retained. These are database copies; no live database restore was performed.
 - `copy_existing_archive.py`: resumable original-file copy, with no deletion or source writes.
+- `archive-finalization/`: checks the completed copy, compares all paths/sizes and bounded JPEG hashes, starts one Seagate long test, and resumes catalogue queues. Its timer is active; full execution waits for the current copy.
 - `odroid/`: exact UUID mount, restricted SMB shares, source guard, actual SMART evidence and persistent Seagate BOT setting.
 - `DIAGNOSTICS-2026-12-07.md`: observed disk results and remaining tests.
 
