@@ -20,16 +20,17 @@ def airplay_request(session_id: str, url: str) -> dict[str, str]:
     """Only the relay's exact loopback transport is admissible."""
     if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
         reject("airplay_session_invalid")
-    if not isinstance(url, str) or url != AIRPLAY_ORIGIN + session_id + ".ts":
+    admitted = {AIRPLAY_ORIGIN + session_id + suffix for suffix in (".ts", ".flv")}
+    if not isinstance(url, str) or url not in admitted:
         reject("airplay_url_invalid")
     return {"session_id": session_id, "url": url}
 
 
 def airplay_open_parameters(session_id: str, url: str) -> dict[str, Any]:
-    """Open the admitted TS through Kodi's supported realtime playlist properties."""
+    """Open the exact admitted media through Kodi's supported playlist properties."""
     request = airplay_request(session_id, url)
     return {
-        "item": {"file": request["url"].removesuffix(".ts") + ".m3u"},
+        "item": {"file": request["url"].rsplit(".", 1)[0] + ".m3u"},
         "options": {"repeat": "off"},
     }
 

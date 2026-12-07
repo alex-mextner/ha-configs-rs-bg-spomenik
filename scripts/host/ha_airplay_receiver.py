@@ -38,9 +38,21 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger("ha-airplay")
 _NONCE = re.compile(r"[0-9a-f]{16}")
-_MEDIA_PATH = re.compile(r"/airplay/([0-9a-f]{16})\.(ts|m3u)")
+_MEDIA_PATH = re.compile(r"/airplay/([0-9a-f]{16})\.(ts|flv|m3u)")
 _TS_SIZE = 188
 _TS_SYNC = 0x47
+_FLV_HEADER_BYTES = 13
+_FLV_TAG_HEADER_BYTES = 11
+_FLV_VIDEO_BODY_BYTES = 5
+_FLV_AUDIO_BODY_BYTES = 2
+_FLV_AUDIO_CONFIG_MIN = 4
+_FLV_AUDIO_TAG = 8
+_FLV_SCRIPT_TAG = 18
+_FLV_AVC_CODEC = 7
+_FLV_AAC_CODEC = 10
+_AVC_CONFIG_MIN = 7
+_AVC_IDR_NAL = 5
+_NATIVE_MEDIA_MIN = 9
 _TS_NULL_PACKET = bytes.fromhex("471fff10") + b"\xff" * 184
 _PSI_MIN_SECTION = 12
 _PMT_MIN_SECTION = 16
@@ -271,17 +283,224 @@ class TransportIndex:
             self.points.popleft()
 
 
+def _flv_tag(kind: int, timestamp: int, body: bytes) -> bytes:
+    """Frame one complete FLV tag without changing source media bytes."""
+    header = (
+        bytes([kind])
+        + len(body).to_bytes(3, "big")
+        + (timestamp & 0xFFFFFF).to_bytes(3, "big")
+        + bytes([(timestamp >> 24) & 0xFF])
+        + b"\0\0\0"
+    )
+    return header + body + (len(body) + 11).to_bytes(4, "big")
+
+
+def _flv_clock(elapsed_ms: int, source_timestamp_ms: int) -> bytes:
+    """Publish actual receiver clock observations as a separate AMF data track."""
+    event = b"onReceiverClock"
+    body = b"\x02" + len(event).to_bytes(2, "big") + event + b"\x08\0\0\0\x02"
+    for name, value in (
+        (b"receiverElapsedMillis", elapsed_ms),
+        (b"lastSourceTimestampMillis", source_timestamp_ms),
+    ):
+        body += len(name).to_bytes(2, "big") + name + b"\0" + struct.pack(">d", value)
+    return _flv_tag(18, elapsed_ms, body + b"\0\0\x09")
+
+
+class FlvParser:
+    """Reassemble bounded native fragments into complete header/tag records."""
+
+    def __init__(self, limit: int) -> None:
+        """Bound partial records by the configured per-session memory budget."""
+        self.limit = limit
+        self.pending = bytearray()
+        self.header_seen = False
+
+    def feed(self, payload: bytes) -> list[bytes]:
+        """Publish only whole records; HTTP metadata cannot split a media tag."""
+        if len(self.pending) + len(payload) > self.limit:
+            message = "FLV record exceeds the session bound"
+            raise _error(message)
+        self.pending.extend(payload)
+        records = []
+        if not self.header_seen:
+            if len(self.pending) < _FLV_HEADER_BYTES:
+                return records
+            raw = bytes(self.pending[:13])
+            if (
+                raw[:4] != b"FLV\x01"
+                or raw[4] & ~5
+                or raw[5:9] != b"\0\0\0\x09"
+                or raw[9:] != b"\0\0\0\0"
+            ):
+                message = "Unsupported FLV header"
+                raise _error(message)
+            records.append(raw)
+            del self.pending[:13]
+            self.header_seen = True
+        while len(self.pending) >= _FLV_TAG_HEADER_BYTES:
+            size = int.from_bytes(self.pending[1:4], "big") + 15
+            if (
+                self.pending[0] not in {8, 9, 18}
+                or self.pending[8:11] != b"\0\0\0"
+                or size > self.limit
+            ):
+                message = "Unsupported FLV tag"
+                raise _error(message)
+            if len(self.pending) < size:
+                break
+            record = bytes(self.pending[:size])
+            if int.from_bytes(record[-4:], "big") != size - 4:
+                message = "Inconsistent FLV tag length"
+                raise _error(message)
+            records.append(record)
+            del self.pending[:size]
+        return records
+
+
+def _avc_parameter_sets(config: bytes, offset: int, count: int, nal_type: int) -> int:
+    """Validate bounded AVC parameter sets from the native parser."""
+    if count == 0:
+        message = "Missing AVC parameter sets"
+        raise _error(message)
+    for _ in range(count):
+        if offset + 2 > len(config):
+            message = "Incomplete AVC parameter set"
+            raise _error(message)
+        size = int.from_bytes(config[offset : offset + 2], "big")
+        offset += 2
+        if not size or offset + size > len(config) or config[offset] & 31 != nal_type:
+            message = "Invalid AVC parameter set"
+            raise _error(message)
+        offset += size
+    return offset
+
+
+def _avc_length_size(config: bytes) -> int:
+    """Require AVC configuration before indexing a keyframe tag."""
+    if not _AVC_CONFIG_MIN <= len(config) <= _MAX_CONFIG_BYTES or config[0] != 1:
+        message = "Unsupported AVC configuration"
+        raise _error(message)
+    length_size = (config[4] & 3) + 1
+    if length_size not in {1, 2, 4}:
+        message = "Unsupported AVC NAL length"
+        raise _error(message)
+    offset = _avc_parameter_sets(config, 6, config[5] & 31, 7)
+    if offset >= len(config):
+        message = "Missing AVC picture parameter sets"
+        raise _error(message)
+    _avc_parameter_sets(config, offset + 1, config[offset], 8)
+    return length_size
+
+
+def _avc_has_idr(payload: bytes, length_size: int) -> bool:
+    """Validate complete NAL records and distinguish the source IDR."""
+    offset, found = 0, False
+    while offset < len(payload):
+        if offset + length_size > len(payload):
+            message = "Incomplete AVC access unit"
+            raise _error(message)
+        size = int.from_bytes(payload[offset : offset + length_size], "big")
+        offset += length_size
+        if not size or offset + size > len(payload):
+            message = "Invalid AVC access unit"
+            raise _error(message)
+        found |= payload[offset] & 31 == _AVC_IDR_NAL
+        offset += size
+    return found
+
+
+class FlvIndex:
+    """Retain codec headers and complete original keyframe join positions."""
+
+    def __init__(self) -> None:
+        """Start with no codec authority and no admitted random-access point."""
+        self.header = b""
+        self.video_config = b""
+        self.audio_config = b""
+        self.metadata = b""
+        self.length_size = 0
+        self.last_timestamp_ms = 0
+        self.points: deque[tuple[int, int, bytes]] = deque()
+
+    def append(self, sequence: int, record: bytes) -> None:
+        """Index complete source records without manufacturing media frames."""
+        if record.startswith(b"FLV"):
+            self.header = record
+            return
+        kind, body = record[0], record[11:-4]
+        if kind == _FLV_SCRIPT_TAG:
+            if len(record) <= _MAX_CONFIG_BYTES:
+                self.metadata = record
+            return
+        self.last_timestamp_ms = int.from_bytes(record[4:7], "big") | record[7] << 24
+        if kind == _FLV_AUDIO_TAG:
+            self._audio(record, body)
+        else:
+            self._video(sequence, record, body)
+
+    def _audio(self, record: bytes, body: bytes) -> None:
+        if (
+            len(body) < _FLV_AUDIO_BODY_BYTES
+            or body[0] >> 4 != _FLV_AAC_CODEC
+            or body[1] not in {0, 1}
+        ):
+            message = "Unsupported FLV audio"
+            raise _error(message)
+        if body[1] == 0:
+            if not _FLV_AUDIO_CONFIG_MIN <= len(body) <= _MAX_CONFIG_BYTES:
+                message = "Unsupported AAC configuration"
+                raise _error(message)
+            self.audio_config = record
+
+    def _video(self, sequence: int, record: bytes, body: bytes) -> None:
+        if (
+            len(body) < _FLV_VIDEO_BODY_BYTES
+            or body[0] & 15 != _FLV_AVC_CODEC
+            or body[1] not in {0, 1, 2}
+        ):
+            message = "Unsupported FLV video"
+            raise _error(message)
+        if body[1] == 0:
+            self.length_size = _avc_length_size(body[5:])
+            self.video_config = record
+        elif body[1] == 1 and self.length_size:
+            is_idr = _avc_has_idr(body[5:], self.length_size)
+            if body[0] >> 4 == 1 and is_idr and self.header:
+                prefix = (
+                    self.header + self.metadata + self.video_config + self.audio_config
+                )
+                # Joins use only the newest retained IDR. Keep one snapshot so
+                # small IDRs cannot multiply the separately bounded codec prefix.
+                self.points.clear()
+                self.points.append((sequence, 0, prefix))
+
+    def prune(self, first_sequence: int) -> None:
+        """Forget keyframes whose complete source record has been evicted."""
+        while self.points and self.points[0][0] < first_sequence:
+            self.points.popleft()
+
+
 class StreamSession:
     """Keep a bounded TS buffer and an atomic cancellation/dispatch boundary."""
 
     def __init__(
-        self, nonce: str, pid: int, limit: int, *, await_subscriber: bool = False
+        self,
+        nonce: str,
+        pid: int,
+        limit: int,
+        *,
+        await_subscriber: bool = False,
+        container: str = "mpegts",
     ) -> None:
         """Initialize the owned lifecycle state and its bounded resources."""
         self.nonce, self.pid, self.limit = nonce, pid, limit
+        self.container = container
+        self.created = time.monotonic()
+        self.parser = FlvParser(limit) if container == "flv" else None
         self.condition = threading.Condition()
         self.chunks: deque[tuple[int, bytes]] = deque()
-        self.index = TransportIndex()
+        self.index = FlvIndex() if container == "flv" else TransportIndex()
         self.size = 0
         self.sequence = 0
         self.closed = False
@@ -293,27 +512,53 @@ class StreamSession:
         self.failures = 0
         self.last_host_outcome: tuple[bool, str] | None = None
 
+    @property
+    def extension(self) -> str:
+        """Keep the admitted format immutable for all endpoint and owner checks."""
+        return "flv" if self.container == "flv" else "ts"
+
+    @property
+    def mime_type(self) -> str:
+        """Declare the immutable session container to the stock player."""
+        return "video/x-flv" if self.container == "flv" else "video/mp2t"
+
+    def _append_record(self, payload: bytes) -> None:
+        self.index.append(self.sequence, payload)
+        self.chunks.append((self.sequence, payload))
+        self.sequence += 1
+        self.size += len(payload)
+
+    def _trim(self) -> None:
+        partial = len(self.parser.pending) if self.parser else 0
+        while self.size + partial > self.limit and self.chunks:
+            self.size -= len(self.chunks.popleft()[1])
+        had_join = bool(self.index.points)
+        self.index.prune(self.chunks[0][0] if self.chunks else self.sequence)
+        if had_join and not self.index.points:
+            _LOG.warning("stage=stream_keyframe_evicted buffered_bytes=%d", self.size)
+
     def append(self, payload: bytes) -> bool:
-        """Return true once, when actual TS makes this session ready for playback."""
+        """Dispatch FLV once its complete original keyframe and headers exist."""
         with self.condition:
             if self.closed or self.finished:
                 return False
-            self.index.append(self.sequence, payload)
-            self.chunks.append((self.sequence, payload))
-            self.sequence += 1
-            self.size += len(payload)
-            while self.size > self.limit and self.chunks:
-                self.size -= len(self.chunks.popleft()[1])
-            had_join = bool(self.index.points)
-            self.index.prune(self.chunks[0][0] if self.chunks else self.sequence)
-            if had_join and not self.index.points:
-                _LOG.warning(
-                    "stage=stream_keyframe_evicted buffered_bytes=%d", self.size
-                )
-            first = not self.requested
-            self.requested = True
+            records = self.parser.feed(payload) if self.parser else [payload]
+            for record in records:
+                self._append_record(record)
+            self._trim()
+            ready = bool(self.index.points) if self.parser else bool(records)
+            first = not self.requested and ready
+            self.requested |= ready
             self.condition.notify_all()
             return first
+
+    def clock_tag(self) -> bytes:
+        """Observe the receiver clock without changing buffered media or its PTS."""
+        with self.condition:
+            if not isinstance(self.index, FlvIndex):
+                return _TS_NULL_PACKET
+            elapsed_ms = max(0, int((time.monotonic() - self.created) * 1000))
+            return _flv_clock(elapsed_ms, self.index.last_timestamp_ms)
 
     def begin_dispatch(self) -> bool:
         """Exclude a cancelled stream before the host receives any start request."""
@@ -335,7 +580,9 @@ class StreamSession:
             needs_stop = self.dispatched and not self.closed
             self.closed = True
             self.chunks.clear()
-            self.index = TransportIndex()
+            self.index = FlvIndex() if self.container == "flv" else TransportIndex()
+            if self.parser:
+                self.parser.pending.clear()
             self.size = 0
             self.condition.notify_all()
             return needs_stop
@@ -366,7 +613,7 @@ class StreamSession:
         with self.condition:
             self.condition.wait_for(
                 lambda: self.closed or self.finished or self.sequence > cursor,
-                timeout=4,
+                timeout=0.1 if self.container == "flv" else 4,
             )
             if self.closed or (self.finished and cursor >= self.sequence):
                 return None
@@ -514,7 +761,7 @@ class HostActions:
     def _request(self, operation: str, session: StreamSession) -> dict[str, object]:
         body = {"operation": operation, "session_id": session.nonce}
         if operation == "start":
-            body["url"] = self.relay.stream_url(session.nonce)
+            body["url"] = self.relay.stream_url(session.nonce, session.container)
         request = urllib.request.Request(  # noqa: S310 - validated local HTTP endpoint
             self.config.host_url,
             data=json.dumps(body).encode(),
@@ -676,9 +923,10 @@ class AirPlayRelay:
         self.retired: OrderedDict[str, float] = OrderedDict()
         self.actions = HostActions(self, config)
 
-    def stream_url(self, nonce: str) -> str:
-        """Produce the exact nonce-scoped loopback URL accepted by the host bridge."""
-        return f"http://127.0.0.1:{self.config.http_port}/airplay/{nonce}.ts"
+    def stream_url(self, nonce: str, container: str = "mpegts") -> str:
+        """Use the captured session format, never a newer active owner's format."""
+        extension = "flv" if container == "flv" else "ts"
+        return f"http://127.0.0.1:{self.config.http_port}/airplay/{nonce}.{extension}"
 
     def owns(self, session: StreamSession) -> bool:
         """Check stream identity so old responses cannot reacquire playback."""
@@ -716,7 +964,14 @@ class AirPlayRelay:
                 else None
             )
 
-    def _start(self, nonce: str, pid: int, *, await_subscriber: bool = False) -> None:
+    def _start(
+        self,
+        nonce: str,
+        pid: int,
+        *,
+        await_subscriber: bool = False,
+        container: str = "mpegts",
+    ) -> None:
         old = None
         with self.lock:
             if nonce in self.retired:
@@ -725,7 +980,11 @@ class AirPlayRelay:
                 return
             old = self.active
             self.active = StreamSession(
-                nonce, pid, self.config.buffer_bytes, await_subscriber=await_subscriber
+                nonce,
+                pid,
+                self.config.buffer_bytes,
+                await_subscriber=await_subscriber,
+                container=container,
             )
         if old is not None:
             self.end(old)
@@ -745,12 +1004,16 @@ class AirPlayRelay:
             return
         operation = event.get("event")
         await_subscriber = event.get("await_subscriber", False)
+        container = event.get("container", "mpegts")
         if (
             operation == "start"
             and event.get("video_codec") == "h264"
             and isinstance(await_subscriber, bool)
+            and container in ("mpegts", "flv")
         ):
-            self._start(nonce, pid, await_subscriber=await_subscriber)
+            self._start(
+                nonce, pid, await_subscriber=await_subscriber, container=container
+            )
             return
         active = self.session(nonce)
         if active is None or active.pid != pid:
@@ -763,19 +1026,28 @@ class AirPlayRelay:
         elif operation in {"pause", "resume"} and active.requested:
             self.actions.submit(operation, active)
 
-    def transport(self, packet: bytes, pid: int) -> None:
-        """Require complete MPEG-TS packets from the currently owned native session."""
-        if len(packet) < 8 + _TS_SIZE:
+    def transport(self, packet: bytes, pid: int, container: str = "mpegts") -> None:
+        """Accept only the selected format from the current authenticated child."""
+        if len(packet) < _NATIVE_MEDIA_MIN:
             return
         nonce, payload = packet[:8].hex(), packet[8:]
-        if len(payload) > _MAX_PACKET or len(payload) % _TS_SIZE:
+        if len(payload) > _MAX_PACKET:
             return
-        if any(payload[i] != _TS_SYNC for i in range(0, len(payload), _TS_SIZE)):
+        if container == "mpegts" and (
+            len(payload) % _TS_SIZE
+            or any(payload[i] != _TS_SYNC for i in range(0, len(payload), _TS_SIZE))
+        ):
             return
         active = self.session(nonce)
-        if active is None or active.pid != pid:
+        if active is None or active.pid != pid or active.container != container:
             return
-        if active.append(payload):
+        try:
+            ready = active.append(payload)
+        except ValueError:
+            _LOG.warning("stage=native_transport_rejected container=%s", container)
+            self.revoke(active)
+            return
+        if ready:
             self.actions.submit("start", active)
 
     def session(self, nonce: str) -> StreamSession | None:
@@ -918,13 +1190,13 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
             return
         match = _MEDIA_PATH.fullmatch(self.path)
         active = self.server.relay.session(match[1]) if match else None
-        if active is None:
+        if active is None or match[2] not in {"m3u", active.extension}:
             self.send_error(404)
             return
         if match[2] == "m3u":
             self._playlist(active, head_only=True)
         else:
-            self._stream_headers()
+            self._stream_headers(active)
 
     def do_GET(self) -> None:
         """Serve readiness diagnostics or an active transport stream."""
@@ -936,7 +1208,7 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
             return
         match = _MEDIA_PATH.fullmatch(self.path)
         active = self.server.relay.session(match[1]) if match else None
-        if active is None:
+        if active is None or match[2] not in {"m3u", active.extension}:
             self.send_error(404)
             return
         if match[2] == "m3u":
@@ -965,13 +1237,13 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
 
     def _playlist(self, active: StreamSession, *, head_only: bool = False) -> None:
         # Kodi applies these native CFileItem properties from M3U before opening
-        # the one TS item. Its underlying identity remains the same nonce URL.
+        # the one media item. Its underlying identity remains the same nonce URL.
         raw = (
             "#EXTM3U\n"
             "#KODIPROP:isrealtimestream=true\n"
-            "#KODIPROP:mimetype=video/mp2t\n"
+            f"#KODIPROP:mimetype={active.mime_type}\n"
             "#EXTINF:-1,AirPlay\n"
-            f"http://127.0.0.1:{self.server.server_port}/airplay/{active.nonce}.ts\n"
+            f"http://127.0.0.1:{self.server.server_port}/airplay/{active.nonce}.{active.extension}\n"
         ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "audio/x-mpegurl; charset=utf-8")
@@ -981,9 +1253,9 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(raw)
 
-    def _stream_headers(self) -> None:
+    def _stream_headers(self, active: StreamSession) -> None:
         self.send_response(200)
-        self.send_header("Content-Type", "video/mp2t")
+        self.send_header("Content-Type", active.mime_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Accept-Ranges", "none")
         self.send_header("Connection", "close")
@@ -991,8 +1263,8 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
     def _stream(self, active: StreamSession, initial: tuple[int, bytes]) -> None:
-        self._stream_headers()
-        _LOG.info("stage=stream_joined")
+        self._stream_headers(active)
+        _LOG.info("stage=stream_joined container=%s", active.container)
         started = time.monotonic()
         transferred = 0
         padding_packets = 0
@@ -1005,10 +1277,11 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
             while (chunk := active.read(cursor)) is not None:
                 cursor, payload = chunk
                 if not payload:
-                    # An idle TS null packet elicits a reset from a closed reader.
-                    # A request-side FIN alone is valid (RFC 9112 section 9.6).
-                    # This stuffing has no media/PTS and never enters the buffer.
-                    payload = _TS_NULL_PACKET
+                    # Both keepalives preserve a legal request-side half-close.
+                    # FLV clock observations are a separate data track: they let
+                    # stock Kodi yield its synchronous read without fake media.
+                    # Complete native records are the only insertion boundary.
+                    payload = active.clock_tag()
                     padding_packets += 1
                 self.wfile.write(payload)
                 self.wfile.flush()
@@ -1134,8 +1407,9 @@ class NativeSocket:
                     self.connection = (pid, connection)
             elif packet[:1] == b"J":
                 self.relay.event(packet[1:], pid)
-            elif packet[:1] == b"T":
-                self.relay.transport(packet[1:], pid)
+            elif packet[:1] in {b"T", b"F"}:
+                container = "flv" if packet[:1] == b"F" else "mpegts"
+                self.relay.transport(packet[1:], pid, container)
         return "server_stopping"
 
     def close(self) -> None:

@@ -25,10 +25,12 @@ PLAYLIST = URL.removesuffix(".ts") + ".m3u"
 class AirplayNative(Native):
     """Retain Kodi's native video identity, codec, pause and Stop responses."""
 
+    media_extension = "ts"
+
     def rpc(self, method, params, deadline) -> Any:
         result = super().rpc(method, params, deadline)
         if method == "Player.Open" and self.file.endswith(".m3u"):
-            self.file = self.file.removesuffix(".m3u") + ".ts"
+            self.file = self.file.removesuffix(".m3u") + "." + self.media_extension
         if method == "Player.Stop":
             self.file = None
         if method == "Player.GetProperties":
@@ -98,6 +100,25 @@ class AirplayCoordinatorTests(unittest.TestCase):
         self.assertEqual(self.coordinator.record["request"]["url"], URL)
         self.assertEqual(self.native.file, URL)
         self.assertEqual(self.coordinator.record["deliveries"][0]["lease"], lease)
+
+    def test_framed_url_retains_exact_authority_after_playlist_expansion(self) -> None:
+        url = URL.removesuffix(".ts") + ".flv"
+        self.native.media_extension = "flv"
+        lease = self.coordinator.reserve_airplay(SESSION, url)
+        self.coordinator.activate_airplay(SESSION, lease, self.deadline)
+        self.assertEqual(self.native.file, url)
+        self.assertEqual(self.coordinator.record["request"]["url"], url)
+        self.assertEqual(
+            self.coordinator.observe_airplay(SESSION, lease, self.deadline), "playing"
+        )
+        self.assertEqual(self.native.actors()[0][1]["item"]["file"], PLAYLIST)
+        self.native.file = URL
+        self.native.calls.clear()
+        self.assertEqual(
+            self.coordinator.observe_airplay(SESSION, lease, self.deadline), "cancelled"
+        )
+        self.coordinator.settle_airplay(SESSION, lease, self.deadline)
+        self.assertEqual(self.native.actors(), [])
 
     def test_playlist_itself_cannot_be_claimed_as_a_playing_transport(self) -> None:
         lease = self.coordinator.reserve_airplay(SESSION, URL)

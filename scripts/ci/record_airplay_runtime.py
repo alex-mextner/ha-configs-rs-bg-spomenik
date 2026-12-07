@@ -24,6 +24,7 @@ PLUGINS = (
     "audioconvert",
     "audioresample",
     "mpegtsmux",
+    "flvmux",
     "urisourcebin",
     "parsebin",
     "souphttpsrc",

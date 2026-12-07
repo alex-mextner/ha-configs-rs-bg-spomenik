@@ -33,6 +33,8 @@ REQUIRED = (
     "avahi-config-check.json",
     "kodi-render-proof.json",
     "kodi-native-diagnostics.json",
+    "mirror-timestamps-proof.json",
+    "hls-timestamps-proof.json",
 )
 
 
@@ -41,12 +43,14 @@ AVAHI_PATCH = "scripts/host/airplay/avahi-end0.conf.patch"
 REPOSITORY_FILES = {
     "ha_airplay_receiver.py": "scripts/host/ha_airplay_receiver.py",
     "ha_host_airplay_intent.py": "scripts/host/ha_host_airplay_intent.py",
+    "ha_host_airplay.py": "scripts/host/ha_host_airplay.py",
     "ha-airplay.service": "scripts/host/airplay/ha-airplay.service",
     AVAHI_PATCH: AVAHI_PATCH,
     "docs/airplay-receiver-operations.md": "docs/airplay-receiver-operations.md",
     "docs/uxplay-kodi-contract.md": "docs/uxplay-kodi-contract.md",
 }
 SOURCE_FILES = (
+    "scripts/host/ha_host_airplay.py",
     "scripts/host/ha_host_airplay_intent.py",
     "scripts/host/ha_kodi_youtube_resolve.py",
     "scripts/host/ha_youtube_cast.py",
@@ -72,6 +76,7 @@ SOURCE_FILES = (
     "tests/airplay/test_hls_auth.py",
     "tests/airplay/test_hls_fcup.py",
     "tests/airplay/test_mirror_live.py",
+    "tests/airplay/test_mirror_timestamps.py",
     "tests/airplay/test_kodi_native.py",
     "tests/airplay/test_ipc_backpressure.py",
     "tests/airplay/test_native_guards.py",
@@ -79,6 +84,9 @@ SOURCE_FILES = (
     "tests/airplay/test_uxplay_native.py",
     "tests/airplay/test_runtime_manifest.py",
     "tests/airplay_bridge/fixture_receiver.py",
+    "tests/airplay_bridge/test_flv_receiver.py",
+    "tests/kodi_fireplace/test_airplay_bridge.py",
+    "tests/kodi_fireplace/test_airplay_coordinator.py",
     "tests/airplay_bridge/test_receiver_process.py",
     "tests/airplay_bridge/test_script_logs.py",
     "LICENSE",
@@ -86,6 +94,14 @@ SOURCE_FILES = (
 )
 REPOSITORY_FILES.update({"source/" + name: name for name in SOURCE_FILES})
 REQUIRED += tuple(REPOSITORY_FILES)
+
+
+def retain_failure_snapshots(output: Path, bundle: Path) -> None:
+    """Seal failed-render transport captures without requiring failure on success."""
+    for name in ("kodi-failure-retained.ts", "kodi-failure-retained.flv"):
+        snapshot = output / name
+        if snapshot.is_file():
+            shutil.copy2(snapshot, bundle / snapshot.name)
 
 
 def package() -> None:
@@ -111,11 +127,7 @@ def package() -> None:
         target = bundle / relative
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         shutil.copy2(source, target)
-    # This synthetic TS snapshot exists only after a failed live-render proof.
-    # Seal it when present without making a successful run require a failure.
-    snapshot = output / "kodi-failure-retained.ts"
-    if snapshot.is_file():
-        shutil.copy2(snapshot, bundle / snapshot.name)
+    retain_failure_snapshots(output, bundle)
     run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     log = Path(tempfile.gettempdir()) / f"uxplay-native-{run_id}-{attempt}.log"
     if log.is_file():
@@ -143,6 +155,13 @@ def package() -> None:
         "hls_native_to_http_verified": receipt.get(
             "hls_native_to_http_verified", False
         ),
+        "framed_transport_verified": receipt.get("framed_transport_verified", False),
+        "mirror_source_timestamps_verified": receipt.get(
+            "mirror_source_timestamps_verified", False
+        ),
+        "hls_source_timestamps_verified": receipt.get(
+            "hls_source_timestamps_verified", False
+        ),
         "deployment_approved": False,
         "install_files": {
             "uxplay": {"path": "/opt/ha-airplay/uxplay", "mode": "0755"},
@@ -152,6 +171,10 @@ def package() -> None:
             },
             "ha_host_airplay_intent.py": {
                 "path": "/home/ultra/.local/bin/ha_host_airplay_intent.py",
+                "mode": "0644",
+            },
+            "ha_host_airplay.py": {
+                "path": "/home/ultra/.local/bin/ha_host_airplay.py",
                 "mode": "0644",
             },
             "ha-airplay.service": {

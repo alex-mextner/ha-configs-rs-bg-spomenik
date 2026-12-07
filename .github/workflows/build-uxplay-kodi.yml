@@ -10,7 +10,7 @@ on:
       - scripts/ci/airplay_ci_logging.py
       - scripts/ci/__init__.py
       - scripts/host/ha_airplay_*.py
-      - scripts/host/ha_host_airplay_intent.py
+      - scripts/host/ha_host_airplay*.py
       - scripts/host/ha_youtube_cast*.py
       - scripts/host/ha_kodi_youtube_resolve.py
       - tests/airplay_bridge/**
@@ -269,6 +269,8 @@ jobs:
           value = json.loads(receipt.read_text())
           proof = json.loads((receipt.parent / "kodi-render-proof.json").read_text())
           if not (proof.get("schema") == 1 and proof.get("scenario") == "single_idr_silent_live"
+                  and proof.get("transport_container") == "flv"
+                  and proof.get("playback_mode") == "realtime_playlist"
                   and proof.get("source_access_units") == 1
                   and proof.get("source_alive") is True and proof.get("source_eof") is False
                   and proof.get("rendered_pattern_present") is True
@@ -277,11 +279,36 @@ jobs:
                   and proof.get("observation", {}).get("native_video") is True
                   and proof.get("observation", {}).get("file_matches") is True):
               raise ValueError("Actual Kodi rendered-frame proof is incomplete")
+          mirror = json.loads((receipt.parent / "mirror-timestamps-proof.json").read_text())
+          if not (mirror.get("schema") == 1
+                  and mirror.get("scenario") == "two_original_aus_irregular_pts"
+                  and mirror.get("transport_container") == "flv"
+                  and mirror.get("passed") is True
+                  and mirror.get("native_clean_eof") is True
+                  and mirror.get("source_timestamp_gap_ns") == 850000000
+                  and len(mirror.get("output_frame_pts", [])) == 2
+                  and all(type(pts) is int for pts in mirror["output_frame_pts"])
+                  and len(mirror.get("source_frame_sha256", [])) == 2
+                  and mirror["source_frame_sha256"] == mirror.get("output_frame_sha256")):
+              raise ValueError("Original mirror picture/timestamp proof is incomplete")
+          hls = json.loads((receipt.parent / "hls-timestamps-proof.json").read_text())
+          if not (hls.get("schema") == 1
+                  and hls.get("scenario") == "framed_uri_negative_cts"
+                  and hls.get("transport_container") == "flv"
+                  and hls.get("passed") is True
+                  and hls.get("source_signed_ctts_offsets")
+                  and min(hls["source_signed_ctts_offsets"]) < 0
+                  and hls.get("source_frame_hashes")
+                  and hls["source_frame_hashes"] == hls.get("output_frame_hashes")):
+              raise ValueError("Original reordered URI picture/timestamp proof is incomplete")
           value.update(status="native-callback-contract-verified", deployable=False,
                        runtime_integration_implemented=True, native_callback_contract_verified=True,
                        aac_eld_decode_verified=True, native_to_http_verified=True,
                        relay_process_contract_verified=True, mirror_live_first_frame_verified=True,
                        kodi_rendered_first_frame_verified=True,
+                       framed_transport_verified=True,
+                       mirror_source_timestamps_verified=True,
+                       hls_source_timestamps_verified=True,
                        hls_lifecycle_verified=True,
                        hls_native_to_http_verified=True, actual_phone_ui_verified=False)
           receipt.write_text(json.dumps(value, indent=2) + "\n")
