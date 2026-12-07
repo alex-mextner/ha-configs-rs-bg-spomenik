@@ -18,7 +18,8 @@ have mode 0600 and different purposes:
 
 - `server.env` supplies the application's database/Redis connection and runtime settings.
 - `compose.env` supplies Compose interpolation, including DB_PASSWORD, SMB_USERNAME,
-  and SMB_PASSWORD. It is the file passed to `docker compose --env-file`.
+  and historical SMB_PASSWORD. The SSD archive binds do not use the SMB values.
+  It is the file passed to `docker compose --env-file`.
 
 Neither file belongs in Git. The startup helper checks ownership and permissions
 without logging their contents. It also suppresses raw Compose errors because
@@ -32,11 +33,20 @@ root of an ext4 filesystem. It compares the mount device number, visible device,
 and UUID link. Optional paths must exist on that SSD without symbolic-link
 components. It creates no directories and performs no mounts.
 
-The startup helper then checks the local Docker socket, private environment
-files, the Odroid read-only share guard, and the active dedicated SMB service.
-Remote checks have a timeout and lock to avoid overlapping checks on a blocked
-USB device. Container names must belong to the `family-photos` Compose project.
-An explicitly paused container is left paused.
+After the Seagate extended test failed, external archives use the verified SSD
+copy at `/mnt/models/family-photos-original-backup-20261207/{photographs,snaps}`.
+The helper checks that exact SSD, rejects symbolic links and other filesystems,
+and requires matching completed-copy, verification and successful data-flush
+receipts. It compares current relative paths and sizes with the recorded manifests
+using SSD metadata only; it does not read all original file contents or contact
+the failed USB disk. Both declared Compose bindings and actual container mounts
+must be read-only binds at the existing `/external/lena/...` paths.
+
+The helper also checks the local Docker socket and private environment files.
+Container names must belong to the `family-photos` Compose project.
+An explicitly paused container is left paused. The existing upload-activation
+interlock remains in place; production activation is disarmed after the failed
+disk test. A future storage migration must retain its durable-state protections.
 
 An already healthy stack is only inspected. If containers need starting, the
 helper uses the private compose.env and `up --detach --no-recreate --wait`.
@@ -87,3 +97,25 @@ action. Unit verification passed. Starting and explicitly stopping the user
 unit left the containers running; IDs and start timestamps were compared.
 The backup copier successfully verified the existing remote dump after the
 source directory was restricted to mode 0700.
+
+## SSD archive recovery, deployed 2026-12-07
+
+The candidate at `/mnt/models/family-photos-ssd-recovery-20261207` passed the real
+SSD/receipt/path-size guard and Compose normalization in 0.163 seconds. Nine
+bounded negative cases rejected missing/failed durability, mismatched copy state,
+missing folders, unverified archives, writable sources, wrong paths, implicit
+directory creation and the old CIFS binding type. No USB reads were required.
+
+Deployment recreated only the Immich server with the two new mounts. The
+normal startup command `up --no-recreate` deliberately cannot perform this deployment. Keep
+the database and Redis running. Then verify healthy API responses, the actual
+read-only mounts, existing originals and Home Assistant before restoring the
+paused catalogue queues. Stopping the oneshot startup owner does not stop any
+containers; stop Immich/Kiosk explicitly for a maintenance window.
+
+Live follow-up verified healthy Immich and Kiosk, an existing original whose API
+bytes matched the SSD copy, authenticated Kiosk image delivery and a read-only
+startup check that took no action. Metadata work drained to zero; thumbnail work
+resumed and its pending count declined. Both human accounts retain their 5 GiB
+limits. See `ssd-recovery-verification.json`; no private media identifiers are
+included in that evidence.

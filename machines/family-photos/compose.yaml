@@ -1,5 +1,6 @@
-# Initial SSD bootstrap only. After upload-storage activation, preserve the generated
-# runtime compose and its durable state; never redeploy this file over an active store.
+# SSD archive recovery configuration after the Seagate extended-test failure.
+# Preserve controller-generated runtime state if managed upload storage ever changes;
+# never copy this bootstrap over an activated upload store.
 name: family-photos
 services:
   immich-server:
@@ -21,18 +22,18 @@ services:
       read_only: true
       bind:
         create_host_path: false
-    - type: volume
-      source: lena-photographs
+    - type: bind
+      source: /mnt/models/family-photos-original-backup-20261207/photographs
       target: /external/lena/photographs
       read_only: true
-      volume:
-        nocopy: true
-    - type: volume
-      source: lena-snaps
+      bind:
+        create_host_path: false
+    - type: bind
+      source: /mnt/models/family-photos-original-backup-20261207/snaps
       target: /external/lena/snaps
       read_only: true
-      volume:
-        nocopy: true
+      bind:
+        create_host_path: false
     ports:
     - 127.0.0.1:2283:2283
     - 192.168.0.56:2283:2283
@@ -103,16 +104,3 @@ services:
       options:
         max-size: 5m
         max-file: '3'
-volumes:
-  lena-photographs:
-    driver: local
-    driver_opts:
-      type: cifs
-      device: //100.116.57.66/family-photographs
-      o: addr=100.116.57.66,username=${SMB_USERNAME:?Set private SMB_USERNAME},password=${SMB_PASSWORD:?Set private SMB_PASSWORD},vers=3.1.1,seal,ro,nosuid,nodev,noexec,uid=0,gid=0,file_mode=0444,dir_mode=0555
-  lena-snaps:
-    driver: local
-    driver_opts:
-      type: cifs
-      device: //100.116.57.66/family-snaps
-      o: addr=100.116.57.66,username=${SMB_USERNAME:?Set private SMB_USERNAME},password=${SMB_PASSWORD:?Set private SMB_PASSWORD},vers=3.1.1,seal,ro,nosuid,nodev,noexec,uid=0,gid=0,file_mode=0444,dir_mode=0555

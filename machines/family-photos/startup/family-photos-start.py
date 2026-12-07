@@ -1,15 +1,15 @@
 #!/usr/bin/python3
-"""Start the existing photo stack after its SSD and read-only source are ready."""
+"""Start family photos only with their verified read-only SSD archive."""
 import argparse
 import datetime
+import hashlib
 import json
 import os
-from pathlib import Path
-import shlex
 import stat
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 BASE = Path("/mnt/models/family-photos")
 PRIVATE = Path("/home/ultra/.config/family-photos")
@@ -18,6 +18,9 @@ COMPOSE_ENV = PRIVATE / "compose.env"
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
 CONTAINERS = {"family-photos-postgres": "database", "family-photos-redis": "redis", "family-photos-server": "immich-server"}
 BACKOFF = [0, 5, 15, 30, 60, 60]
+ARCHIVE = Path("/mnt/models/family-photos-original-backup-20261207")
+RECEIPTS = BASE / "ops/archive-finalization"
+ARCHIVE_FOLDERS = ("photographs", "snaps")
 
 class StartupNotReady(RuntimeError):
     def __init__(self, message, *, permanent=False):
@@ -56,15 +59,93 @@ def private_environment():
         if not stat.S_ISREG(identity.st_mode) or identity.st_uid != os.getuid() or identity.st_mode & 0o077:
             raise StartupNotReady("Environment files must be private regular files owned by the operator", permanent=True)
 
+def archive_manifest(root):
+    """Read SSD metadata only; match the original copy verifier's path/size digest."""
+    expected_device = ARCHIVE.stat().st_dev
+    found = {}
+    def walk(folder):
+        with os.scandir(folder) as entries:
+            for item in entries:
+                info = item.stat(follow_symlinks=False)
+                if info.st_dev != expected_device or stat.S_ISLNK(info.st_mode):
+                    raise StartupNotReady("Archive contains a mount or symbolic link", permanent=True)
+                if stat.S_ISDIR(info.st_mode):
+                    walk(Path(item.path))
+                elif stat.S_ISREG(info.st_mode):
+                    found[str(Path(item.path).relative_to(root))] = info.st_size
+                else:
+                    raise StartupNotReady("Archive contains a non-regular file", permanent=True)
+    walk(root)
+    return {"regular_files": len(found), "bytes": sum(found.values()),
+            "manifest_sha256": hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()}
+
+def validate_archive_receipts(raw_status, verification, completed):
+    digest = hashlib.sha256(raw_status).hexdigest()
+    status = json.loads(raw_status)
+    sync = verification.get("data_sync", {})
+    if (verification.get("verified") is not True
+            or completed.get("state") != "complete"
+            or sync.get("completed") is not True
+            or sync.get("method") != "sync -f destination"
+            or any(item.get("copy_status_sha256") != digest for item in (verification, completed, sync))
+            or len(status) != len(ARCHIVE_FOLDERS)
+            or {item.get("folder") for item in status} != set(ARCHIVE_FOLDERS)
+            or any(item.get("exit_code") != 0 for item in status)
+            or set(verification.get("folders", {})) != set(ARCHIVE_FOLDERS)
+            or verification["folders"] != completed.get("verified_folders")):
+        raise StartupNotReady("Verified durable archive receipts do not agree", permanent=True)
+    try:
+        start = datetime.datetime.fromisoformat(sync["started_at"])
+        finish = datetime.datetime.fromisoformat(sync["finished_at"])
+        if start.tzinfo is None or finish.tzinfo is None or finish < start:
+            raise ValueError("invalid flush timestamps")
+    except (KeyError, TypeError, ValueError) as error:
+        raise StartupNotReady("Archive durability timestamp is invalid", permanent=True) from error
+    return verification["folders"]
+
+def validate_archive_mounts(mounts, *, compose=False):
+    target_key, source_key = ("target", "source") if compose else ("Destination", "Source")
+    selected = [item for item in mounts if str(item.get(target_key, "")).startswith("/external/lena")]
+    expected = {"/external/lena/" + name: str(ARCHIVE / name) for name in ARCHIVE_FOLDERS}
+    if len(selected) != len(expected) or {item.get(target_key) for item in selected} != set(expected):
+        raise StartupNotReady("External archive mount targets do not match", permanent=True)
+    for item in selected:
+        correct = (item.get("type" if compose else "Type") == "bind"
+                   and item.get(source_key) == expected[item[target_key]])
+        if compose:
+            # Compose's normalized JSON omits this option when it is false.
+            correct = correct and item.get("read_only") is True and item.get("bind", {}).get("create_host_path", False) is False
+        else:
+            correct = correct and item.get("RW") is False
+        if not correct:
+            raise StartupNotReady("External archive must use the verified read-only SSD binds", permanent=True)
+
 def readonly_source():
-    # A remote lock prevents accumulating overlapping checks on a blocked disk.
-    check = "/usr/local/libexec/family-photos-share-guard >/dev/null && systemctl is-active --quiet family-photos-smb.service"
-    remote = shlex.join(["flock", "-n", "-E", "75", "/run/family-photos-startup-guard.lock",
-                         "timeout", "--signal=TERM", "--kill-after=2s", "15s", "/bin/sh", "-c", check])
-    result = run(["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                  "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "root@odroidn2", remote], timeout=25)
+    receipt_paths = [ARCHIVE / "status.json", RECEIPTS / "verification.json", RECEIPTS / "completed.json"]
+    paths = [ARCHIVE, *(ARCHIVE / name for name in ARCHIVE_FOLDERS), *receipt_paths]
+    result = run(["/usr/bin/python3", str(GUARD), *map(str, paths)], timeout=12)
     if result.returncode:
-        raise StartupNotReady(f"Odroid read-only share is not ready (check exit {result.returncode})")
+        raise StartupNotReady("Verified SSD archive paths are unavailable or unsafe", permanent=result.returncode in (2, 78))
+    try:
+        for path in receipt_paths:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError("receipt is not a regular file")
+        verification = json.loads((RECEIPTS / "verification.json").read_text())
+        completed = json.loads((RECEIPTS / "completed.json").read_text())
+        folders = validate_archive_receipts((ARCHIVE / "status.json").read_bytes(), verification, completed)
+        if any(archive_manifest(ARCHIVE / name) != folders[name] for name in ARCHIVE_FOLDERS):
+            raise ValueError("archive metadata differs from the verified copy")
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise StartupNotReady("Verified SSD archive metadata is invalid", permanent=True) from error
+    # Compose interpolation may contain credentials. Capture it without logging it.
+    result = run(DOCKER + ["compose", "--env-file", str(COMPOSE_ENV), "--file", str(BASE / "compose.yaml"),
+                          "config", "--format", "json"], timeout=20)
+    if result.returncode:
+        raise StartupNotReady("Photo Compose configuration could not be validated", permanent=True)
+    try:
+        validate_archive_mounts(json.loads(result.stdout)["services"]["immich-server"]["volumes"], compose=True)
+    except (KeyError, TypeError, ValueError) as error:
+        raise StartupNotReady("Photo Compose archive bindings are invalid", permanent=True) from error
 
 def container_states():
     template = ('{{.Name}}|{{.State.Status}}|{{.State.Running}}|{{.State.Paused}}|'
@@ -82,6 +163,14 @@ def container_states():
             raise StartupNotReady("An expected container belongs to another stack", permanent=True)
         if fields[3] == "true":
             raise StartupNotReady("A photo container was explicitly paused; leaving it unchanged", permanent=True)
+        if name == "family-photos-server":
+            mounts = run(DOCKER + ["inspect", "--type", "container", "--format", "{{json .Mounts}}", name])
+            if mounts.returncode:
+                raise StartupNotReady("Photo container mounts could not be inspected")
+            try:
+                validate_archive_mounts(json.loads(mounts.stdout))
+            except (TypeError, ValueError) as error:
+                raise StartupNotReady("Photo container mount data is invalid", permanent=True) from error
         states[name] = {"running": fields[2] == "true", "health": fields[4]}
     return states
 

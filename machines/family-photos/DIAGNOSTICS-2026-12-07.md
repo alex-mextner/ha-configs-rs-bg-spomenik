@@ -12,11 +12,11 @@ Times are Europe/Belgrade (CET). This is a setup-day snapshot, not a statement t
 | Used / available | approximately 219 GiB / 2.6 TiB | 989.83 GB / 10.38 GB |
 | USB bridge | JMS578, 152d:0578 | Seagate, 0bc2:231a |
 | Current USB mode | BOT, 480 Mbps | BOT, 480 Mbps, chained hubs |
-| Power-on hours | 4,947 | 4,394 |
-| Reallocated / pending / offline uncorrectable | 0 / 0 / 0 | 0 / 0 / 0 |
+| Power-on hours | 4,947 at initial check | 4,397 at failed test |
+| Reallocated / pending / offline uncorrectable | 0 / 0 / 0 | **0 / 8 / 8** |
 | CRC attribute | 0 | 7 historical |
 | Short self-test | completed without error | deferred until originals copied |
-| Long self-test | initial run interrupted by host reset; controlled repeat started 21:07:53 | started 21:17 after verified copy, estimated 166 min |
+| Long self-test | initial run interrupted by host reset; controlled repeat started 21:07:53 | **failed with read error**, observed 23:10, LBA 937207056 |
 
 ## Anton
 
@@ -40,7 +40,7 @@ Evidence: Banana `/var/lib/disk-diagnostics/20261207-anton`; Ubuntu `/home/ultra
 
 The initial UAS path rejected SAT. A READ at sector 2048 logged SCSI ASC/ASCQ 47/03 (information-unit CRC) during the first unsupported request. Subsequent metadata traversal and sampled reads passed. A targeted rebind changed only 0bc2:231a to BOT, preserving existing 2537 quirks without reboot, hub reset or module unload.
 
-Actual SMART reports current reallocations, pending and offline-uncorrectable sectors at zero, with significant history:
+The initial SMART report had reallocations, pending and offline-uncorrectable sectors at zero, with significant history:
 
 - Reported Uncorrectable = 2; UDMA CRC Error Count = 7.
 - Four ATA errors, including UNC reads at 4,338 h / LBA 106732672 and 4,316 h / LBA 0, plus an older device fault.
@@ -49,7 +49,22 @@ Actual SMART reports current reallocations, pending and offline-uncorrectable se
 
 The extended JSON query returned code 100 with valid data. Interpret the SMART bitmask and fields; this includes historical issues and an unsupported part of the query, not necessarily a new disconnect.
 
-The independent SSD copy finished at 21:16 CET: 3,191 regular files and 49,106,669,367 bytes. All relative paths and sizes matched, and six JPEG samples totaling about 24.85 MB matched SHA-256. The finalizer started one non-captive long test at 21:17 and resumed catalogue queues. A later explicit destination filesystem flush succeeded at 21:25; its receipt is required by cleanup. These copy checks are not a full second read of every file. Read the actual new self-test log for the disk result; it remains pending.
+The independent SSD copy finished at 21:16 CET: 3,191 regular files and 49,106,669,367 bytes. All relative paths and sizes matched, and six JPEG samples totaling about 24.85 MB matched SHA-256. The finalizer started one non-captive long test at 21:17 and resumed catalogue queues. A later explicit destination filesystem flush succeeded at 21:25; its receipt is required by cleanup. These copy checks are not a full second read of every file. The actual extended self-test subsequently failed, as recorded below.
+
+### Failed extended test and recovery decision
+
+At 23:10 CET the actual extended self-test log reported **Completed: read failure**,
+60% remaining, lifetime 4,397 hours, LBA 937207056. Current pending and offline
+uncorrectable sector counts both increased from 0 to 8; reallocated sectors
+remained 0 and CRC remained 7. The valid SMART JSON returned status 224.
+The result establishes a disk read failure; a new adapter does not remove it.
+
+The existing upload controller is disarmed and its timer disabled. No Games/Игры
+cleanup or production upload migration has occurred. Do not resume either against
+this disk. Keep the originals preserved and use the already verified 49.106 GB
+SSD copy for read-only catalogue access at unchanged container paths. A healthy
+replacement with enough capacity is needed before enabling the full 600 GB import.
+The SSD fallback was deployed at 23:17–23:21 CET: both original directories are read-only binds at unchanged paths, existing original bytes match through the API, Kiosk serves its image, and the startup guard passes. Metadata drained to zero and thumbnail processing resumed from SSD. No database restore or complete media-integrity scan is claimed.
 
 Evidence: `odroid/diagnostics/` and Odroid `/root/storage-diagnostics-20261207-photos`. The persistent BOT configuration and its prechange backup are recorded there.
 
@@ -57,13 +72,17 @@ Evidence: `odroid/diagnostics/` and Odroid `/root/storage-diagnostics-20261207-p
 
 One existing external JPEG failed thumbnail decoding. Its USB original and the separate SSD copy are byte-identical (7,173,124 bytes), and independent strict FFmpeg and Pillow decoders both reject the SSD copy. This establishes damaged JPEG data already present in the source; it does not establish when or why that damage occurred. Neither original nor copy was changed or deleted. Private evidence contains the file identity; source control intentionally does not.
 
-At 21:30 the metadata and thumbnail queues were found paused again despite the finalizer’s successful resume at 21:17. The cause was not established; all task agents confirmed their follow-up scripts did not pause them. After verifying the completed durable copy and absence of a migration window, both queues were resumed at 21:44. Fresh API readback showed unpaused workers actively consuming work. The overnight check will detect any recurrence.
+The metadata and thumbnail pauses were intentional relief for Odroid's production
+I/O load while the disk test was running. The parallel cleanup task restored the
+pause at 21:52 after a mistaken resume; no jobs were deleted. After the failed test,
+keep USB reads stopped. Resume those two queues only after the Immich server is
+verified to read the SSD copy and the Odroid maintenance window has ended.
 
 ## Capacity and preserved data
 
 The two main folders have 3,186 media files (3,170 photos, 16 videos), 49,105,815,339 logical bytes. No other directory was deleted or imported wholesale. `Games` totals 618.49 GB and `Игры` 105.60 GB logically; these numbers do not guarantee equal reclaimable physical space on NTFS.
 
-The disk is 99% full. Capacity and its error history must be resolved before a 600 GB import. Ubuntu's 469 GiB SSD can hold an extra copy of Lena's archive, but not the whole additional archive. A later bounded connection trial enabled 5 GiB for each human account on the healthy SSD; the display account remains at zero. The user approved deleting only Games and Игры after the separate original copy and a successful new extended test. Production activation waits for those gates and measured free capacity. Existing Apple and Yandex copies remain necessary while the local backup is established.
+The disk is 99% full. Capacity and its error history must be resolved before a 600 GB import. Ubuntu's 469 GiB SSD can hold an extra copy of Lena's archive, but not the whole additional archive. A later bounded connection trial enabled 5 GiB for each human account on the healthy SSD; the display account remains at zero. The user approved deleting only Games and Игры after the separate original copy and a successful new extended test. The failed long test now blocks production activation; a replacement disk and measured free capacity are required. Existing Apple and Yandex copies remain necessary while the local backup is established.
 
 ## Primary references
 
