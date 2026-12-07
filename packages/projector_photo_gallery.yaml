@@ -187,6 +187,8 @@ script:
           {{ states('input_text.projector_gallery_request') != gallery_request_id
              or state_attr('media_player.projector', 'power_intent_revision') != power_revision }}
         then:
+          - variables:
+              gallery_status: {status: 0, content: {}}
           - action: rest_command.host_projector_photo_gallery_status
             data:
               gallery_request_id: "{{ gallery_request_id }}"

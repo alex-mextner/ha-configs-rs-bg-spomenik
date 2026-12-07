@@ -90,6 +90,8 @@ EXTRA_SOURCE = {
     "LICENSE",
     "requirements/kodi-phone-host.txt",
     "packages/living_room_fireplace.yaml",
+    "packages/projector_photo_gallery.yaml",
+    "docs/projector-photo-gallery.md",
     "docs/kodi-phone-casting.md",
     "docs/kodi-phone-favourite.json",
     "scripts/ci/phone_runtime_artifact.py",

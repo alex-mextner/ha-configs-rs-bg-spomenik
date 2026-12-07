@@ -46,6 +46,8 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.open_rejected = False
         self.playing_request = None
         self.delayed_status = 0
+        self.fail_after_confirmation = False
+        self.confirmed_status = False
         self.available, self.active = True, False
         self.hass.states.async_set(REQUEST, "")
         self.hass.states.async_set(ACTIVE, "")
@@ -173,7 +175,12 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
                 "status": 200,
                 "content": {"ok": True, "active": False, "request_id": request},
             }
+        if self.fail_after_confirmation and self.confirmed_status:
+            self.active, self.playing_request = True, "foreign"
+            error_message = "Reconciliation status unavailable"
+            raise HomeAssistantError(error_message)
         owned = self.active and self.playing_request in (None, request)
+        self.confirmed_status = self.confirmed_status or owned
         return {
             "status": 200,
             "content": {"ok": True, "active": owned, "request_id": request},
@@ -363,6 +370,20 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
             ["Player.Open", "Player.Stop"],
         )
         self.assertFalse(self.active)
+
+    async def test_failed_reconciliation_never_reuses_old_active_proof(self) -> None:
+        self.fail_after_confirmation = True
+        self.open_release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.open_entered.wait()
+        await self.call("projector_gallery_stop")
+        self.open_release.set()
+        await launch
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()], ["Player.Open"]
+        )
+        self.assertEqual(self.playing_request, "foreign")
+        self.assertTrue(self.active)
 
     async def test_cancelled_open_does_not_stop_replacing_foreign_media(self) -> None:
         self.open_is_owned = False

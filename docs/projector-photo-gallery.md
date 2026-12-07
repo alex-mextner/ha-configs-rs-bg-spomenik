@@ -28,7 +28,7 @@ Host bridge POST /kodi/photo-gallery accepts only prepare/status, the existing
 host token, and a correlated request ID. It cannot power devices or change the
 cutoff. Install photo-gallery.json mode 0600 in ~/.config/ha-host-actions with
 sources: [{url, api_key}], one per owner, at most two. URLs must use a numeric
-LAN IP address; source resolution never invokes DNS. Dedicated Immich keys need
+IP address; source resolution never invokes DNS. Dedicated Immich keys need
 asset.read, asset.view and asset.download. Secrets never reach Kodi or frontend.
 The existing Immich Kiosk and its album remain independent.
 
@@ -52,6 +52,11 @@ it is not presented as a picture lock. No other managed picture producer exists
 in the current household configuration.
 
 ## Deployment and verification
+
+The production bridge and Kodi both run on the ODROID under user `ultra`, as
+confirmed from their systemd units. Immich is the separate photo-service host.
+The private local directory requires a shared filesystem and UID between bridge
+and Kodi; a remote Kodi host is not supported by this local-path deployment.
 
 Install the sibling host module and only the scoped bridge import/route changes,
 preserving other live edits. Restart ha-host-actions.service. Install the HA
