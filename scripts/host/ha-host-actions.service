@@ -9,7 +9,8 @@ After=docker.service ha-compose.service network-online.target home-ultra.mount
 Wants=network-online.target
 # Stops with the disk instead of hanging on a dead mount.
 BindsTo=home-ultra.mount
-StartLimitIntervalSec=infinity
+# Retry indefinitely when the Docker bridge is temporarily absent.
+StartLimitIntervalSec=0
 [Service]
 Type=simple
 User=ultra
