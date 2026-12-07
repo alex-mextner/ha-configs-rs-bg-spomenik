@@ -157,3 +157,14 @@ class StudioLightStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.commands), 1)
         self.assertEqual(self.commands[0][1], {"brightness": 73})
         self.assertEqual(self.updates, 0)
+
+    async def test_recent_successful_start_preserves_color_on_dimming(self) -> None:
+        self._set_relay_age(6)
+        self.hass.states.async_set(BULB, "on", {"brightness": 200, "effect": "Chosen"})
+
+        await asyncio.wait_for(
+            self.script.async_run({"brightness": 73}, context=self.context), timeout=4
+        )
+
+        self.assertEqual(self.commands[0][1], {"brightness": 73})
+        self.assertEqual(self.hass.states.get(BULB).attributes["effect"], "Chosen")
