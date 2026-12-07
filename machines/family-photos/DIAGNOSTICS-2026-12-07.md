@@ -53,7 +53,7 @@ Evidence: `odroid/diagnostics/` and Odroid `/root/storage-diagnostics-20261207-p
 
 The two main folders have 3,186 media files (3,170 photos, 16 videos), 49,105,815,339 logical bytes. No other directory was deleted or imported wholesale. `Games` totals 618.49 GB and `Игры` 105.60 GB logically; these numbers do not guarantee equal reclaimable physical space on NTFS.
 
-The disk is 99% full. Capacity and its error history must be resolved before a 600 GB import. Ubuntu's 469 GiB SSD can hold an extra copy of Lena's archive, but not the whole additional archive. New-upload quotas remain zero. Existing Apple and Yandex copies remain necessary while the local backup is established.
+The disk is 99% full. Capacity and its error history must be resolved before a 600 GB import. Ubuntu's 469 GiB SSD can hold an extra copy of Lena's archive, but not the whole additional archive. A later bounded connection trial enabled 5 GiB for each human account on the healthy SSD; the display account remains at zero. The user approved deleting only Games and Игры after the separate original copy and a successful new extended test. Production activation waits for those gates and measured free capacity. Existing Apple and Yandex copies remain necessary while the local backup is established.
 
 ## Primary references
 
