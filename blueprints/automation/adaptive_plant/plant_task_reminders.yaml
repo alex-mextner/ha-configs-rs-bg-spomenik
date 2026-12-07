@@ -248,7 +248,7 @@ condition:
         true
       {% else %}
         {% set zone = notify_zone if notify_zone != '' else 'zone.home' %}
-        {{ is_state(notify_only_when_in_zone, state_attr(zone, 'friendly_name') | lower) }}
+        {{ notify_only_when_in_zone in (state_attr(zone, 'persons') or []) }}
       {% endif %}
 
 action:
