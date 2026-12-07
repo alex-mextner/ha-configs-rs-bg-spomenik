@@ -17,7 +17,6 @@ from urllib.response import addinfourl
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from transmission_lib import (
     HomeAssistantTransmissionClient,
-    TransmissionClient,
     TransmissionError,
 )
 
@@ -165,52 +164,6 @@ class HAClientTests(unittest.TestCase):
             self.assertRaises(TransmissionError),
         ):
             client.search("Example")
-
-
-class DirectSelectionTests(unittest.TestCase):
-    """Verify direct selection behavior."""
-
-    def test_selection_pauses_sets_exact_indices_checks_them_and_only_then_starts(
-        self,
-    ) -> None:
-        client = TransmissionClient()
-        before = [
-            {"index": 0, "wanted": True},
-            {"index": 1, "wanted": True},
-            {"index": 2, "wanted": True},
-        ]
-        after = [
-            {"index": 0, "wanted": True},
-            {"index": 1, "wanted": False},
-            {"index": 2, "wanted": True},
-        ]
-        with (
-            patch.object(client, "files", side_effect=[before, after]),
-            patch.object(client, "rpc", return_value={}) as rpc,
-        ):
-            result = client.select_files(5, [2, 0], start=True)
-        self.assertEqual(result["wanted"], [0, 2])
-        self.assertEqual(
-            [call.args for call in rpc.call_args_list],
-            [
-                ("torrent-stop", {"ids": [5]}),
-                (
-                    "torrent-set",
-                    {"ids": [5], "files-wanted": [0, 2], "files-unwanted": [1]},
-                ),
-                ("torrent-start", {"ids": [5]}),
-            ],
-        )
-
-    def test_unknown_file_is_rejected_before_any_mutation(self) -> None:
-        client = TransmissionClient()
-        with (
-            patch.object(client, "files", return_value=[{"index": 0, "wanted": True}]),
-            patch.object(client, "rpc") as rpc,
-            self.assertRaises(ValueError),
-        ):
-            client.select_files(5, [4])
-        rpc.assert_not_called()
 
 
 class RedirectBoundary(urllib.request.BaseHandler):

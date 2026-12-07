@@ -108,15 +108,91 @@ class CLITests(unittest.TestCase):
         self.assertTrue(json.loads(output)["requires_user_verification"])
         self.assertEqual(calls[0][2]["verify_mode"], "none")
 
-    def test_file_selection_routes_exact_indices_through_ha(self) -> None:
-        code, _output, _, calls = self.run_cli(
-            ["--via-ha", "select-files", "4", "0", "2", "--start"],
-            [{"service_response": {"ok": True, "wanted": [0, 2], "started": True}}],
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(
-            calls[0][2], {"torrent_id": 4, "wanted": [0, 2], "start": True}
-        )
+    def test_file_selection_always_uses_the_shared_ha_service(self) -> None:
+        for route in ([], ["--via-ha"]):
+            for start in (False, True):
+                with (
+                    self.subTest(route=route, start=start),
+                    patch.object(
+                        transmission_cli, "TransmissionClient"
+                    ) as direct_client,
+                ):
+                    direct_client.return_value.select_files.return_value = {"ok": True}
+                    arguments = [*route, "select-files", "4", "0", "2"]
+                    if start:
+                        arguments.append("--start")
+                    code, output, _, calls = self.run_cli(
+                        arguments,
+                        [
+                            {
+                                "service_response": {
+                                    "ok": True,
+                                    "wanted": [0, 2],
+                                    "started": start,
+                                }
+                            }
+                        ],
+                    )
+                    self.assertEqual(code, 0)
+                    direct_client.assert_not_called()
+                    self.assertTrue(json.loads(output)["ok"])
+                    self.assertEqual(len(calls), 1)
+                    self.assertTrue(
+                        calls[0][1].endswith(
+                            "/api/services/rutracker_transmission/"
+                            "select_files?return_response"
+                        )
+                    )
+                    self.assertEqual(
+                        calls[0][2],
+                        {"torrent_id": 4, "wanted": [0, 2], "start": start},
+                    )
+
+    def test_selection_failure_never_falls_back_to_direct_rpc(self) -> None:
+        with patch.object(transmission_cli, "TransmissionClient") as direct_client:
+            code, output, _, calls = self.run_cli(
+                ["select-files", "4", "0"],
+                [
+                    {
+                        "service_response": {
+                            "ok": False,
+                            "error": "The selection was not confirmed",
+                        }
+                    }
+                ],
+            )
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(output)["ok"])
+        self.assertEqual(len(calls), 1)
+        direct_client.assert_not_called()
+
+    def test_selection_rejects_a_direct_endpoint_before_creating_clients(self) -> None:
+        for route in ([], ["--via-ha"]):
+            with (
+                self.subTest(route=route),
+                patch.object(transmission_cli, "_ha_client") as ha_client,
+                patch.object(transmission_cli, "TransmissionClient") as direct_client,
+                patch.object(transmission_cli, "CommandLog") as command_log,
+            ):
+                ha_client.return_value.select_files.return_value = {"ok": True}
+                direct_client.return_value.select_files.return_value = {"ok": True}
+                code, _, errors, calls = self.run_cli(
+                    [
+                        "--rpc-url",
+                        "http://other.invalid/transmission/rpc",
+                        *route,
+                        "select-files",
+                        "4",
+                        "0",
+                    ],
+                    [],
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("--ha-url", errors)
+                self.assertEqual(calls, [])
+                ha_client.assert_not_called()
+                direct_client.assert_not_called()
+                command_log.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@
 """
 JSON CLI for Transmission and the Home Assistant media services.
 
-Authentication and catalog commands always use the same HA services as the web
-dashboard. Use --via-ha for torrent operations through that same service layer.
+Authentication, catalog commands, and file selection always use the same HA
+services as the web dashboard. Use --via-ha for other torrent operations through
+that same service layer.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from transmission_lib import (
     HomeAssistantTransmissionClient,
@@ -126,7 +128,7 @@ def argument_parser() -> argparse.ArgumentParser:
         sub.add_parser(command).add_argument("id", type=int)
     select_files = sub.add_parser(
         "select-files",
-        help="Select exact zero-based file indices; leave paused unless --start",
+        help="Select exact zero-based file indices through HA; paused unless --start",
     )
     select_files.add_argument("id", type=int)
     select_files.add_argument("indices", type=int, nargs="+")
@@ -173,7 +175,103 @@ def _password(args: argparse.Namespace) -> str:
     return getpass.getpass("RuTracker password (empty reuses saved): ")
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: PLR0912, PLR0915 -- Explicit CLI command dispatch.
+def _credential_command(args: argparse.Namespace, client: Any) -> dict:
+    """Submit prompted credentials without retaining the password in the dispatcher."""
+    password = _password(args)
+    try:
+        return (
+            client.login(args.username, password)
+            if args.command == "login"
+            else client.save_credentials(args.username, password)
+        )
+    finally:
+        password = ""
+
+
+def _execute_command(args: argparse.Namespace, client: Any) -> Any:  # noqa: PLR0912 -- One branch per public CLI command.
+    """Dispatch the parsed public command to its selected client."""
+    if args.command == "health":
+        result = client.health()
+    elif args.command in {"status", "auth-status"}:
+        result = client.auth_status(local_only=args.local)
+    elif args.command in {"login", "save-credentials"}:
+        result = _credential_command(args, client)
+    elif args.command == "forget-password":
+        result = client.forget_password()
+    elif args.command == "search":
+        result = client.search(
+            args.query,
+            media_type=args.media_type,
+            max_results=args.max_results,
+            verify_mode=args.verify_mode,
+            forums=args.forums,
+        )
+    elif args.command == "results":
+        result = client.results()
+    elif args.command == "select":
+        result = client.select_result(args.result_id)
+    elif args.command == "add":
+        result = client.add(
+            result_id=args.result_id,
+            topic_id=args.topic_id,
+            magnet=args.magnet,
+            download_dir=args.download_dir,
+            labels=args.labels,
+            paused=not args.start,
+        )
+    elif args.command == "list":
+        result = client.torrents()
+    elif args.command == "errors":
+        result = error_report(client)
+    elif args.command == "files":
+        result = client.files(args.id)
+    elif args.command == "select-files":
+        result = client.select_files(args.id, args.indices, start=args.start)
+    elif args.command == "add-file":
+        result = client.add_file(
+            args.path, download_dir=args.download_dir, paused=not args.start
+        )
+    else:
+        client.control(args.command, args.id)
+        result = {"ok": True, "operation": args.command, "id": args.id}
+    return result
+
+
+def _result_code(args: argparse.Namespace, result: Any) -> int:
+    """Honor local status inspection while reporting failed actions as errors."""
+    failed = isinstance(result, dict) and (
+        result.get("ok") is False or result.get("status") == "error"
+    )
+    return (
+        0 if args.command in {"status", "auth-status"} and args.local else int(failed)
+    )
+
+
+def _result_summary(result: Any, code: int) -> dict:
+    """Keep only bounded, non-secret result metadata in the operation log."""
+    summary = {
+        "ok": not bool(code),
+        "status": result.get("status") if isinstance(result, dict) else None,
+    }
+    if isinstance(result, dict):
+        if (
+            type(result.get("http_status")) is int
+            and HTTP_STATUS_MIN <= result["http_status"] <= HTTP_STATUS_MAX
+        ):
+            summary["http_status"] = result["http_status"]
+        if result.get("access_stage") in {"login_page", "login_submit", "session"}:
+            summary["access_stage"] = result["access_stage"]
+        if result.get("challenge_evidence") in {
+            "cf_mitigated_header",
+            "cloudflare_interstitial",
+        }:
+            summary["challenge_evidence"] = result["challenge_evidence"]
+        if type(result.get("password_submitted")) is bool:
+            summary["password_submitted"] = result["password_submitted"]
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
     """Dispatch a requested command and report its sanitized result."""
     parser = argument_parser()
     args = parser.parse_args(argv)
@@ -187,9 +285,15 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0912, PLR0915 -- Exp
         "results",
         "select",
         "add",
+        "select-files",
     }
     if args.via_ha and args.command in {"health", "errors", "add-file"}:
         parser.error(f"{args.command} uses direct Transmission RPC; omit --via-ha")
+    if args.command == "select-files" and args.rpc_url is not None:
+        parser.error(
+            "select-files uses Home Assistant's configured Transmission daemon; "
+            "use --ha-url instead of --rpc-url"
+        )
     log = CommandLog(args.command)
     code = 1
     try:
@@ -198,87 +302,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0912, PLR0915 -- Exp
             if args.via_ha or args.command in ha_commands
             else TransmissionClient(args.rpc_url)
         )
-        if args.command == "health":
-            result = client.health()
-        elif args.command in {"status", "auth-status"}:
-            result = client.auth_status(local_only=args.local)
-        elif args.command in {"login", "save-credentials"}:
-            password = _password(args)
-            try:
-                result = (
-                    client.login(args.username, password)
-                    if args.command == "login"
-                    else client.save_credentials(args.username, password)
-                )
-            finally:
-                password = ""
-        elif args.command == "forget-password":
-            result = client.forget_password()
-        elif args.command == "search":
-            result = client.search(
-                args.query,
-                media_type=args.media_type,
-                max_results=args.max_results,
-                verify_mode=args.verify_mode,
-                forums=args.forums,
-            )
-        elif args.command == "results":
-            result = client.results()
-        elif args.command == "select":
-            result = client.select_result(args.result_id)
-        elif args.command == "add":
-            result = client.add(
-                result_id=args.result_id,
-                topic_id=args.topic_id,
-                magnet=args.magnet,
-                download_dir=args.download_dir,
-                labels=args.labels,
-                paused=not args.start,
-            )
-        elif args.command == "list":
-            result = client.torrents()
-        elif args.command == "errors":
-            result = error_report(client)
-        elif args.command == "files":
-            result = client.files(args.id)
-        elif args.command == "select-files":
-            result = client.select_files(args.id, args.indices, start=args.start)
-        elif args.command == "add-file":
-            result = client.add_file(
-                args.path, download_dir=args.download_dir, paused=not args.start
-            )
-        else:
-            client.control(args.command, args.id)
-            result = {"ok": True, "operation": args.command, "id": args.id}
+        result = _execute_command(args, client)
         print(json.dumps(result, ensure_ascii=False, indent=2))  # noqa: T201 -- CLI output is the public command interface.
-        failed = isinstance(result, dict) and (
-            result.get("ok") is False or result.get("status") == "error"
-        )
-        code = (
-            0
-            if args.command in {"status", "auth-status"} and args.local
-            else int(failed)
-        )
-        summary = {
-            "ok": not bool(code),
-            "status": result.get("status") if isinstance(result, dict) else None,
-        }
-        if isinstance(result, dict):
-            if (
-                type(result.get("http_status")) is int
-                and HTTP_STATUS_MIN <= result["http_status"] <= HTTP_STATUS_MAX
-            ):
-                summary["http_status"] = result["http_status"]
-            if result.get("access_stage") in {"login_page", "login_submit", "session"}:
-                summary["access_stage"] = result["access_stage"]
-            if result.get("challenge_evidence") in {
-                "cf_mitigated_header",
-                "cloudflare_interstitial",
-            }:
-                summary["challenge_evidence"] = result["challenge_evidence"]
-            if type(result.get("password_submitted")) is bool:
-                summary["password_submitted"] = result["password_submitted"]
-        log.record("result", summary)
+        code = _result_code(args, result)
+        log.record("result", _result_summary(result, code))
     except (TransmissionError, ValueError, OSError, RuntimeError, ImportError) as exc:
         print(  # noqa: T201 -- CLI output is the public command interface.
             json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False),

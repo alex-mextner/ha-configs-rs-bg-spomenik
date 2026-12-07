@@ -3,28 +3,16 @@
 from __future__ import annotations
 
 import base64
-import fcntl
-import hashlib
 import json
 import os
 import re
-import stat
-import tempfile
-import time
 import urllib.error
 import urllib.request
-from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urlparse
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
 HTTP_SESSION_REQUIRED = 409
-PRIVATE_LOCK_DIRECTORY_MODE = 0o700
-PRIVATE_LOCK_FILE_MODE = 0o600
-SELECTION_LOCK_POLL_INTERVAL = 0.05
 
 DEFAULT_RPC_URL = "http://127.0.0.1:9091/transmission/rpc"
 FIELDS = (
@@ -87,78 +75,6 @@ class _HomeAssistantRedirectHandler(urllib.request.HTTPRedirectHandler):
             message = "Refusing a Home Assistant redirect outside its HTTP(S) origin"
             raise urllib.error.HTTPError(req.full_url, code, message, headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def _acquire_selection_lock(descriptor: int, timeout: float) -> None:
-    """Wait within the caller's timeout for a process-shared selection lock."""
-    deadline = time.monotonic() + max(0, timeout)
-    while True:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                message = "Another file selection is in progress for this torrent"
-                raise TransmissionError(message) from None
-            time.sleep(min(SELECTION_LOCK_POLL_INTERVAL, remaining))
-        except OSError as error:
-            message = "Could not acquire the file-selection lock"
-            raise TransmissionError(message) from error
-        else:
-            return
-
-
-@contextmanager
-def _selection_lock(url: str, torrent_id: int, timeout: float) -> Iterator[None]:
-    """Serialize local CLI processes and instances for one endpoint and torrent."""
-    parsed = urlparse(url)
-    identity = json.dumps(
-        (
-            _http_origin(url),
-            parsed.path.rstrip("/") or "/",
-            parsed.params,
-            parsed.query,
-            torrent_id,
-        ),
-        separators=(",", ":"),
-    ).encode()
-    filename = hashlib.sha256(identity).hexdigest() + ".lock"
-    directory = Path(tempfile.gettempdir()) / f"ha-transmission-select-{os.getuid()}"
-    with ExitStack() as cleanup:
-        try:
-            directory.mkdir(mode=PRIVATE_LOCK_DIRECTORY_MODE, exist_ok=True)
-            directory_fd = os.open(
-                directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-            )
-            cleanup.callback(os.close, directory_fd)
-            info = os.fstat(directory_fd)
-            if (
-                info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != PRIVATE_LOCK_DIRECTORY_MODE
-            ):
-                message = "Unsafe file-selection lock directory"
-                raise TransmissionError(message)
-            descriptor = os.open(
-                filename,
-                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-                PRIVATE_LOCK_FILE_MODE,
-                dir_fd=directory_fd,
-            )
-            cleanup.callback(os.close, descriptor)
-            info = os.fstat(descriptor)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != PRIVATE_LOCK_FILE_MODE
-            ):
-                message = "Unsafe file-selection lock file"
-                raise TransmissionError(message)
-        except OSError as error:
-            message = "Could not prepare a private file-selection lock"
-            raise TransmissionError(message) from error
-        _acquire_selection_lock(descriptor, timeout)
-        cleanup.callback(fcntl.flock, descriptor, fcntl.LOCK_UN)
-        yield
 
 
 class TransmissionClient:
@@ -262,38 +178,14 @@ class TransmissionClient:
     def select_files(
         self, torrent_id: int, wanted: list[int], *, start: bool = False
     ) -> dict:
-        """Select exactly these zero-based indices, verifying them before starting."""
-        with _selection_lock(self.url, torrent_id, self.timeout):
-            files = self.files(torrent_id)
-            selected, unwanted = selection_indices(files, wanted)
-            self.rpc("torrent-stop", {"ids": [torrent_id]})
-            self.rpc(
-                "torrent-set",
-                {
-                    "ids": [torrent_id],
-                    "files-wanted": selected,
-                    "files-unwanted": unwanted,
-                },
-            )
-            confirmed = self.files(torrent_id)
-            if (
-                sorted(item["index"] for item in confirmed if item.get("wanted"))
-                != selected
-            ):
-                message = (
-                    "Transmission did not confirm the file selecti"
-                    "on; torrent remains paused"
-                )
-                raise TransmissionError(message)
-            if start:
-                self.rpc("torrent-start", {"ids": [torrent_id]})
-            return {
-                "ok": True,
-                "torrent_id": torrent_id,
-                "wanted": selected,
-                "started": start,
-                "files": confirmed,
-            }
+        """Refuse direct selection because only HA coordinates complete transactions."""
+        del torrent_id, wanted, start
+        message = (
+            "Direct file selection is not supported; use "
+            "HomeAssistantTransmissionClient.select_files or "
+            "transmission-cli select-files through Home Assistant"
+        )
+        raise TransmissionError(message)
 
     def control(self, operation: str, torrent_id: int) -> None:
         """Apply a validated action without deleting downloaded data."""
@@ -329,24 +221,6 @@ class TransmissionClient:
                 raise ValueError(message)
             args["download-dir"] = download_dir
         return self.rpc("torrent-add", args)
-
-
-def selection_indices(
-    files: list[dict], wanted: list[int]
-) -> tuple[list[int], list[int]]:
-    """Validate requested indices and return selected and omitted files."""
-    if not files:
-        message = "Torrent metadata is not available yet"
-        raise ValueError(message)
-    if not wanted or any(type(index) is not int or index < 0 for index in wanted):
-        message = "Choose one or more zero-based file indices"
-        raise ValueError(message)
-    selected = sorted(set(wanted))
-    available = {item["index"] for item in files}
-    if not set(selected).issubset(available):
-        message = "Selected file index is outside the torrent metadata"
-        raise ValueError(message)
-    return selected, sorted(available.difference(selected))
 
 
 def normalize_torrent(torrent: dict) -> dict:

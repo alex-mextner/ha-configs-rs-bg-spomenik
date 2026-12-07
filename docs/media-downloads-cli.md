@@ -51,17 +51,21 @@ CLI add defaults to paused. Use `--download-dir /absolute/path`, `--labels LABEL
 ```sh
 transmission-cli --via-ha list
 transmission-cli --via-ha files 4
-transmission-cli --via-ha select-files 4 0 2
+transmission-cli select-files 4 0 2
 transmission-cli --via-ha start 4
 transmission-cli --via-ha stop 4
 transmission-cli --via-ha verify 4
 ```
 
+`select-files` always uses Home Assistant, including when `--via-ha` is omitted. Dashboard and CLI selections therefore share the same transaction coordinator. Use `--ha-url` to select the HA instance; `--rpc-url` is rejected for this command, and `TRANSMISSION_RPC_URL` does not change its target. Direct `TransmissionClient.select_files` calls fail before contacting Transmission.
+
 File indices are **zero-based**, as returned by `files`. `select-files` pauses the torrent, marks exactly those indices wanted, checks the resulting selection, and leaves it paused. Add `--start` to start only after that readback succeeds. Invalid indices do not mutate the torrent. Metadata must already be available.
+
+The transaction guarantee covers selection calls through this HA instance. Other Transmission clients and separate start or stop commands can change daemon state independently; avoid those actions while a selection is in progress.
 
 `remove ID` removes the torrent entry while preserving downloaded data. The command does not expose data deletion.
 
-Omitting `--via-ha` uses direct Transmission RPC for `list`, `files`, `select-files`, `start`, `stop`, `verify`, and `remove`. `health`, `errors`, and `add-file PATH` use direct RPC. The direct RPC URL defaults to `http://127.0.0.1:9091/transmission/rpc` and can be changed with `--rpc-url` or `TRANSMISSION_RPC_URL`.
+Omitting `--via-ha` uses direct Transmission RPC for `list`, `files`, `start`, `stop`, `verify`, and `remove`. `health`, `errors`, and `add-file PATH` use direct RPC. The direct RPC URL defaults to `http://127.0.0.1:9091/transmission/rpc` and can be changed with `--rpc-url` or `TRANSMISSION_RPC_URL`.
 
 ## Remote client and output
 
@@ -82,6 +86,7 @@ results = client.search("Series title", verify_mode="none")
 client.select_result("rt-123")
 added = client.add(paused=True)
 files = client.files(added["torrent_id"])
+selected = client.select_files(added["torrent_id"], [0], start=False)
 ```
 
 Home Assistant actions: `status`, `save_credentials`, `login`, `forget_password`, `search`, `results`, `select_result`, `add`, `files`, `select_files`, and `verify` in the `rutracker_transmission` domain. Native Transmission start, stop, remove, and list actions retain their existing behavior.
