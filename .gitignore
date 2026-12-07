@@ -103,3 +103,22 @@ scripts/host/*.whl
 
 # This integration is deployed from its separately versioned private checkout.
 custom_components/smart_remote_v2
+
+# Source for the local media download cards.
+!www/media-downloads/
+www/media-downloads/*
+!www/media-downloads/media-session-card.js
+!www/community/
+www/community/*
+!www/community/rutracker-results-card/
+www/community/rutracker-results-card/*
+!www/community/rutracker-results-card/rutracker-results-card.js
+
+# Plain integration deployments; their exact sources are Git submodules.
+custom_components/tuya_local/
+custom_components/telegram_voip/
+custom_components/aisis_speaker/
+
+# Kettle sources are pinned in their own repository.
+custom_components/kettle_cutoff/
+custom_components/yunmi_kettle/
