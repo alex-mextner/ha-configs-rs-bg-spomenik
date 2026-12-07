@@ -294,8 +294,10 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states.async_set(ACTIVE, "previous-gallery")
         self.active, self.playing_request = True, "previous-gallery"
         self.open_rejected = True
-        with self.assertRaises(HomeAssistantError):
-            await self.call("family_photos_projector")
+        await self.call("family_photos_projector")
+        self.assertFalse(
+            any(action == "persistent_notification.dismiss" for action, _ in self.calls)
+        )
         self.assertEqual(self.hass.states.get(ACTIVE).state, "previous-gallery")
         self.assertTrue(self.active)
         await self.call("projector_gallery_stop")
@@ -384,7 +386,8 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         await self.status_entered.wait()
         await self.call("projector_gallery_stop")
         self.status_release.set()
-        await next_task
+        with self.assertRaises(asyncio.CancelledError):
+            await next_task
         self.assertEqual(self.hass.states.get(REQUEST).state, "")
         self.assertEqual(
             [data["method"] for data in self.kodi_calls()], ["Player.Stop"]
