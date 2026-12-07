@@ -207,6 +207,7 @@ class LoginPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 "Path": Path,
                 "DOMAIN": "rutracker_transmission",
                 "CONF_ENV_FILE": "env_file",
+                "CONF_FLARESOLVERR_URL": "flaresolverr_url",
                 "CONF_CREDENTIALS_FILE": "credentials_file",
                 "DEFAULT_CREDENTIALS_FILE": str(store.path),
                 "CONF_COOKIES_FILE": "cookies_file",

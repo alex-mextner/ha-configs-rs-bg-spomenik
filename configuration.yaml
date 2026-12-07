@@ -185,6 +185,7 @@ yandex_station:
   # (verified 2026-09-26).
 
 rutracker_transmission:
+  flaresolverr_url: "http://127.0.0.1:8191/v1"
   host_login_url: !secret rutracker_browser_login_url
   host_actions_token: !secret host_actions_token
 
