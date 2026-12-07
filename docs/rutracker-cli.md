@@ -9,7 +9,13 @@ The Home Assistant entrypoint is:
 /home/ultra/.local/bin/ha-rutracker login
 ```
 
-`status` performs an offline readiness check. `login` runs the pinned upstream RuTracker login client using the credential pair already saved by Home Assistant. The password and session cookies stay inside the existing Home Assistant container. JSON goes to stdout. At startup and completion, stderr identifies a unique private execution log under /tmp; the latest safe result is also stored on eMMC. Passwords, cookies and response bodies are excluded from both.
+`status` performs an offline readiness check. Its `ready`/`ok` result only means that the local client and saved credentials are available; it does not verify the password or a current tracker session. `status_scope` explicitly identifies local readiness, an offline self-test, or a login action.
+
+`login` runs the pinned upstream RuTracker login client using the credential pair already saved by Home Assistant. The password and session cookies stay inside the existing Home Assistant container. JSON goes to stdout. At startup and completion, stderr identifies a unique private execution log under /tmp; the latest safe result is also stored on eMMC. Passwords, cookies and response bodies are excluded from both.
+
+Every result includes `last_login`, the last recorded remote login outcome, and `last_login_state`. History has its own private `last-login.json` file beside the environment, while `last-result.json` remains the result of the latest command. `status`, `self-test`, and failures before any remote request cannot overwrite login history. An outcome keeps the time of the original request and identifies `torrent-finder-cli` as its source. It is historical evidence, not a fresh session check. `cookie_written` says whether that particular login wrote a session; it does not mean that a usable session exists now.
+
+Only bounded, typed diagnostics are stored. Writes are atomic, private, and serialized; an older result cannot replace a newer request time. Missing, invalid or unreadable history is reported explicitly. `last_login_state: save_failed` means the current outcome could not be durably recorded; the command still reports the actual remote result separately. After a filesystem error the file may already contain the new record, so this state must not be interpreted as proof that no write happened. The currently loaded Home Assistant integration does not consume this separate CLI history.
 
 A login flow sends one POST to the fixed https://rutracker.org/forum/login.php endpoint. It stops on a server challenge, access denial, rate limit or other definitive failure. Only a plausible successful response permits one same-origin confirmation GET. A confirmed authenticated page is required before updating the existing application-owned cookie store. The wrapper does not launch the upstream TUI, its public-IP check or its update checker.
 

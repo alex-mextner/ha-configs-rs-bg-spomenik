@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,8 @@ WHEEL_SHA256 = "788d58fc47939548d5588e1040fc722299643828e8c5b11bd19ff2668902a858
 VERSION = "0.12.2"
 CONTAINER = "homeassistant-homeassistant-1"
 LOG = BASE / "last-result.json"
+LAST_LOGIN = BASE / "last-login.json"
+HISTORY_LIMIT = 8192
 SAFE_KEYS = frozenset({
     "ok", "status", "message", "client", "version", "http_status", "access_stage",
     "challenge_evidence", "password_submitted", "password_submission_attempted",
@@ -421,6 +425,141 @@ def log_result(value):
     finally:
         Path(temporary).unlink(missing_ok=True)
 
+
+def normalize_last_login(value):
+    """Keep only typed diagnostics from an actual remote login, never free text."""
+    if not isinstance(value, dict):
+        return None
+    if value.get("source", value.get("client")) != "torrent-finder-cli" or value.get("version") != VERSION:
+        return None
+    checked_at = value.get("checked_at")
+    try:
+        if not isinstance(checked_at, str) or len(checked_at) > 64:
+            return None
+        checked = datetime.fromisoformat(checked_at)
+        if checked.tzinfo is None or checked.utcoffset() is None:
+            return None
+    except ValueError:
+        return None
+    status = value.get("status")
+    if not isinstance(status, str) or status not in {
+        "authenticated", "requires_user_verification", "rate_limited", "access_denied",
+        "captcha_required", "login_failed", "network_error", "unverified", "store_error",
+    }:
+        return None
+    count, code = value.get("requests"), value.get("http_status")
+    if type(count) is not int or count not in (1, 2):
+        return None
+    if code is not None and (type(code) is not int or not 100 <= code <= 599):
+        return None
+    stage = value.get("access_stage")
+    if not isinstance(stage, str) or stage not in {"login", "confirmation", "session_store"}:
+        return None
+    evidence = value.get("challenge_evidence", [])
+    authenticated = value.get("authenticated_evidence", [])
+    if not isinstance(evidence, list) or len(evidence) > 2 or any(
+        item not in ("cf_mitigated_challenge", "challenge_interstitial") for item in evidence
+    ):
+        return None
+    if not isinstance(authenticated, list) or len(authenticated) > 2 or any(
+        item not in ("same_origin_authenticated_page", "logout_control") for item in authenticated
+    ):
+        return None
+    submitted = value.get("password_submitted")
+    written = value.get("cookie_written", value.get("cookie_saved"))
+    preserved = value.get("cookie_preserved")
+    if submitted is not None and type(submitted) is not bool:
+        return None
+    if type(written) is not bool or (preserved is not None and type(preserved) is not bool):
+        return None
+    if status == "authenticated" and not (
+        code == 200 and stage == "confirmation" and count == 2 and submitted is True
+        and written is True and set(authenticated) == {"same_origin_authenticated_page", "logout_control"}
+    ):
+        return None
+    return {
+        "schema_version": 1, "source": "torrent-finder-cli", "version": VERSION,
+        "checked_at": checked_at, "status": status, "http_status": code,
+        "access_stage": stage, "challenge_evidence": evidence,
+        "authenticated_evidence": authenticated, "password_submitted": submitted,
+        "requests": count, "cookie_written": written, "cookie_preserved": preserved,
+    }
+
+
+def load_last_login():
+    """A missing or damaged history is explicit; it cannot imply authorization."""
+    try:
+        fd = os.open(LAST_LOGIN, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+                return None, "invalid"
+            if info.st_uid != os.getuid() or info.st_size > HISTORY_LIMIT:
+                return None, "invalid"
+            text = stream.read(HISTORY_LIMIT + 1)
+            if len(text) > HISTORY_LIMIT:
+                return None, "invalid"
+        parsed = json.loads(text)
+        normalized = normalize_last_login(parsed)
+        if normalized is None or normalized != parsed:
+            return None, "invalid"
+        return normalized, "recorded"
+    except FileNotFoundError:
+        return None, "missing"
+    except (ValueError, UnicodeError):
+        return None, "invalid"
+    except OSError:
+        return None, "unreadable"
+
+
+def save_last_login(value):
+    """Serialize atomic private writes and preserve newer concurrent outcomes."""
+    record = normalize_last_login(value)
+    if record is None:
+        raise ValueError("Not a complete safe remote login outcome")
+    lock = os.open(BASE / "last-login.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(lock)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise OSError("Unsafe login-history lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        previous, state = load_last_login()
+        if state not in {"missing", "recorded"}:
+            raise OSError("Existing login history could not be read safely")
+        if previous and datetime.fromisoformat(previous["checked_at"]) >= datetime.fromisoformat(record["checked_at"]):
+            return
+        fd, temporary = tempfile.mkstemp(prefix=".last-login.", dir=BASE)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(record, stream, ensure_ascii=True, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, LAST_LOGIN)
+            directory = os.open(BASE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    finally:
+        os.close(lock)
+
+
+def attach_login_history(action, value):
+    value["status_scope"] = {"status": "local_readiness", "self-test": "local_self_test", "login": "login"}[action]
+    failed = False
+    if action == "login" and normalize_last_login(value) is not None:
+        try:
+            save_last_login(value)
+        except (OSError, ValueError):
+            failed = True
+    value["last_login"], state = load_last_login()
+    value["last_login_state"] = "save_failed" if failed else state
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Use pinned Torrent Finder inside the existing HA application context; emit safe JSON."
@@ -471,6 +610,7 @@ def main():
                  "message": "The pinned package or application context is unavailable."}
     value.setdefault("client", "torrent-finder-cli")
     value.setdefault("version", VERSION)
+    attach_login_history(args.action, value)
     exit_code = 0 if value.get("ok") else 2
     audit_event(audit, "finished", action=args.action, outcome=value.get("status"),
                 http_status=value.get("http_status"), requests=value.get("requests"), exit=exit_code,
