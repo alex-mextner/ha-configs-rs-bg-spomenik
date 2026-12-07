@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.script import Script
+from test_browser_navigation import BrowserTarget, NativeApi
 from test_navigation_hold import Clock, NavigationHold
 from test_universal_remote_runtime import UniversalRemoteFixture
 
@@ -316,6 +317,180 @@ class NavigationScriptTests(UniversalRemoteFixture):
                 blocking=True,
             )
         self.assertEqual(methods, ["Input.Left", "Input.Up"])
+
+
+class BrowserNavigationScriptTests(UniversalRemoteFixture):
+    """Prove native holds through the real first-press YAML and controller."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.set_power_pair("on", "off")
+        self.controller.refresh()
+        self.controller.mode.select("tv")
+        self.clock = Clock()
+        self.hold = self.controller.navigation_hold
+        self.hold.clock, self.hold.schedule = (
+            lambda: self.clock.now,
+            self.clock.schedule,
+        )
+        self.api = NativeApi()
+        self.browser = self.controller.browser_navigation
+        self.browser.resolve = lambda: BrowserTarget(
+            self.api, "remote.televizor", "media_player.televizor", available=True
+        )
+        self.runtime.receiver = SimpleNamespace(
+            drain_pending=lambda: None,
+            enabled=True,
+            source="Odroid",
+            native=SimpleNamespace(connected=True),
+        )
+        self.controller.refresh()
+        await asyncio.sleep(0)
+        self.hass.services.async_register("remote", "send_command", self.native_short)
+
+    async def native_short(self, call) -> None:
+        await self.capture(call)
+        self.api.send_key_command(call.data["command"], "SHORT")
+        await asyncio.sleep(0)
+
+    def physical(
+        self, direction="down", press_id="browser-press"
+    ) -> tuple[float, bool]:
+        at = time.time()
+        forwarded = self.controller.physical_press(
+            direction,
+            at,
+            press_id=press_id,
+            captured_monotonic=self.clock.now,
+        )
+        return at, forwarded
+
+    async def first(self, direction="down", press_id="browser-press") -> None:
+        at, forwarded = self.physical(direction, press_id)
+        self.assertTrue(forwarded)
+        await self.dispatch_captured(direction, at)
+
+    async def repeat(self, direction="down", press_id="browser-press") -> None:
+        await self.clock.advance(0.216)
+        _, forwarded = self.physical(direction, press_id)
+        self.assertFalse(forwarded)
+        await asyncio.sleep(0)
+
+    async def native_started(self) -> None:
+        for _ in range(100):
+            if any(direction == "START_LONG" for _, direction in self.api.calls):
+                return
+            await asyncio.sleep(0)
+        self.fail("The native hold was not started")
+
+    async def test_initial_yaml_step_precedes_one_native_hold_and_release(self) -> None:
+        await self.first()
+        self.assertEqual(self.api.calls, [("KEYCODE_DPAD_DOWN", "SHORT")])
+        await self.repeat()
+        await self.native_started()
+        for _ in range(4):
+            await self.clock.advance(0.108)
+            self.physical()
+        self.assertEqual(
+            self.api.calls,
+            [("KEYCODE_DPAD_DOWN", "SHORT"), ("KEYCODE_DPAD_DOWN", "START_LONG")],
+        )
+        await self.clock.advance(0.230)
+        self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_DOWN", "END_LONG"))
+        self.assertEqual(self.scripts["remote_nav"].runs, 0)
+
+    async def test_blocked_initial_native_dispatch_is_not_overtaken(self) -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def blocked(call) -> None:
+            entered.set()
+            await release.wait()
+            await self.native_short(call)
+
+        self.hass.services.async_register("remote", "send_command", blocked)
+        at, _ = self.physical()
+        initial = self.hass.async_create_task(self.dispatch_captured("down", at))
+        try:
+            async with asyncio.timeout(3):
+                await entered.wait()
+                await self.repeat()
+                for _ in range(3):
+                    await self.clock.advance(0.108)
+                    self.physical()
+                self.assertEqual(self.api.calls, [])
+                release.set()
+                await initial
+                await self.clock.advance(0.108)
+                self.physical()
+                await self.native_started()
+                self.assertEqual(
+                    self.api.calls[:2],
+                    [
+                        ("KEYCODE_DPAD_DOWN", "SHORT"),
+                        ("KEYCODE_DPAD_DOWN", "START_LONG"),
+                    ],
+                )
+        finally:
+            release.set()
+            await asyncio.gather(initial, return_exceptions=True)
+            await self.hold.async_close()
+
+    async def test_failed_initial_dispatch_never_authorizes_native_start(self) -> None:
+        async def failed(_call) -> None:
+            raise HomeAssistantError
+
+        self.hass.services.async_register("remote", "send_command", failed)
+        with self.assertRaises(HomeAssistantError):
+            await self.first()
+        await self.repeat()
+        for _ in range(3):
+            await self.clock.advance(0.108)
+            self.physical()
+        self.assertEqual(self.api.calls, [])
+        await self.hold.async_close()
+
+    async def test_direction_change_releases_before_next_normal_yaml_command(
+        self,
+    ) -> None:
+        await self.first()
+        await self.repeat()
+        await self.native_started()
+        at, forwarded = self.physical("left", "new-left")
+        self.assertTrue(forwarded)
+        self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_DOWN", "END_LONG"))
+        await self.dispatch_captured("left", at)
+        self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_LEFT", "SHORT"))
+        await self.repeat("left", "new-left")
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_LEFT", "START_LONG"))
+        self.assertEqual(self.api.calls.count(("KEYCODE_DPAD_DOWN", "END_LONG")), 1)
+
+    async def test_external_display_power_change_releases_the_native_key(self) -> None:
+        await self.first()
+        await self.repeat()
+        await self.native_started()
+        self.set_power_pair("off", "off")
+        self.controller.refresh()
+        self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_DOWN", "END_LONG"))
+        self.assertFalse(self.hold.active)
+
+    async def test_app_change_during_permission_check_prevents_native_start(
+        self,
+    ) -> None:
+        await self.first()
+        original = self.controller._async_check_control
+
+        async def check(entity) -> None:
+            await original(entity)
+            self.api.app("com.google.android.youtube.tv")
+
+        self.controller._async_check_control = check
+        await self.repeat()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(self.api.calls, [("KEYCODE_DPAD_DOWN", "SHORT")])
+        self.assertFalse(self.hold.active)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
         State,
     )
 
+    from .browser_navigation import BrowserPress
     from .remote_mode import RemoteRoute
     from .runtime import ApplianceRuntime
 
@@ -32,7 +33,12 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUs
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import DOMAIN
+from .browser_navigation import (
+    AndroidBrowserTarget,
+    BrowserCommandError,
+    BrowserNavigation,
+)
+from .const import CONF_TV_ANDROIDTV_ENTITY_ID, DOMAIN
 from .navigation_hold import NavigationHold
 from .remote_mode import INTERNAL_KEYS, PowerObservations, RemoteMode
 from .runtime import PROJECTOR_SHUTDOWN_TIMEOUT, UNIVERSAL_PROJECTOR_COMMAND
@@ -174,6 +180,14 @@ class RemoteController:
             ),
             send=self._async_navigation_repeat,
         )
+        self.browser_navigation = BrowserNavigation(
+            AndroidBrowserTarget(
+                self.hass, runtime.entry.data.get(CONF_TV_ANDROIDTV_ENTITY_ID)
+            ),
+            self.navigation_hold.cancel,
+            spawn=self.navigation_hold.spawn,
+        )
+        self.navigation_hold.cancelled = self.browser_navigation.cancelled
         self.mode = RemoteMode(
             clock=time.time,
             schedule=self._schedule,
@@ -245,6 +259,10 @@ class RemoteController:
             audio=audio_on,
             at=physical_at,
         )
+        self.browser_navigation.refresh()
+        held = self.navigation_hold.identity
+        if held is not None and self._ordinary_command_blocked(held[2]):
+            self.navigation_hold.cancel()
 
     def _cancel_shutdown_dispatches(self) -> None:
         if not self.runtime.projector_shutting_down:
@@ -312,6 +330,9 @@ class RemoteController:
                 self.runtime.projector_power_entity_id,
                 "input_boolean.audio_mode",
                 "input_text.audio_last_press_ms",
+                *filter(
+                    None, [self.runtime.entry.data.get(CONF_TV_ANDROIDTV_ENTITY_ID)]
+                ),
             ],
             self._state_changed,
         )
@@ -475,6 +496,7 @@ class RemoteController:
             target = (prepared["pair"], prepared["native"])
             if prepared.get("speaker") or prepared.get("blocked"):
                 target = None
+            self.browser_navigation.capture(button, press_id, target)
             return not self.navigation_hold.capture(
                 button, press_id, captured_monotonic, target
             )
@@ -513,6 +535,11 @@ class RemoteController:
         # through nested services so the final dispatch can reject a stale run.
         token = _NAVIGATION_REPEAT.set((current, identity[0]))
         try:
+            browser_press = self.browser_navigation.for_press(identity[0])
+            if browser_press is not None:
+                return await self._async_browser_navigation_repeat(
+                    browser_press, pair, current
+                )
             await self.hass.services.async_call(
                 "script",
                 "remote_nav",
@@ -522,6 +549,28 @@ class RemoteController:
         finally:
             _NAVIGATION_REPEAT.reset(token)
         return True
+
+    async def _async_browser_navigation_repeat(
+        self, press: BrowserPress, pair: str, current: Callable[[], bool]
+    ) -> bool:
+        if not press.short_sent:
+            # Never overtake a queued, dropped or failed initial short press.
+            return current()
+        await self._async_check_control(press.target.remote_id)
+        self.refresh()
+        if not current() or self._ordinary_command_blocked(pair):
+            return False
+        try:
+            if not self.browser_navigation.start(press):
+                return False
+            # Android owns continuous movement; physical capture still owns
+            # the watchdog, generation and synchronous release.
+            await asyncio.Future()
+        except BrowserCommandError:
+            await self.async_reject("command_failed")
+        finally:
+            self.browser_navigation.release(press)
+        return False
 
     async def async_prepare(
         self, data: Mapping[str, Any], *, mirror: bool = True
@@ -987,6 +1036,9 @@ class RemoteController:
         repeat = _NAVIGATION_REPEAT.get()
         if repeat is not None and not repeat[0]():
             return {"sent": False}
+        self.browser_navigation.before_dispatch(entities)
+        if repeat is not None and not repeat[0]():
+            return {"sent": False}
         # Android TV accepts an app activity through remote.turn_on. It is an
         # ordinary app command and may run only while the display is confirmed on.
         power_action = (
@@ -1017,7 +1069,13 @@ class RemoteController:
                 operation,
                 owns_shutdown=pair == "projector" and service == "turn_off",
             )
-        return await operation
+        result = await operation
+        if result.get("sent", True):
+            context_id = getattr(_SERVICE_CONTEXT.get(), "id", None)
+            self.browser_navigation.note_short_sent(
+                self._context_press_ids.get(context_id), domain, service, payload
+            )
+        return result
 
     async def _async_service(
         self,
@@ -1063,6 +1121,7 @@ class RemoteController:
         """Cancel controller observers, deadlines and queued dispatch tasks."""
         self._closed = True
         await self.navigation_hold.async_close()
+        await self.browser_navigation.async_close()
         self._captured_routes.clear()
         self._captured_press_ids.clear()
         self._context_press_ids.clear()
