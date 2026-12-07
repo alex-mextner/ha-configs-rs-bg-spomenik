@@ -95,3 +95,6 @@ www/vacuum-control/*
 !www/vacuum-control/vacuum-control-model.js
 !www/vacuum-control/vacuum-map-geometry.js
 !www/vacuum-control/vacuum-control-settings.js
+
+# Private household media must never enter the configuration repository.
+/private-media/
