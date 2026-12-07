@@ -1,8 +1,7 @@
 # odroidn2 (ODROID-N2+) on NixOS (machines/odroid-n2plus): Home Assistant stack, Music Assistant, LAN DHCP/DNS,
 # Kodi, PrintOps. The same restic repository and snapshot host as the Armbian install (host = "odroidn2", whose
 # list in odroidn2.toml still carries the bots); the bots are on bananapi-m4 by the time this file is in use
-# (odroid-n2plus/MIGRATION.md, step 0). /mnt/storage (Anton's encrypted disk), /home/anton and the torrents on
-# /mnt/wd500 are never backed up.
+# (odroid-n2plus/MIGRATION.md, step 0). The torrents on /mnt/wd500 are never backed up.
 host = "odroidn2"
 scope = "system"
 # restored and compared with the live file by the monthly drill
