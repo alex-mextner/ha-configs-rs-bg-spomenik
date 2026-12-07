@@ -8,7 +8,8 @@ Immich v3.4.2 runs on Ubuntu, where CPU and memory are available. PostgreSQL, pr
 - Private HTTPS with Tailscale: <https://odroidn2.tailbfe8ea.ts.net:8443/>. Odroid proxies to Ubuntu; its HTTPS 443 Home Assistant mapping is preserved. Funnel is not enabled.
 - Human accounts: `ultra@home.arpa` and `lena@home.arpa`. Generated credentials stay in `/home/ultra/.config/family-photos/accounts.json` (directory 0700, file 0600).
 - `Семья` is a shared album with Lena as editor. `Для дома` is the curated presentation album, visible to the restricted display account used by Home Assistant. Whole-library partner sharing is not enabled.
-- The Home Assistant core Immich integration was configured through its API and verified loaded. The companion configuration provides the protected photo-frame panel and test film.
+- Home Assistant core Immich is loaded. The **Фото семьи** panel at `/family_photos` displays the eight starter selected family images in `Для дома` through authenticated ingress.
+- The private **Семейные ролики** album contains the verified 30-second test film. Its publish-only SSD directory is mounted read-only into a separate external library and shared with Lena and the display account; phone-upload quotas remain zero.
 
 ## Current storage gate
 

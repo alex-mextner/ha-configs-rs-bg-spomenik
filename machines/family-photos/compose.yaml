@@ -13,6 +13,12 @@ services:
       bind:
         create_host_path: false
     - /etc/localtime:/etc/localtime:ro
+    - type: bind
+      source: /mnt/models/family-photos/memories/published
+      target: /external/generated-films
+      read_only: true
+      bind:
+        create_host_path: false
     - type: volume
       source: lena-photographs
       target: /external/lena/photographs
