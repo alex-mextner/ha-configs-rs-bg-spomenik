@@ -18,6 +18,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Check media cards and keyboard session behavior
+        run: >-
+          node --test tests/test_rutracker_add_cards.cjs
+          tests/test_media_session_card.cjs
+          tests/living_room_keyboard/test_session.mjs
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: "3.14"

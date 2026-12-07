@@ -1,0 +1,36 @@
+# TinyPrint X6h device, printed through the btproxy-kitchen ESP32 proxy. Put tinyprint_ble_address in local secrets.yaml.
+# Uses an already installed Unicode font; no font binaries are added to Git.
+tinyprint:
+  printers:
+    - address: !secret tinyprint_ble_address
+      name: "X6h-2A4C"
+      font_path: "/config/custom_components/yandex_station/core/fonts/DejaVuSans.ttf"
+      transport: proxy
+      proxy_source: "30:C9:22:D1:A5:72"  # btproxy-kitchen (ESP32); no fallback to hci0
+
+script:
+  tinyprint_test_ticket:
+    alias: "TinyPrint — проверка текста и QR"
+    icon: mdi:printer-check
+    mode: single
+    sequence:
+      - action: tinyprint.print_text
+        data:
+          text: |
+            Home Assistant
+            TinyPrint X6h
+            Проверка печати
+            {{ now().isoformat() }}
+          font_size: 24
+        response_variable: text_result
+      - action: tinyprint.print_qr
+        data:
+          text: "https://github.com/alex-mextner/ha-tinyprint"
+        response_variable: qr_result
+      - action: persistent_notification.create
+        data:
+          notification_id: tinyprint_test_result
+          title: "TinyPrint: тест передан"
+          message: >-
+            Текст и QR переданы через Bluetooth. Проверь читаемость бумаги:
+            протокол не подтверждает физический отпечаток.

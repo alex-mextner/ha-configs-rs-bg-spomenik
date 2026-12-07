@@ -14,6 +14,7 @@ recorder:
   commit_interval: 30
   exclude:
     entities:
+      - input_text.rutracker_password
       - sensor.wakeword_mic_direction
       - sensor.wakeword_mic_level
       - sensor.printer_k1_se_z_position

@@ -31,7 +31,7 @@ automation:
     alias: "Voice: Log Request"
     trigger:
       - platform: state
-        entity_id: assist_satellite.jarvis
+        entity_id: assist_satellite.bracho
         from: "listening"
         to: "processing"
     condition:
@@ -58,7 +58,7 @@ automation:
     alias: "Voice: Log Response"
     trigger:
       - platform: state
-        entity_id: assist_satellite.jarvis
+        entity_id: assist_satellite.bracho
         from: "processing"
         to: "responding"
     condition:
@@ -85,7 +85,7 @@ automation:
     alias: "Voice: Log Pipeline End"
     trigger:
       - platform: state
-        entity_id: assist_satellite.jarvis
+        entity_id: assist_satellite.bracho
         from: "responding"
         to: "idle"
     condition:

@@ -30,6 +30,7 @@ input_text:
     icon: mdi:lock
     max: 255
     mode: password
+    initial: ""
 
 input_select:
   rutracker_media_type:
@@ -78,7 +79,7 @@ script:
         example: /home/ultra/Downloads
     sequence:
       - variables:
-          entry_id: "01KVG98KSDY89B6XZBTXCGA56V"
+          entry_id: "{{ config_entry_id('sensor.transmission_status') }}"
           torrent_value: "{{ torrent | default('', true) | trim }}"
           raw_labels_value: "{{ labels | default('', true) | trim }}"
           labels_value: >-
@@ -228,7 +229,7 @@ script:
         example: series
     sequence:
       - variables:
-          entry_id: "01KVG98KSDY89B6XZBTXCGA56V"
+          entry_id: "{{ config_entry_id('sensor.transmission_status') }}"
           torrent_id: "{{ id | default('', true) | string }}"
           requested_name: "{{ name | default('', true) | string }}"
           requested_download_dir: "{{ download_dir | default('', true) | string }}"
@@ -300,6 +301,8 @@ script:
     alias: RuTracker.org login from input
     icon: mdi:login
     mode: single
+    trace:
+      stored_traces: 0
     sequence:
       - action: rutracker_transmission.login
         data:
@@ -307,24 +310,19 @@ script:
           password: "{{ states('input_text.rutracker_password') }}"
           method: "{{ states('input_select.rutracker_login_method') }}"
         response_variable: login_response
-      - action: input_text.set_value
-        target:
-          entity_id: input_text.rutracker_password
-        data:
-          value: ""
+      - if: "{{ login_response.password_save_ok | default(false) }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.rutracker_password
+            data:
+              value: ""
       - action: persistent_notification.create
         data:
           title: RuTracker.org
           message: >-
-            {% if login_response.ok %}
-            Login cookies saved via {{ login_response.method }}
-            ({{ login_response.cookies_count }} cookies).
-            {% else %}
-            Login failed: {{ login_response.error }}.
-            {% if login_response.attempts %}
-            Attempts: {{ login_response.attempts }}
-            {% endif %}
-            {% endif %}
+            Пароль: {{ 'сохранён на сервере' if login_response.password_saved | default(false) else 'не сохранён' }}.
+            {{ login_response.message | default(login_response.error, true) }}
 
   rutracker_search_from_input:
     alias: RuTracker.org search from input
@@ -432,7 +430,7 @@ automation:
         event_type: transmission_started_torrent
     action:
       - variables:
-          entry_id: "01KVG98KSDY89B6XZBTXCGA56V"
+          entry_id: "{{ config_entry_id('sensor.transmission_status') }}"
           started_name: "{{ trigger.event.data.name | default('') }}"
       - delay: "00:05:00"
       - action: transmission.get_torrents

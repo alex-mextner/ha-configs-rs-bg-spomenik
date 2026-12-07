@@ -1,5 +1,14 @@
 # Forward from the host-networked HA to Docker's dynamic service-name resolver.
 # This resolver is reachable only on the private ha-net; no host ports are published.
+# Tailnet names (MagicDNS) resolve through tailscaled's resolver on the host; the ha-net bridge routes
+# to it via the host's tailscale0 (verified from a ha-net container).
+tailbfe8ea.ts.net:53 {
+    errors
+    forward . 100.100.100.100
+    cache 30
+    loop
+}
+
 .:53 {
     errors
     hosts {

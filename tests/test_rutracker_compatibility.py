@@ -84,7 +84,7 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         ):
             await rt._search_feed(object(), self.cfg, "Example", ["example"], 842)
 
-    async def test_rejected_feed_uses_existing_search_failure_response(self) -> None:
+    async def test_rejected_feed_preserves_error_when_session_is_missing(self) -> None:
         call = self.search_call("inert", forums=[842])
         with (
             patch.object(rt, "async_get_clientsession", return_value=object()),
@@ -96,7 +96,8 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             result = await rt._handle_search(self.hass, call)
         self.assertEqual(result["source"], "feed")
         self.assertEqual(result["results"], [])
-        self.assertEqual(result["status"], "done")
+        self.assertEqual(result["status"], "error")
+        self.assertNotIn("Found 0", result["message"])
         self.assertTrue(
             any("feed forum 842: Unsafe Atom feed:" in note for note in result["notes"])
         )
@@ -194,7 +195,9 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 self.hass,
                 object(),
                 candidates,
-                rt._VerificationRequest(limit=2, duration=2, query="Example"),
+                limit=2,
+                timeout=2,
+                query="Example",
             )
         self.assertEqual(
             [method for method, _ in calls],
@@ -225,7 +228,8 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 self.hass,
                 object(),
                 [candidate],
-                rt._VerificationRequest(limit=1, duration=0),
+                limit=1,
+                timeout=0,
             )
         self.assertFalse(candidate.downloadable)
         self.assertEqual(
@@ -297,7 +301,11 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
         )
-        rpc = AsyncMock(return_value={"result": {"torrent_added": {"id": 8}}})
+        rpc = AsyncMock(
+            return_value={
+                "result": {"torrent_added": {"id": 8, "hashString": "fixture-hash"}}
+            }
+        )
         with (
             patch.object(rt, "async_get_clientsession", return_value=object()),
             patch.object(rt, "_transmission_rpc", rpc),
@@ -322,10 +330,13 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             result,
             {
                 "ok": True,
+                "torrent_id": 8,
                 "result_id": "rt-1",
                 "topic_id": "1",
                 "title": "Fixture",
-                "transmission": {"torrent_added": {"id": 8}},
+                "transmission": {
+                    "torrent_added": {"id": 8, "hashString": "fixture-hash"}
+                },
             },
         )
         rpc.assert_awaited_once()

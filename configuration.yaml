@@ -24,6 +24,8 @@ webrtc:
 # Load frontend themes from the themes folder
 frontend:
   themes: !include_dir_merge_named themes
+  extra_module_url:
+    - /local/printer-cards/printer-cards-bootstrap.js?v=c36bb7ee325f72f0&entry=frontend
 
 ingress:
   code_server:
@@ -117,6 +119,19 @@ ingress:
     work_mode: ingress
     ui_mode: normal
 
+  family_photos:
+    title: Фото семьи
+    icon: mdi:image-multiple
+    url: http://192.168.0.56:22831
+    work_mode: ingress
+    headers:
+      X-Api-Key: !secret family_photos_kiosk_password
+    rewrite:
+      - mode: body
+        name: "^(text/html|application/(javascript|json)|text/(javascript|css))$"
+        match: "([\"'`])/(assets|asset|refresh|clock|weather|sleep|cache|sse|image|live|video|about|recover|webhooks|redirects)(?=/|[\"'?`])"
+        replace: '\1$http_x_ingress_path/\2'
+
 automation: !include automations.yaml
 script: !include scripts.yaml
 scene: !include scenes.yaml
@@ -170,6 +185,7 @@ yandex_station:
   # (verified 2026-09-26).
 
 rutracker_transmission:
+  flaresolverr_url: "http://127.0.0.1:8191/v1"
   host_login_url: !secret rutracker_browser_login_url
   host_actions_token: !secret host_actions_token
 
@@ -177,29 +193,37 @@ logger:
   default: info
 
 homeassistant:
+  allowlist_external_dirs:
+    - /config/custom_components/yandex_station/core/fonts
   internal_url: "http://192.168.0.39:8123"
   packages: !include_dir_named packages
 
 lovelace:
   resource_mode: yaml
   resources:
+    - url: /local/radar-tuning/radar-tuning-card.js?v=20261119-2
+      type: module
+    - url: /local/living-room-keyboard/living-room-keyboard-card.js?v=4bab4de8aeca3935
+      type: module
+    - url: /local/living-room-controls/living-room-controls-card.js?v=82d52df4a10e
+      type: module
     - url: /local/plant-care/plant-care-card.js?v=20261118-4a9059f2b8
       type: module
     - url: /adaptive_plant/adaptive-plant-card.js?v=1.2.3
       type: module
-    - url: /local/u1-share/u1-inspector-card.js?v=20260919b
+    - url: /local/printer-cards/printer-cards-bootstrap.js?v=c36bb7ee325f72f0&entry=lovelace
       type: module
-    - url: /local/network-devices/network-devices-card.js?v=20260925i
-      type: module
-    - url: /local/u1-share/u1-share-card.js?v=20260919a
+    - url: /local/network-devices/network-devices-card.js?v=20261122-network-refresh
       type: module
     - url: /webrtc/webrtc-camera.js?v=3.6.1
       type: module
     - url: /local/community/transmission-card/transmission-card.js?v=20260619
       type: js
-    - url: /local/floorhouse/floorhouse-card.js?v=20261129022338-6b0268b
+    - url: /local/floorhouse/floorhouse-card.js?v=8af166bf03c3
       type: module
-    - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20260621d
+    - url: /local/community/rutracker-results-card/rutracker-results-card.js?v=20261203a
+      type: module
+    - url: /local/media-downloads/media-session-card.js?v=20261204a
       type: module
     - url: /local/community/lovelace-xiaomi-vacuum-map-card/xiaomi-vacuum-map-card.js?v=2.4.1
       type: module

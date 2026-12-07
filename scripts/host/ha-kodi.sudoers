@@ -1,0 +1,2 @@
+# ha-host-actions (runs as ultra) may start/stop the on-demand Kodi unit and nothing else.
+ultra ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block kodi.service, /usr/bin/systemctl stop kodi.service

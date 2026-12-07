@@ -1,12 +1,12 @@
-# Kodi lifecycle.
+# Kodi lifecycle. Kodi runs on the ODROID (kodi.service, started/stopped by the local
+# ha-host-actions bridge via a narrow sudoers rule).
 # - Start: on demand only — script.vkliuchi_serialy (source → pc) and
 #   projector power-on (rest_command.host_projector_on) start Kodi.
 # - Stop: Kodi quits by itself after 30 min with nothing playing
-#   (idle or paused), so it does not sit idle on the desktop for weeks.
-# media_player.home is the Kodi integration entity for this PC (172.20.0.1).
+#   (idle or paused), so it does not hold RAM on the 3.7 GB ODROID for weeks.
+# media_player.home is the Kodi integration entity (odroidn2.tailbfe8ea.ts.net:8080).
 # NOT media_player.kodi_home*: those are Music Assistant players, they stay
 # 'idle' even when Kodi is down and do not reflect video playback.
-# The PC itself never sleeps on AC (see AGENTS.md → Host requirements).
 
 automation:
   - alias: Kodi quit when idle

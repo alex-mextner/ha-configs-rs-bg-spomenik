@@ -74,6 +74,11 @@
     "repository": "alex-mextner/ha-fish-audio-ru",
     "branch": "main"
   },
+  "mass": {
+    "submodule": "submodules/hass-music-assistant",
+    "repository": "music-assistant/hass-music-assistant",
+    "branch": "main"
+  },
   "dhcp_monitor": {
     "submodule": "submodules/dhcp-monitor",
     "repository": "jonnybergdahl/HomeAssistant_Dhcp_Monitor_Integration",
@@ -109,6 +114,12 @@
     "repository": "Big-Xan/adaptive_plant",
     "branch": "main"
   },
+  "androidtv_remote": {
+    "submodule": "submodules/ha-androidtv-remote",
+    "repository": "alex-mextner/ha-androidtv-remote",
+    "branch": "local/ime-fix",
+    "protected_branch": "local/ime-fix"
+  },
   "petkit_ble": {
     "submodule": "submodules/ha-petkit",
     "repository": "alex-mextner/ha-petkit",
@@ -122,5 +133,28 @@
     "submodule": "submodules/dreame-vacuum",
     "repository": "Tasshack/dreame-vacuum",
     "branch": "master"
+  },
+  "tuya_local": {
+    "submodule": "submodules/tuya-local",
+    "repository": "make-all/tuya-local"
+  },
+  "telegram_voip": {
+    "submodule": "submodules/telegram-voip",
+    "repository": "Sanji78/telegram_voip"
+  },
+  "kettle_cutoff": {
+    "submodule": "submodules/kettle-xiaomi",
+    "repository": "alex-mextner/kettle-xiaomi",
+    "branch": "snapshot/odroid-deployed-20261207",
+    "protected_branch": "snapshot/odroid-deployed-20261207"
+  },
+  "yunmi_kettle": {
+    "submodule": "submodules/kettle-xiaomi",
+    "repository": "alex-mextner/kettle-xiaomi",
+    "branch": "snapshot/odroid-deployed-20261207",
+    "protected_branch": "snapshot/odroid-deployed-20261207",
+    "aliases": [
+      "opravdin/hass-yunmi-kettle-ble"
+    ]
   }
 }

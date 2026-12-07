@@ -1,0 +1,138 @@
+diff -r a/custom_components/yunmi_kettle/const.py b/custom_components/yunmi_kettle/const.py
+--- a/custom_components/yunmi_kettle/const.py
++++ b/custom_components/yunmi_kettle/const.py
+@@ -55,6 +55,8 @@
+ PROP_CURRENT_TEMP = (3, 6)      # uint8 C
+ PROP_KEEPWARM_SWITCH = (3, 2)   # bool
+ PROP_KEEPWARM_MODE = (3, 1)     # uint8
++PROP_ERR_STATE = (2, 2)         # uint8 bitmask: 1 heating failure, 2 temp sensor failure, 4 braise-after-frying
++PROP_KEEPWARM_REMAINING = (3, 5)  # uint16 keep-warm time (spec range 0..43200)
+ PROP_ACTIVE_PROFILE = (3, 3)    # uint8 0..4
+ PROP_PROFILE_TEMP = lambda n: (5, n)           # n=1..5  uint8 C
+ PROP_PROFILE_DURATION = lambda n: (5, 5 + n)   # n=1..5  uint16 (30-min units)
+diff -r a/custom_components/yunmi_kettle/coordinator.py b/custom_components/yunmi_kettle/coordinator.py
+--- a/custom_components/yunmi_kettle/coordinator.py
++++ b/custom_components/yunmi_kettle/coordinator.py
+@@ -24,7 +24,10 @@
+     PROFILE_COUNT,
+     PROP_ACTIVE_PROFILE,
+     PROP_CURRENT_TEMP,
++    PROP_ERR_STATE,
+     PROP_KEEPWARM_SWITCH,
++    PROP_KEEPWARM_MODE,
++    PROP_KEEPWARM_REMAINING,
+     PROP_PROFILE_DURATION,
+     PROP_PROFILE_TEMP,
+     PROP_STATUS,
+@@ -91,6 +94,13 @@
+                 data["keepwarm"] = res[PROP_KEEPWARM_SWITCH]
+             if PROP_ACTIVE_PROFILE in res:
+                 data["active_profile"] = res[PROP_ACTIVE_PROFILE]
++            for key, prop in (
++                ("err_state", PROP_ERR_STATE),
++                ("keepwarm_mode", PROP_KEEPWARM_MODE),
++                ("keepwarm_remaining", PROP_KEEPWARM_REMAINING),
++            ):
++                if prop in res:
++                    data[key] = res[prop]
+             for n in range(1, PROFILE_COUNT + 1):
+                 if PROP_PROFILE_TEMP(n) in res:
+                     data[f"profile_temp_{n}"] = res[PROP_PROFILE_TEMP(n)]
+diff -r a/custom_components/yunmi_kettle/protocol.py b/custom_components/yunmi_kettle/protocol.py
+--- a/custom_components/yunmi_kettle/protocol.py
++++ b/custom_components/yunmi_kettle/protocol.py
+@@ -327,6 +327,9 @@
+         (3, 3),                                       # active profile
+         (5, 1), (5, 2), (5, 3), (5, 4), (5, 5),       # preset temps
+         (5, 6), (5, 7), (5, 8), (5, 9), (5, 10),      # preset keep-warm durations
++        (2, 2),                                       # err-state (diagnostic)
++        (3, 1),                                       # keep-warm mode (diagnostic)
++        (3, 5),                                       # keep-warm time (diagnostic)
+     ]
+ 
+     @staticmethod
+diff -r a/custom_components/yunmi_kettle/sensor.py b/custom_components/yunmi_kettle/sensor.py
+--- a/custom_components/yunmi_kettle/sensor.py
++++ b/custom_components/yunmi_kettle/sensor.py
+@@ -3,7 +3,7 @@
+ 
+ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+ from homeassistant.config_entries import ConfigEntry
+-from homeassistant.const import UnitOfTemperature
++from homeassistant.const import EntityCategory, UnitOfTemperature
+ from homeassistant.core import HomeAssistant
+ from homeassistant.helpers.entity_platform import AddEntitiesCallback
+ 
+@@ -13,7 +13,12 @@
+ 
+ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddEntitiesCallback) -> None:
+     coordinator = hass.data[DOMAIN][entry.entry_id]
+-    add([KettleTemp(coordinator), KettleStatus(coordinator), KettleKeepwarmTarget(coordinator)])
++    add([
++        KettleTemp(coordinator), KettleStatus(coordinator), KettleKeepwarmTarget(coordinator),
++        KettleRaw(coordinator, "err_state", "mdi:alert-circle-outline"),
++        KettleRaw(coordinator, "keepwarm_mode", "mdi:thermometer-lines"),
++        KettleRaw(coordinator, "keepwarm_remaining", "mdi:timer-outline"),
++    ])
+ 
+ 
+ class KettleTemp(YunmiKettleEntity, SensorEntity):
+@@ -58,3 +63,19 @@
+     @property
+     def native_value(self) -> int | None:
+         return (self.coordinator.data or {}).get("profile_temp")
++
++
++class KettleRaw(YunmiKettleEntity, SensorEntity):
++    """Raw device value (diagnostic): err-state bitmask, keep-warm mode, keep-warm time."""
++
++    _attr_entity_category = EntityCategory.DIAGNOSTIC
++
++    def __init__(self, coordinator, key: str, icon: str) -> None:
++        super().__init__(coordinator, key)
++        self._key = key
++        self._attr_translation_key = key
++        self._attr_icon = icon
++
++    @property
++    def native_value(self) -> int | None:
++        return (self.coordinator.data or {}).get(self._key)
+diff -r a/custom_components/yunmi_kettle/strings.json b/custom_components/yunmi_kettle/strings.json
+--- a/custom_components/yunmi_kettle/strings.json
++++ b/custom_components/yunmi_kettle/strings.json
+@@ -39,6 +39,9 @@
+     "sensor": {
+       "current_temp": { "name": "Water temperature" },
+       "keepwarm_target": { "name": "Keep-warm target temperature" },
++      "err_state": { "name": "Error code" },
++      "keepwarm_mode": { "name": "Keep-warm mode (raw)" },
++      "keepwarm_remaining": { "name": "Keep-warm time (raw)" },
+       "status": {
+         "name": "Status",
+         "state": {
+diff -r a/custom_components/yunmi_kettle/translations/en.json b/custom_components/yunmi_kettle/translations/en.json
+--- a/custom_components/yunmi_kettle/translations/en.json
++++ b/custom_components/yunmi_kettle/translations/en.json
+@@ -39,6 +39,9 @@
+     "sensor": {
+       "current_temp": { "name": "Water temperature" },
+       "keepwarm_target": { "name": "Keep-warm target temperature" },
++      "err_state": { "name": "Error code" },
++      "keepwarm_mode": { "name": "Keep-warm mode (raw)" },
++      "keepwarm_remaining": { "name": "Keep-warm time (raw)" },
+       "status": {
+         "name": "Status",
+         "state": {
+diff -r a/custom_components/yunmi_kettle/translations/ru.json b/custom_components/yunmi_kettle/translations/ru.json
+--- a/custom_components/yunmi_kettle/translations/ru.json
++++ b/custom_components/yunmi_kettle/translations/ru.json
+@@ -39,6 +39,9 @@
+     "sensor": {
+       "current_temp": { "name": "Температура воды" },
+       "keepwarm_target": { "name": "Целевая температура подогрева" },
++      "err_state": { "name": "Код ошибки" },
++      "keepwarm_mode": { "name": "Режим подогрева (сырой)" },
++      "keepwarm_remaining": { "name": "Время подогрева (сырое)" },
+       "status": {
+         "name": "Статус",
+         "state": {

@@ -1,4 +1,8 @@
-# Host action bridge running as the desktop user on 172.20.0.1:8787.
+# Host action bridges. Kodi/Transmission media actions (projector, Kodi start/stop/play/sync-library)
+# are served by the ODROID-local bridge on 172.20.0.1:8787 (Kodi and Transmission run on the ODROID).
+# Desktop-only actions (screen lock/unlock, RuTracker browser login, health probe) stay on the PC desktop
+# bridge, reached by name: http://ubuntu-pc.tailbfe8ea.ts.net:8787 (URLs in secrets.yaml).
+# Network-inventory and voice routes also use the ODROID-local bridge.
 
 rest_command:
   host_projector_on:
@@ -13,7 +17,7 @@ rest_command:
     method: POST
     headers:
       X-HA-Host-Token: !secret host_actions_token
-    timeout: 12
+    timeout: 45
 
   host_kodi_start:
     url: !secret host_kodi_start_url
@@ -27,7 +31,21 @@ rest_command:
     method: POST
     headers:
       X-HA-Host-Token: !secret host_actions_token
-    timeout: 12
+    timeout: 45
+
+  host_kodi_text_input:
+    url: !secret host_kodi_text_input_url
+    method: POST
+    headers:
+      X-HA-Host-Token: !secret host_actions_token
+    content_type: "application/json"
+    payload: >-
+      {% if action in ['add', 'cycle'] %}
+        {{ {'action': action, 'char': ' ' if (char | string) == 'space' else (char | string)} | to_json }}
+      {% else %}
+        {{ {'action': action} | to_json }}
+      {% endif %}
+    timeout: 8
 
   host_kodi_text_input:
     url: !secret host_kodi_text_input_url

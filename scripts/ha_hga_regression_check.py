@@ -3,11 +3,11 @@
 # JUnit is created by local pytest in this invocation, never downloaded.
 # ruff: noqa: S314, FBT001, TRY301
 """
-Run copied HGA tests, comparing unchanged failures with the actual Git base.
+Run canonical HGA aliases strictly and compare physical copies with the Git base.
 
 The maintained submodule suite and all local non-HGA suites must pass separately.
-This is not a replacement for ``make test``: that command still exposes every
-failure. Baseline tolerance applies only to unchanged copied tests AND an unchanged,
+Registered aliases run the complete pinned source suite and must pass outright.
+Baseline tolerance applies only to unchanged physical copies AND an unchanged,
 clean source pin. Reports retain every failure; changed inventories fail closed.
 """
 
@@ -86,6 +86,27 @@ def git_bytes(*args: str, cwd: Path = ROOT) -> bytes:
     return subprocess.check_output([git, *args], cwd=cwd, timeout=60)  # noqa: S603
 
 
+def canonical_source_root() -> Path | None:
+    """Validate a registered alias and the exact clean source it would execute."""
+    alias = ROOT / COPIED
+    if not alias.is_symlink():
+        return None
+    source_root = (ROOT / SOURCE).resolve(strict=True)
+    canonical_tests = source_root / COPIED
+    if alias.resolve(strict=True) != canonical_tests or not canonical_tests.is_dir():
+        message = "HGA test alias must target the complete canonical source suite"
+        raise ValueError(message)
+    candidate_pin = git_bytes("rev-parse", f"HEAD:{SOURCE}").decode().strip()
+    loaded_pin = git_bytes("rev-parse", "HEAD", cwd=source_root).decode().strip()
+    source_dirty = git_bytes(
+        "status", "--porcelain", "--untracked-files=normal", cwd=source_root
+    ).strip()
+    if not candidate_pin or candidate_pin != loaded_pin or source_dirty:
+        message = "Canonical HGA tests require the exact clean candidate source pin"
+        raise ValueError(message)
+    return source_root
+
+
 def run_suite(
     tests_root: Path, label: str, reports: Path
 ) -> tuple[int, dict[tuple[str, str], str]]:
@@ -98,8 +119,9 @@ def run_suite(
         result = subprocess.run(  # noqa: S603 - interpreter and repo paths, no shell
             [
                 sys.executable,
-                "-m",
-                "pytest",
+                "-c",
+                # HA installs its httpx2 alias before pytest loads respx/httpx plugins.
+                "import homeassistant; import pytest; raise SystemExit(pytest.main())",
                 "-q",
                 "--import-mode=importlib",
                 "--rootdir",
@@ -129,11 +151,17 @@ def run_suite(
 
 
 def main() -> int:
-    """Run copied tests with strict actual-base comparison."""
+    """Require canonical success or compare unchanged physical copies with base."""
     try:
         reports = ROOT / ".cache/test-results"
         reports.mkdir(parents=True, exist_ok=True)
-        current_exit, current = run_suite(ROOT, "current", reports)
+        canonical_root = canonical_source_root()
+        current_exit, current = run_suite(
+            canonical_root if canonical_root is not None else ROOT, "current", reports
+        )
+        if canonical_root is not None and current_exit != 0:
+            message = "Canonical HGA tests failed; baseline tolerance is not allowed"
+            raise ValueError(message)
         if current_exit == 0:
             sys.stdout.write(f"Copied HGA: {len(current)} results; pytest passed\n")
             return 0

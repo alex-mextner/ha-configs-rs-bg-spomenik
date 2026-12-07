@@ -12,6 +12,8 @@ SIGNAL_SELECTION_UPDATED = f"{DOMAIN}_selection_updated"
 DEFAULT_RUTRACKER_URL = "https://rutracker.org/forum"
 DEFAULT_FEED_URL = "https://feed.rutracker.cc/atom/f/{forum_id}.atom"
 DEFAULT_COOKIES_FILE = "/config/.storage/rutracker.cookies"
+DEFAULT_FLARESOLVERR_URL = ""
+DEFAULT_CREDENTIALS_FILE = "/config/.storage/rutracker.credentials"
 
 DEFAULT_TRANSMISSION_HOST = "172.20.0.1"
 DEFAULT_TRANSMISSION_PORT = 9091

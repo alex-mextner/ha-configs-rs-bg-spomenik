@@ -1,11 +1,11 @@
 # Glances Monitor Package
 # Fetches extended system metrics from local Glances API
-# Glances runs on host: http://172.17.0.1:61208 (Docker bridge gateway)
+# Glances runs on this host (glances.service + drop-in scripts/host/glances.service.d/10-ha-api.conf): http://127.0.0.1:61208 (HA runs on the host network)
 
 sensor:
   - platform: rest
     name: Glances CPU Total
-    resource: http://172.17.0.1:61208/api/4/cpu
+    resource: http://127.0.0.1:61208/api/4/cpu
     value_template: "{{ value_json.total | float(0) | round(1) }}"
     unit_of_measurement: "%"
     scan_interval: 60
@@ -13,7 +13,7 @@ sensor:
 
   - platform: rest
     name: Glances CPU User
-    resource: http://172.17.0.1:61208/api/4/cpu
+    resource: http://127.0.0.1:61208/api/4/cpu
     value_template: "{{ value_json.user | float(0) | round(1) }}"
     unit_of_measurement: "%"
     scan_interval: 60
@@ -21,7 +21,7 @@ sensor:
 
   - platform: rest
     name: Glances CPU System
-    resource: http://172.17.0.1:61208/api/4/cpu
+    resource: http://127.0.0.1:61208/api/4/cpu
     value_template: "{{ value_json.system | float(0) | round(1) }}"
     unit_of_measurement: "%"
     scan_interval: 60
@@ -29,7 +29,7 @@ sensor:
 
   - platform: rest
     name: Glances CPU IOWait
-    resource: http://172.17.0.1:61208/api/4/cpu
+    resource: http://127.0.0.1:61208/api/4/cpu
     value_template: "{{ value_json.iowait | float(0) | round(1) }}"
     unit_of_measurement: "%"
     scan_interval: 60
@@ -37,7 +37,7 @@ sensor:
 
   - platform: rest
     name: Glances Memory Percent
-    resource: http://172.17.0.1:61208/api/4/mem
+    resource: http://127.0.0.1:61208/api/4/mem
     value_template: "{{ value_json.percent | float(0) | round(1) }}"
     unit_of_measurement: "%"
     scan_interval: 60
@@ -45,7 +45,7 @@ sensor:
 
   - platform: rest
     name: Glances Memory Used
-    resource: http://172.17.0.1:61208/api/4/mem
+    resource: http://127.0.0.1:61208/api/4/mem
     value_template: "{{ (value_json.used / 1073741824) | round(1) }}"
     unit_of_measurement: "GiB"
     scan_interval: 60
@@ -53,7 +53,7 @@ sensor:
 
   - platform: rest
     name: Glances Memory Available
-    resource: http://172.17.0.1:61208/api/4/mem
+    resource: http://127.0.0.1:61208/api/4/mem
     value_template: "{{ (value_json.available / 1073741824) | round(1) }}"
     unit_of_measurement: "GiB"
     scan_interval: 60
@@ -61,7 +61,7 @@ sensor:
 
   - platform: rest
     name: Glances Swap Percent
-    resource: http://172.17.0.1:61208/api/4/memswap
+    resource: http://127.0.0.1:61208/api/4/memswap
     value_template: "{{ value_json.percent | float(0) | round(1) }}"
     unit_of_measurement: "%"
     scan_interval: 60
@@ -69,7 +69,7 @@ sensor:
 
   - platform: rest
     name: Glances Load 1m
-    resource: http://172.17.0.1:61208/api/4/load
+    resource: http://127.0.0.1:61208/api/4/load
     value_template: "{{ value_json.min1 | float(0) | round(2) }}"
     unit_of_measurement: ""
     scan_interval: 60
@@ -77,7 +77,7 @@ sensor:
 
   - platform: rest
     name: Glances Load 5m
-    resource: http://172.17.0.1:61208/api/4/load
+    resource: http://127.0.0.1:61208/api/4/load
     value_template: "{{ value_json.min5 | float(0) | round(2) }}"
     unit_of_measurement: ""
     scan_interval: 60
@@ -85,7 +85,7 @@ sensor:
 
   - platform: rest
     name: Glances Load 15m
-    resource: http://172.17.0.1:61208/api/4/load
+    resource: http://127.0.0.1:61208/api/4/load
     value_template: "{{ value_json.min15 | float(0) | round(2) }}"
     unit_of_measurement: ""
     scan_interval: 60
@@ -93,7 +93,7 @@ sensor:
 
   - platform: rest
     name: Glances Processes Running
-    resource: http://172.17.0.1:61208/api/4/processcount
+    resource: http://127.0.0.1:61208/api/4/processcount
     value_template: "{{ value_json.running | int(0) }}"
     unit_of_measurement: ""
     scan_interval: 300
@@ -101,7 +101,7 @@ sensor:
 
   - platform: rest
     name: Glances Processes Total
-    resource: http://172.17.0.1:61208/api/4/processcount
+    resource: http://127.0.0.1:61208/api/4/processcount
     value_template: "{{ value_json.total | int(0) }}"
     unit_of_measurement: ""
     scan_interval: 300

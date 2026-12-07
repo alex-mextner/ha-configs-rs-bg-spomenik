@@ -1,0 +1,6 @@
+# Classify the living-room Haier as an air conditioner in Alice.
+# Names, room, state and capabilities continue to come from the HA entity.
+yandex_smart_home:
+  entity_config:
+    climate.kondei_1:
+      type: devices.types.thermostat.ac

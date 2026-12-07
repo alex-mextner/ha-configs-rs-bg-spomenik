@@ -1,0 +1,13 @@
+# Adaptive kettle cutoff (custom_components/kettle_cutoff, repo alex-mextner/kettle-xiaomi, ticket #12).
+kettle_cutoff:
+  plug: switch.kettle_plug_local
+  power: sensor.kettle_plug_local_moshchnost
+  temperature: sensor.kettle_water_temperature
+  status: sensor.kettle_status
+  target: 75
+  enabled_entity: input_boolean.kettle_cutoff_enabled
+
+input_boolean:
+  kettle_cutoff_enabled:
+    name: Kettle cutoff enabled
+    initial: true

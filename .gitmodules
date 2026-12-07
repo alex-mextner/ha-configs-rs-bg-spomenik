@@ -57,24 +57,27 @@
 [submodule "submodules/ha_creality_ws"]
 	path = submodules/ha_creality_ws
 	url = https://github.com/3dg1luk43/ha_creality_ws
+[submodule "submodules/allow-locked-remote-desktop"]
+	path = submodules/allow-locked-remote-desktop
+	url = https://github.com/jikamens/allow-locked-remote-desktop.git
+[submodule "submodules/ha-tinyprint"]
+	path = submodules/ha-tinyprint
+	url = https://github.com/alex-mextner/ha-tinyprint.git
 [submodule "3d-cli"]
 	path = 3d-cli
 	url = https://github.com/alex-mextner/3d-cli.git
-
+[submodule "submodules/adaptive-plant"]
+	path = submodules/adaptive-plant
+	url = https://github.com/Big-Xan/adaptive_plant.git
 [submodule "submodules/ha-androidtv-remote"]
 	path = submodules/ha-androidtv-remote
 	url = https://github.com/alex-mextner/ha-androidtv-remote.git
 	branch = local/ime-fix
-[submodule "submodules/adaptive-plant"]
-	path = submodules/adaptive-plant
-	url = https://github.com/Big-Xan/adaptive_plant.git
+
 [submodule "submodules/ha-petkit"]
 	path = submodules/ha-petkit
 	url = https://github.com/alex-mextner/ha-petkit.git
 	branch = main
-[submodule "submodules/allow-locked-remote-desktop"]
-	path = submodules/allow-locked-remote-desktop
-	url = https://github.com/jikamens/allow-locked-remote-desktop.git
 [submodule "submodules/dreame-vacuum"]
 	path = submodules/dreame-vacuum
 	url = https://github.com/Tasshack/dreame-vacuum.git
@@ -83,3 +86,20 @@
 	path = submodules/lovelace-xiaomi-vacuum-map-card
 	url = https://github.com/PiotrMachowski/lovelace-xiaomi-vacuum-map-card.git
 	branch = master
+
+[submodule "submodules/tuya-local"]
+	path = submodules/tuya-local
+	url = https://github.com/make-all/tuya-local.git
+
+[submodule "submodules/telegram-voip"]
+	path = submodules/telegram-voip
+	url = https://github.com/Sanji78/telegram_voip.git
+
+[submodule "submodules/aisis-speaker"]
+	path = submodules/aisis-speaker
+	url = https://github.com/aisis-agent/aisis.git
+
+[submodule "submodules/kettle-xiaomi"]
+	path = submodules/kettle-xiaomi
+	url = https://github.com/alex-mextner/kettle-xiaomi.git
+	branch = snapshot/odroid-deployed-20261207

@@ -10,10 +10,10 @@
 # otherwise Alice does not see it. Names and rooms come from here.
 #
 # Devices in Alice:
-#   Ноутбук                  media_player.noutbuk     MA local-audio player (laptop speakers)
+#   Компьютер               media_player.ubuntu_pc   Sendspin player "Ubuntu PC" on ubuntu-pc (sendspin-ubuntu-pc.service), replaces the retired laptop
 #   Телевизор                media_player.gostinaia   MA Chromecast player (the TV's Chromecast)
-#   Музыка на ноутбуке       script.alice_music_laptop     household default (Моя волна)
-#   Моя музыка на ноутбуке   script.alice_my_music_laptop  500 random tracks of the MA library (our likes)
+#   Музыка на компьютере       script.alice_music_laptop     household default (Моя волна)
+#   Моя музыка на компьютере   script.alice_my_music_laptop  500 random tracks of the MA library (our likes)
 #   Музыка на телевизоре     script.alice_music_tv
 #   Моя музыка на телевизоре script.alice_my_music_tv
 #
@@ -42,7 +42,7 @@ script:
       player:
         description: Music Assistant media_player
         required: true
-        example: media_player.noutbuk
+        example: media_player.ubuntu_pc
         selector:
           entity:
             domain: media_player
@@ -73,7 +73,7 @@ script:
   alice_music_resume:
     alias: "Alice: resume or start music"
     description: >-
-      «Алиса, включи ноутбук/телевизор». Resumes the player's MA queue if it has a
+      «Алиса, включи компьютер/телевизор». Resumes the player's MA queue if it has a
       current item; otherwise starts the household default (Моя волна).
     icon: mdi:play-circle
     mode: parallel
@@ -82,7 +82,7 @@ script:
       player:
         description: Music Assistant media_player
         required: true
-        example: media_player.noutbuk
+        example: media_player.ubuntu_pc
         selector:
           entity:
             domain: media_player
@@ -105,25 +105,25 @@ script:
               media_id: library://playlist/7
 
   alice_music_laptop:
-    alias: Музыка на ноутбуке
-    description: "Alice button: household default (Моя волна) on the laptop speakers."
-    icon: mdi:laptop
+    alias: Музыка на компьютере
+    description: "Alice button: household default (Моя волна) on the PC speakers (player Ubuntu PC)."
+    icon: mdi:desktop-tower-monitor
     mode: single
     sequence:
       - action: script.alice_music_play
         data:
-          player: media_player.noutbuk
+          player: media_player.ubuntu_pc
           media_id: library://playlist/7
 
   alice_my_music_laptop:
-    alias: Моя музыка на ноутбуке
-    description: "Alice button: 500 random tracks of the MA library (our likes) on the laptop speakers."
+    alias: Моя музыка на компьютере
+    description: "Alice button: 500 random tracks of the MA library (our likes) on the PC speakers (player Ubuntu PC)."
     icon: mdi:heart
     mode: single
     sequence:
       - action: script.alice_music_play
         data:
-          player: media_player.noutbuk
+          player: media_player.ubuntu_pc
           # MA built-in "500 Random tracks (from library)": the library is our likes.
           media_id: library://playlist/4
 
@@ -151,12 +151,12 @@ script:
 
 yandex_smart_home:
   entity_config:
-    media_player.noutbuk:
-      name: Ноутбук
+    media_player.ubuntu_pc:
+      name: Компьютер
       room: Гостиная
       # MA players have no power feature: "on" means music is playing.
       state_template: >-
-        {%- set s = states('media_player.noutbuk') -%}
+        {%- set s = states('media_player.ubuntu_pc') -%}
         {{ 'unavailable' if s == 'unavailable' else ('on' if s in ['playing', 'buffering'] else 'off') }}
       turn_on:
         # script.turn_on returns at once, so a slow start does not time out in Alice.
@@ -165,18 +165,18 @@ yandex_smart_home:
           entity_id: script.alice_music_resume
         data:
           variables:
-            player: media_player.noutbuk
+            player: media_player.ubuntu_pc
       turn_off:
         action: media_player.media_stop
         target:
-          entity_id: media_player.noutbuk
+          entity_id: media_player.ubuntu_pc
       range:
         min: 0
         max: 100
         precision: 5
 
     media_player.gostinaia:
-      name: Телевизор
+      name: Аудиоплеер гостиной
       room: Гостиная
       state_template: >-
         {%- set s = states('media_player.gostinaia') -%}
@@ -198,10 +198,10 @@ yandex_smart_home:
         precision: 5
 
     script.alice_music_laptop:
-      name: Музыка на ноутбуке
+      name: Музыка на компьютере
       room: Гостиная
     script.alice_my_music_laptop:
-      name: Моя музыка на ноутбуке
+      name: Моя музыка на компьютере
       room: Гостиная
     script.alice_music_tv:
       name: Музыка на телевизоре

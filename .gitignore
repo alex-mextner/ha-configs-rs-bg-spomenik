@@ -43,6 +43,10 @@ www/network-devices/*
 !www/ma-sidebar-sync/
 www/ma-sidebar-sync/*
 !www/ma-sidebar-sync/ma-sidebar-sync.js
+!www/living-room-controls/
+www/living-room-controls/*
+!www/living-room-controls/living-room-controls-card.js
+!www/living-room-controls/README.md
 backups/
 *.log
 *.log.*
@@ -58,6 +62,7 @@ known_devices.yaml
 secrets.yaml
 chatgpt_native.local.json
 .env
+.env.tuya-local
 
 # HACS-managed submodule integrations: custom_components/<domain> is a plain
 # copy of the pinned submodules/<repo>/custom_components/<domain> (not a symlink,
@@ -93,5 +98,32 @@ backups/integration-updates/
 www/vacuum-control/*
 !www/vacuum-control/vacuum-control-card.js
 !www/vacuum-control/vacuum-control-model.js
+
+# Local deployment snapshots, private media and downloaded dependencies.
+*.bak-*
+private-media/
+scripts/host/*.whl
+
+# This integration is deployed from its separately versioned private checkout.
+custom_components/smart_remote_v2
+
+# Source for the local media download cards.
+!www/media-downloads/
+www/media-downloads/*
+!www/media-downloads/media-session-card.js
+!www/community/
+www/community/*
+!www/community/rutracker-results-card/
+www/community/rutracker-results-card/*
+!www/community/rutracker-results-card/rutracker-results-card.js
+
+# Plain integration deployments; their exact sources are Git submodules.
+custom_components/tuya_local/
+custom_components/telegram_voip/
+custom_components/aisis_speaker/
+
+# Kettle sources are pinned in their own repository.
+custom_components/kettle_cutoff/
+custom_components/yunmi_kettle/
 !www/vacuum-control/vacuum-map-geometry.js
 !www/vacuum-control/vacuum-control-settings.js

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -25,19 +26,21 @@ def _load(filename: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+        spec.loader.exec_module(module)
     return module
 
 
 class RpcContracts(unittest.TestCase):
-    """Exercise real request construction with isolated response fixtures."""
+    """Exercise the shared RPC client and JSON sensor with isolated responses."""
 
     def setUp(self) -> None:
-        """Load a fresh helper with its unchanged configured default."""
+        """Load the sensor and its shared Transmission client."""
         self.rpc = _load("transmission_errors.py")
+        self.url = "http://127.0.0.1:9091/transmission/rpc"
 
     def test_invalid_authority_is_rejected_before_network(self) -> None:
-        """Invalid configured schemes and authorities cannot reach urlopen."""
+        """Invalid schemes and authorities remain JSON probe errors."""
         urls = (
             "file:///etc/hosts",
             "ftp://host/rpc",
@@ -48,28 +51,36 @@ class RpcContracts(unittest.TestCase):
         for url in urls:
             with (
                 self.subTest(url=url),
-                patch.object(self.rpc.urllib.request, "urlopen") as opened,
+                patch.dict(os.environ, {"TRANSMISSION_RPC_URL": url}),
+                patch("urllib.request.urlopen") as opened,
+                redirect_stdout(io.StringIO()) as output,
             ):
-                self.rpc.RPC_URL = url
-                with self.assertRaises(ValueError):
-                    self.rpc.rpc("torrent-get")
+                self.assertEqual(self.rpc.main(), 0)
+                record = json.loads(output.getvalue())
+                self.assertFalse(record["ok"])
+                self.assertTrue(record["probe_error"])
+                self.assertEqual(record["errors"], [])
+                self.assertEqual(record["torrents"], [])
                 opened.assert_not_called()
 
     def test_session_negotiation_preserves_request(self) -> None:
-        """A conflict retries the same POST once with its session ID."""
+        """A conflict retries the same POST with its session ID."""
+        client = self.rpc.TransmissionClient(self.url)
         conflict = HTTPError(
-            self.rpc.RPC_URL,
+            self.url,
             409,
             "Conflict",
             {"X-Transmission-Session-Id": "fixture-session"},
             None,
         )
-        with patch.object(self.rpc.urllib.request, "urlopen") as opened:
+        with patch("urllib.request.urlopen") as opened:
             response = opened.return_value
-            response.__enter__.return_value.read.return_value = b'{"result":"success"}'
+            response.__enter__.return_value.read.return_value = (
+                b'{"result":"success","arguments":{"fixture":true}}'
+            )
             opened.side_effect = [conflict, response]
             self.assertEqual(
-                self.rpc.rpc("torrent-get", {"fields": ["id"]}), {"result": "success"}
+                client.rpc("torrent-get", {"fields": ["id"]}), {"fixture": True}
             )
             first, second = (call.args[0] for call in opened.call_args_list)
             self.assertEqual(first.get_method(), "POST")
@@ -84,8 +95,9 @@ class RpcContracts(unittest.TestCase):
             self.assertEqual(opened.call_count, 2)
 
     def test_json_sensor_output_stays_compatible(self) -> None:
-        """Normal torrent errors retain the existing JSON field names and units."""
+        """Torrent errors keep their field names and units in the shared record."""
         data = {
+            "result": "success",
             "arguments": {
                 "torrents": [
                     {
@@ -96,32 +108,43 @@ class RpcContracts(unittest.TestCase):
                         "percentDone": 0.125,
                     }
                 ]
-            }
+            },
         }
         output = io.StringIO()
-        with patch.object(self.rpc, "rpc", return_value=data), redirect_stdout(output):
+        with (
+            patch.dict(os.environ, {"TRANSMISSION_RPC_URL": self.url}),
+            patch("urllib.request.urlopen") as opened,
+            redirect_stdout(output),
+        ):
+            opened.return_value.__enter__.return_value.read.return_value = json.dumps(
+                data
+            ).encode()
             self.assertEqual(self.rpc.main(), 0)
         record = json.loads(output.getvalue())
+        self.assertTrue(record["ok"])
+        self.assertIsNone(record["probe_error"])
         self.assertEqual(record["count"], 1)
         self.assertEqual(record["errors"], record["torrents"])
         self.assertEqual(record["errors"][0]["percent_done"], 12.5)
         self.assertEqual(record["errors"][0]["error_string"], "fixture error")
 
     def test_probe_error_stays_json_data(self) -> None:
-        """An RPC failure remains a zero-exit sensor record."""
+        """An RPC failure remains an explicit zero-exit sensor record."""
         output = io.StringIO()
         with (
-            patch.object(self.rpc, "rpc", side_effect=OSError("fixture failure")),
+            patch.dict(os.environ, {"TRANSMISSION_RPC_URL": self.url}),
+            patch("urllib.request.urlopen", side_effect=OSError("fixture failure")),
             redirect_stdout(output),
         ):
             self.assertEqual(self.rpc.main(), 0)
         self.assertEqual(
             json.loads(output.getvalue()),
             {
+                "ok": False,
                 "count": 0,
                 "errors": [],
                 "torrents": [],
-                "probe_error": "OSError('fixture failure')",
+                "probe_error": "Transmission RPC: fixture failure",
             },
         )
 

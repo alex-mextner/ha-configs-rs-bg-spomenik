@@ -11,6 +11,7 @@ ENTITY_NOTE_VENV := .venv/entity-note
 ENTITY_NOTE_PYTEST := $(ENTITY_NOTE_VENV)/bin/pytest
 HGA_ROOT := submodules/home-generative-agent
 HGA_TESTS := $(HGA_ROOT)/tests/custom_components/home_generative_agent
+# Historical entrypoint: a directory alias of the complete pinned HGA test suite.
 LOCAL_HGA_TESTS := tests/custom_components/home_generative_agent
 PYTEST_ARGS := -q --import-mode=importlib
 TEST_LOG_DIR := .cache/test-results
@@ -99,10 +100,11 @@ test-home-generative-agent: test-home-generative-agent-deps
 	mkdir -p $(TEST_LOG_DIR)
 	cd $(HGA_ROOT) && PYTHONPATH=$(CURDIR)/$(HGA_ROOT) $(CURDIR)/$(PYTEST) $(PYTEST_ARGS) tests/custom_components/home_generative_agent > $(CURDIR)/$(TEST_LOG_DIR)/hga-source.log 2>&1; status=$$?; tail -n 40 $(CURDIR)/$(TEST_LOG_DIR)/hga-source.log; exit $$status
 
-# Keep the strict copied-test diagnostic; do not hide existing failures.
+# Keep the strict historical entrypoint; the alias runs the complete canonical suite.
 test-copied-home-generative-agent: test-home-generative-agent-deps
 	mkdir -p $(TEST_LOG_DIR)
-	cd $(HGA_ROOT) && PYTHONPATH=$(CURDIR)/$(HGA_ROOT) $(CURDIR)/$(PYTEST) $(PYTEST_ARGS) $(CURDIR)/$(LOCAL_HGA_TESTS) > $(CURDIR)/$(TEST_LOG_DIR)/hga-copied.log 2>&1; status=$$?; tail -n 40 $(CURDIR)/$(TEST_LOG_DIR)/hga-copied.log; exit $$status
+	hga_canonical_tests=$$(realpath -e "$(CURDIR)/$(LOCAL_HGA_TESTS)") || exit $$?; \
+	cd $(HGA_ROOT) && PYTHONPATH=$(CURDIR)/$(HGA_ROOT) $(CURDIR)/$(PYTEST) $(PYTEST_ARGS) "$$hga_canonical_tests" > $(CURDIR)/$(TEST_LOG_DIR)/hga-copied.log 2>&1; status=$$?; tail -n 40 $(CURDIR)/$(TEST_LOG_DIR)/hga-copied.log; exit $$status
 
 # Static type checking
 typecheck: devdeps runtimedeps
