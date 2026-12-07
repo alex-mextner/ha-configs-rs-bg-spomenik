@@ -285,7 +285,14 @@ class Router:
             command, dry_run=preview, robots=robots, robot_entity_id=robot_entity_id
         )
         if preview and result.get("ok"):
-            labels = "; ".join(task["label"] for task in result["plan"])
+            actions = {
+                "vacuum_only": "сухая уборка",
+                "vacuum_and_mop": "влажная уборка",
+            }
+            labels = "; ".join(
+                f"{task['label']}, {actions[task['cleaning_mode']]}"
+                for task in result["plan"]
+            )
             result["message"] = f"Проверка: {labels}. Уборка не запущена."
         return result
 

@@ -71,11 +71,20 @@ class QueueIdentityHaTests(unittest.IsolatedAsyncioTestCase):
         router = self.hass.data["vacuum_voice"]
         robots = router.backend.catalog()
         preview = await router.voice(
-            "проверь команду пропылесось кухню",
+            "проверь команду сначала пропылесось кухню затем помой там",
             robots,
             robot_entity_id=self.ids["vacuum"],
         )
         self.assertEqual(preview["status"], "planned")
+        self.assertEqual(
+            [task["cleaning_mode"] for task in preview["plan"]],
+            ["vacuum_only", "vacuum_and_mop"],
+        )
+        self.assertEqual(
+            preview["message"],
+            "Проверка: Борис: Кухня, сухая уборка; "
+            "Борис: Кухня, влажная уборка. Уборка не запущена.",
+        )
         self.assertEqual(self.calls, [])
         self.assertIsNone(router.engine.accepted_queue_id)
         accepted = await router.voice(
