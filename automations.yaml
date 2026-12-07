@@ -272,3 +272,108 @@
     target:
       entity_id: light.studiia_ultra_lampa_socket_1
   mode: single
+- id: voice_guinea_pigs_projector
+  alias: Голос — морские свинки на проекторе
+  description: Фраза «Включи на проекторе морских свинок» запускает script.morskie_svinki_na_proektore.
+  triggers:
+  - trigger: conversation
+    command:
+    - (включи|включай|запусти|покажи|поставь) [на проекторе] морских свинок [на проекторе]
+    - (включи|запусти|покажи|поставь) [на проекторе] [видео [с|про]] морск(их|ие)
+      свин(ок|ки) [на проекторе]
+    - морские свинки на проекторе
+  conditions: []
+  actions:
+  - action: script.turn_on
+    target:
+      entity_id: script.morskie_svinki_na_proektore
+  - set_conversation_response: Включаю морских свинок на проекторе
+  mode: single
+- id: voice_guinea_pigs_next
+  alias: Голос — следующая свинка
+  description: «Следующая свинка» / «следующее видео на проекторе» — следующее видео
+    в очереди Kodi.
+  triggers:
+  - trigger: conversation
+    command:
+    - '[включи|давай|покажи] следующ(ую|ая|ие|их) свин(ку|ка|ки|ок)'
+    - (другую|дальше) свинку
+    - '[включи] следующее видео [на проекторе]'
+  conditions: []
+  actions:
+  - action: script.turn_on
+    target:
+      entity_id: script.sleduiushchaia_svinka
+  - set_conversation_response: Следующая
+  mode: single
+- id: guinea_pigs_show_probe
+  alias: Морские свинки — узнать, что показывает Kodi
+  description: При смене видео в Kodi запрашивает Player.GetItem; результат считает
+    «Морские свинки — счётчик показов».
+  triggers:
+  - trigger: state
+    entity_id: media_player.home
+    attribute: media_title
+  conditions:
+  - condition: template
+    value_template: '{{ trigger.to_state.attributes.media_title | default('''') !=
+      '''' and trigger.to_state.state in [''playing'', ''paused''] }}'
+  actions:
+  - delay: 00:00:02
+  - action: kodi.call_method
+    target:
+      entity_id: media_player.home
+    data:
+      method: Player.GetItem
+      playerid: 1
+      properties:
+      - file
+      - title
+  mode: queued
+  max: 10
+- id: guinea_pigs_show_counter
+  alias: Морские свинки — счётчик показов
+  description: 'Увеличивает «shows: N» в описании элемента todo.morskie_svinki, когда
+    Kodi начинает его видео.'
+  triggers:
+  - trigger: event
+    event_type: kodi_call_method_result
+    event_data:
+      entity_id: media_player.home
+      result_ok: true
+  conditions:
+  - condition: template
+    value_template: '{{ vid | length == 11 }}'
+  actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.morskie_svinki
+    data:
+      status:
+      - needs_action
+      - completed
+    response_variable: pigs
+  - variables:
+      item: '{{ pigs[''todo.morskie_svinki''][''items''] | selectattr(''description'',
+        ''defined'') | selectattr(''description'', ''search'', ''youtube:'' ~ vid)
+        | first | default(none) }}'
+  - condition: template
+    value_template: '{{ item is not none }}'
+  - variables:
+      shows: '{{ (item.description | regex_findall(''shows: *([0-9]+)'') | first |
+        default(0)) | int + 1 }}'
+      new_description: '{% set d = item.description | trim %}{% if d is search(''shows:
+        *[0-9]+'') %}{{ d | regex_replace(''shows: *[0-9]+'', ''shows: '' ~ shows)
+        }}{% else %}{{ d ~ ''\nshows: '' ~ shows }}{% endif %}'
+  - action: todo.update_item
+    target:
+      entity_id: todo.morskie_svinki
+    data:
+      item: '{{ item.uid }}'
+      description: '{{ new_description }}'
+  mode: queued
+  max: 10
+  variables:
+    vid: '{% set f = trigger.event.data.result.item.file | default('''') if trigger.event.data.input.method
+      | default('''') == ''Player.GetItem'' else '''' %}{{ (f | regex_findall(''(?:video_id=|file=|[?&]v=)([A-Za-z0-9_-]{11})'')
+      | first | default('''')) if ''youtube'' in f else '''' }}'
