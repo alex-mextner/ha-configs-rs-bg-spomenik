@@ -1,0 +1,12 @@
+# Managed by debian-tweaks (anton-storage)
+[Unit]
+Description=Check Anton storage SFTP lifecycle
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=120s
+AccuracySec=10s
+Unit=anton-storage-health.service
+
+[Install]
+WantedBy=timers.target

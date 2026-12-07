@@ -1,0 +1,16 @@
+# Managed by debian-tweaks (anton-storage)
+[Unit]
+Description=Anton storage filesystem
+BindsTo=dev-disk-by\x2duuid-8da3f69e\x2d6c2d\x2d4028\x2d8a0e\x2dc344f0922fbb.device
+After=dev-disk-by\x2duuid-8da3f69e\x2d6c2d\x2d4028\x2d8a0e\x2dc344f0922fbb.device
+JobTimeoutSec=30s
+
+[Mount]
+What=/dev/disk/by-uuid/8da3f69e-6c2d-4028-8a0e-c344f0922fbb
+Where=/mnt/storage
+Type=ext4
+Options=rw,noatime,nosuid,nodev,noexec,errors=remount-ro,nofail
+TimeoutSec=30s
+
+[Install]
+WantedBy=dev-disk-by\x2duuid-8da3f69e\x2d6c2d\x2d4028\x2d8a0e\x2dc344f0922fbb.device

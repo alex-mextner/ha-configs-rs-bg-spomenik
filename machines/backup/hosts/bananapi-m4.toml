@@ -8,6 +8,8 @@ paths = [
   "/var/spool/cron",
   "/srv/compose",
   "/home/ultra/.config",
+  # Anton SFTP credentials and private Headscale state; bulk ciphertext stays on his disk.
+  "/home/anton",
   # HyperSummaryBot (logs are in the journal)
   "/srv/hyper-summary-bot/data",
   "/srv/hyper-summary-bot/.env",

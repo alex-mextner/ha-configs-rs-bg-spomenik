@@ -1,0 +1,12 @@
+# Managed by debian-tweaks (anton-storage)
+[Unit]
+Description=Limit Anton userspace tailnet access to SFTP and DNS
+Before=tailscaled-anton.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/anton-storage/loopback-filter.nft
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

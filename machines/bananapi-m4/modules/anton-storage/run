@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Provision the service without formatting or repairing its filesystem.
+source "$(dirname "$0")/../../lib/common.sh" "$@"
+[[ $(hostname) == bananapi-m4 ]] || { echo "Anton storage belongs on bananapi-m4" >&2; exit 2; }
+source_dir=$DT_DIR/anton-storage
+for program in python3 tailscaled nft smartctl smartd; do
+    command -v "$program" >/dev/null || { echo "Missing package command: $program" >&2; exit 2; }
+done
+existing=$(getent group 1002 || true)
+[[ -z $existing || $existing == anton:* ]] || { echo "GID 1002 belongs to another group" >&2; exit 2; }
+existing=$(getent group anton || true)
+[[ -z $existing || $(cut -d: -f3 <<<"$existing") == 1002 ]] || { echo "Anton GID mismatch" >&2; exit 2; }
+if [[ -z $existing ]]; then drift 'create anton group with GID 1002' && groupadd --gid 1002 anton; fi
+existing=$(getent passwd 1002 || true)
+[[ -z $existing || $existing == anton:* ]] || { echo "UID 1002 belongs to another user" >&2; exit 2; }
+existing=$(getent passwd anton || true)
+if [[ -n $existing ]]; then
+    [[ $(cut -d: -f3,4,6 <<<"$existing") == 1002:1002:/home/anton ]] || { echo "Anton identity mismatch" >&2; exit 2; }
+else
+    drift 'create anton with UID/GID 1002' && useradd --uid 1002 --gid 1002 --home-dir /home/anton --create-home --shell /bin/bash anton
+fi
+if [[ ! -d /mnt/storage ]]; then drift 'create /mnt/storage mount point' && install -d -m 555 -o root -g root /mnt/storage; fi
+reload=0
+monitor_changed=0
+if [[ $MODE == install ]] && ! cmp -s "$source_dir/smartd.conf" /etc/smartd.conf; then
+    validation_dir=$(mktemp -d /tmp/anton-smartd-validation.XXXXXX)
+    # One read-only check of the explicitly selected disk. Validation does not
+    # write the running daemon's state/attribute logs or schedule any tests.
+    if ! env -u NOTIFY_SOCKET timeout --signal=TERM --kill-after=5s 30s \
+        smartd --quit=onecheck --configfile="$source_dir/smartd.conf" \
+        --savestates=- --attributelog=- >"$validation_dir/check.log" 2>&1; then
+        cat "$validation_dir/check.log" >&2
+        exit 1
+    fi
+fi
+if ensure_file /etc/smartd.conf 644 root:root <"$source_dir/smartd.conf"; then monitor_changed=1; fi
+if ! systemctl is-enabled -q smartmontools.service; then
+    drift 'enable smartmontools.service' && systemctl enable smartmontools.service
+fi
+if ! systemctl is-active -q smartmontools.service; then
+    drift 'start smartmontools.service' && systemctl start smartmontools.service
+elif [[ $MODE == install && $monitor_changed == 1 ]]; then
+    systemctl reload smartmontools.service
+fi
+if ensure_file /usr/local/libexec/anton-storage-preflight.py 755 root:root <"$source_dir/anton-storage-preflight.py"; then :; fi
+if ensure_file /etc/anton-storage/loopback-filter.nft 644 root:root <"$source_dir/loopback-filter.nft"; then :; fi
+for unit in "$source_dir"/*.service "$source_dir"/*.timer "$source_dir"/*.mount; do
+    if ensure_file "/etc/systemd/system/${unit##*/}" 644 root:root <"$unit"; then reload=1; fi
+done
+if [[ $MODE == install && $reload == 1 ]]; then systemctl daemon-reload; fi
+for unit in mnt-storage.mount anton-storage-sftp.service anton-storage-health.timer anton-storage-network.service tailscaled-anton.service anton-diskbench.timer; do
+    if ! systemctl is-enabled -q "$unit" 2>/dev/null; then drift "enable $unit" && systemctl enable "$unit"; fi
+done
+# A migration/restoration marker suppresses startup until old owner node is off.
+# The installer never creates keys or imports a second copy of a live node.
+if [[ ! -e /run/anton-storage-maintenance ]]; then
+    for unit in anton-storage-network.service anton-storage-health.timer anton-diskbench.timer; do
+        if ! systemctl is-active -q "$unit"; then drift "start $unit" && systemctl start "$unit"; fi
+    done
+    if [[ -f /home/anton/.local/state/ts-owner/tailscaled.state ]] && ! systemctl is-active -q tailscaled-anton.service; then
+        drift 'start tailscaled-anton.service' && systemctl start tailscaled-anton.service
+    fi
+fi
+finish

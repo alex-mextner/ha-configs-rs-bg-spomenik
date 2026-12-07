@@ -140,3 +140,11 @@ One-time steps after a reinstall, in this order:
    gh api -X POST repos/alex-mextner/HyperSummaryBot/actions/runners/registration-token --jq .token |
      ssh ultra@bananapi-m4 'cd debian-tweaks && sudo scripts/register-runner.sh bananapi-hsb'
    ```
+
+## Anton storage
+
+Since 2026-12-07 this board also serves Anton's Toshiba 3 TB disk. The
+`anton-storage` module installs its UUID mount guard, key-only SFTP service,
+isolated Headscale process, and timers. Credentials and node state stay outside
+Git. See [migration and recovery](anton-storage/README.md). This service uses
+about 55 MiB after startup; it does not add a photo stack to this board.

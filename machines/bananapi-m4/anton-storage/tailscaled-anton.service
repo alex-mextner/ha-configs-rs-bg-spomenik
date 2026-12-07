@@ -1,0 +1,26 @@
+# Managed by debian-tweaks (anton-storage)
+[Unit]
+Description=Anton Headscale node in userspace
+Wants=network-online.target
+BindsTo=anton-storage-network.service
+After=network-online.target anton-storage-network.service
+ConditionPathExists=/home/anton/.local/state/ts-owner/tailscaled.state
+ConditionPathExists=!/run/anton-storage-maintenance
+
+[Service]
+Type=exec
+User=anton
+Group=anton
+UMask=0077
+ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --statedir=/home/anton/.local/state/ts-owner --socket=/home/anton/.local/state/ts-owner/tailscaled.sock --port=41643
+Restart=always
+RestartSec=5s
+TimeoutStopSec=30s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/anton/.local/state/ts-owner -/home/anton/.cache
+PrivateTmp=yes
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

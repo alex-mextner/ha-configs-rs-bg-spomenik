@@ -21,7 +21,6 @@ stale: the ODROID holds .39.
 | `modules/media.nix` | Kodi on demand (kodi-gbm on HDMI, X11 build in Xvfb headless), Transmission, Glances |
 | `modules/edge.nix` | cloudflared (remotely managed tunnel), caddy for mextner.com, its GitHub deploy runner |
 | `modules/ultra-timers.nix` | ultra's periodic jobs: PrintOps snapshot, router CLI, Tasks backup pull and drill |
-| `modules/anton.nix` | user `anton` (1002), his userspace tailscaled, `rclone serve sftp /mnt/storage` on 127.0.0.1:2224, his benchmark |
 | `modules/cutover-gate.nix` | first-boot gate: the stacks, timers and backup that touch ultra's data stay off until `/var/lib/odroid-n2plus/data-restored` exists |
 | `modules/secrets.nix`, `secrets/secrets.sops.yaml`, `.sops.yaml` | sops-nix: encrypted secrets and their recipients |
 | `pkgs/uboot-odroid-n2.nix` | mainline U-Boot (`odroid-n2_defconfig`), the BL33 stage |
@@ -194,3 +193,10 @@ sudo nixos-rebuild switch --refresh \
 
 The configuration name differs from the hostname (`odroidn2`), so `#odroid-n2plus` is always required. A rebuild never
 restarts the Compose stacks: a changed overlay or limits file is applied with `docker compose up -d` (reload).
+
+## Anton storage relocation
+
+Since 2026-12-07 Anton's disk, SFTP and private Headscale node run on
+[Banana Pi](../bananapi-m4/anton-storage/README.md). The old `anton.nix` module
+is retained as historical reference and is not imported. Do not restore or
+start its owner node while the Banana Pi instance is running.
