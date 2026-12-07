@@ -13,13 +13,13 @@ Immich v3.4.2 runs on Ubuntu, where CPU and memory are available. PostgreSQL, pr
 
 ## Current storage gate
 
-All three accounts have quota zero. In this pinned release this rejects new uploads while allowing external-library indexing. The existing 1 TB NTFS disk has only 10.38 GB free. No 600 GB cloud backfill or phone upload has been enabled.
+Initial bootstrap applies quota zero. The two human accounts now have a temporary 5 GiB limit each on the verified Ubuntu SSD so phone connection and a small upload can be tested; the display account remains at zero. HTTPS upload, exact-byte download and deletion of unique synthetic test assets passed for both accounts. The existing 1 TB NTFS disk still has only 10.38 GB free until the approved cleanup completes. Full 600 GB cloud backfill is not enabled.
 
 The main source folders contain 3,186 media files and 49,105,815,339 logical bytes: `фотографии` and `фотки`. Originals remain read-only at the filesystem, SMB and container layers. A separate copy is being made to `/mnt/models/family-photos-original-backup-20261207` on Ubuntu. Indexing alone does not make a backup.
 
 After a targeted UAS-to-BOT change, SMART identifies the Seagate ST1000LM035-1RK172 / WKP9VZBN. Current reallocations, pending and offline-uncorrectable sectors are zero, but history includes two uncorrectable read reports, seven CRC errors, four ATA error-log entries and a previous temperature of 64 C. A PASS flag does not clear this history. Copy existing photographs before its full self-test; the completion job records verification and test state.
 
-The complete additional 600 GB archive does not fit on the local 469 GiB SSD either. Do not enable uploads until a sufficiently large target has been approved, verified and backed up. Do not remove old directories, format or remount NTFS writable during a routine deployment. A future upload target needs an explicit missing-mount guard and separate read-only views of the preserved archive.
+The complete additional 600 GB archive does not fit on the local 469 GiB SSD either. Production limits require a sufficiently large, verified target. The user explicitly approved removal of only the top-level `Games` and `Игры` folders on December 7. That separate guarded cleanup waits for the verified archive copy and a successful new extended SMART test. No formatting or NTFS repair is authorized; other directories remain preserved. A future upload target needs an explicit missing-mount guard and separate read-only views of the preserved archive.
 
 ## Private configuration and deployment
 
