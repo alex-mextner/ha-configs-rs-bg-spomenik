@@ -326,6 +326,7 @@ jobs:
                        aac_eld_decode_verified=True, native_to_http_verified=True,
                        relay_process_contract_verified=True, mirror_live_first_frame_verified=True,
                        kodi_rendered_first_frame_verified=True,
+                kodi_inputstream_verified=True,
                        framed_transport_verified=True,
                        mirror_source_timestamps_verified=True,
                        hls_source_timestamps_verified=True,
