@@ -381,10 +381,10 @@ class AirplayBridge:
         )
         if set(payload) != keys:
             reject("invalid_airplay_action")
-        if (
-            operation == "start"
-            and payload["url"] != f"http://127.0.0.1:8798/airplay/{session_id}.ts"
-        ):
+        if operation == "start" and payload["url"] not in {
+            f"http://127.0.0.1:8798/airplay/{session_id}.ts",
+            f"http://127.0.0.1:8798/airplay/{session_id}.flv",
+        }:
             reject("invalid_airplay_url")
         return operation, session_id
 

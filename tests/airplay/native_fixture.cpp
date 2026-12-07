@@ -109,12 +109,15 @@ static int fixture_hls_handover(int argc, char **argv) {
 
 static bool fixture_initial_audio(const std::string &mode) {
     return mode != "late_audio" && mode != "late_eld" &&
-        mode != "video_only" && mode != "video_only_live";
+        mode != "video_only" && mode != "video_only_live" &&
+        mode != "video_only_burst" && mode != "video_only_kodi";
 }
 
 static int fixture_finish(const std::string &mode, bool only_audio, int argc, char **argv) {
     if (mode == "hls_handover") return fixture_hls_handover(argc, argv);
     if (mode == "video_only_live") g_usleep(12000000);
+    if (mode == "video_only_kodi") g_usleep(25000000);
+    if (mode == "video_only_burst") g_usleep(3000000);
     g_usleep(500000);
     if (only_audio && gst_is_initialized()) return 7;
     open_connections = 1;
@@ -123,17 +126,33 @@ static int fixture_finish(const std::string &mode, bool only_audio, int argc, ch
     return 0;
 }
 
+static bool fixture_guard_mode(const std::string &mode, const char *path, int *result) {
+    if (mode == "bootstrap_backpressure")
+        *result = kodi_renderer_fixture_bootstrap();
+    else if (mode == "uri_policy")
+        *result = kodi_uri_policy_fixture(path);
+    else if (mode == "clock_guards")
+        *result = kodi_renderer_fixture_flv_clock();
+    else
+        return false;
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4 && argc != 5) return 2;
     kodi_socket = argv[1];
     use_audio = false;
     use_video = false;
-    if (kodi_renderer_init(argv[1]) != 0) return 3;
-    const std::string mode(argv[3]);
-    if (mode == "bootstrap_backpressure") return kodi_renderer_fixture_bootstrap();
-    if (mode == "uri_policy") return kodi_uri_policy_fixture(argv[2]);
+    std::string mode(argv[3]);
+    const bool framed_flv = mode.rfind("flv_", 0) == 0;
+    if (framed_flv) mode.erase(0, 4);
+    if (kodi_renderer_init(argv[1], framed_flv) != 0) return 3;
+    int guard_result;
+    if (fixture_guard_mode(mode, argv[2], &guard_result)) return guard_result;
     fixture_audio_ct = (mode == "eld" || mode == "late_eld") ? 8 : 4;
     if (mode == "delayed_join") fixture_delay_us = 5000;
+    // Full-HD input follows its real 30 fps cadence; each IDR still bursts into IPC.
+    if (mode == "video_only_burst") fixture_delay_us = 33333;
     unsigned char compression = fixture_audio_ct;
     unsigned short samples_per_frame = compression == 8 ? 480 : 1024;
     bool screen = true, media = false;

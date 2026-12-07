@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "addon_id": "inputstream.ha-airplay",
+  "addon_version": "21.3.7.1",
+  "upstream": "xbmc/inputstream.ffmpegdirect",
+  "debian_version": "21.3.7+ds-2",
+  "source_root": "kodi-inputstream-ffmpegdirect-21.3.7",
+  "archives": [
+    {
+      "name": "kodi-inputstream-ffmpegdirect_21.3.7+ds-2.dsc",
+      "url": "https://deb.debian.org/debian/pool/main/k/kodi-inputstream-ffmpegdirect/kodi-inputstream-ffmpegdirect_21.3.7%2Bds-2.dsc",
+      "bytes": 2480,
+      "sha256": "b8eea2f699b3d8dfa8f21105e6ab08dc4fd1c9f7390c12b96d6b557c38cead68"
+    },
+    {
+      "name": "kodi-inputstream-ffmpegdirect_21.3.7+ds.orig.tar.xz",
+      "url": "https://deb.debian.org/debian/pool/main/k/kodi-inputstream-ffmpegdirect/kodi-inputstream-ffmpegdirect_21.3.7%2Bds.orig.tar.xz",
+      "bytes": 237300,
+      "sha256": "96babc5dad385caf148663c37033d663c14d0d226ef1e5d37ed003eb05d47a46"
+    },
+    {
+      "name": "kodi-inputstream-ffmpegdirect_21.3.7+ds-2.debian.tar.xz",
+      "url": "https://deb.debian.org/debian/pool/main/k/kodi-inputstream-ffmpegdirect/kodi-inputstream-ffmpegdirect_21.3.7%2Bds-2.debian.tar.xz",
+      "bytes": 7840,
+      "sha256": "0688d3966beee2edafe2844f440f92d5f6970047421ffd0d9d82fbb5ea55fb7f"
+    }
+  ],
+  "debian_patches": [
+    "0000-ffmpeg7.patch",
+    "0001-pr320.patch"
+  ],
+  "inspected_after_debian": {
+    "CMakeLists.txt": "138a6ac82e98e00a07a171ece6d7466e046f41c5f378f9c7abe418c261d99a46",
+    "src/StreamManager.cpp": "c4c30234186d3d567ab6013f9b6634d76c6432176382f5cc2aefc3b10cc62feb",
+    "src/stream/FFmpegStream.cpp": "b5331312f5b05ac29cdfc89e6526b72d54d4ea0d20e5cc263fc41b829825b662"
+  },
+  "max_entries": 400,
+  "max_expanded_bytes": 4000000
+}

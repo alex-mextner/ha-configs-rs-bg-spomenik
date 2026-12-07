@@ -4,6 +4,7 @@
 #define HA_KODI_RENDERER_H
 #include <cstdint>
 int kodi_renderer_init(const char *socket_path);
+int kodi_renderer_init(const char *socket_path, bool framed_flv);
 void kodi_renderer_destroy();
 void kodi_renderer_audio_format(unsigned char compression, unsigned short samples);
 int kodi_renderer_video_codec(bool h264);
@@ -28,6 +29,7 @@ void kodi_renderer_hls_cleanup();
 KodiPlaybackInfo kodi_renderer_hls_info();
 #ifdef HA_KODI_FIXTURE
 int kodi_renderer_fixture_bootstrap();
+int kodi_renderer_fixture_flv_clock();
 void kodi_renderer_fixture_pipeline_error();
 #endif
 #endif

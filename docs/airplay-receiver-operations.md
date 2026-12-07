@@ -1,10 +1,12 @@
 # AirPlay receiver into Kodi
 
-The receiver advertises the projector through the pinned UxPlay implementation. Discovery does not call Home Assistant or start Kodi. Actual H.264 screen mirroring creates the native mux pipeline, with received audio converted to AAC-LC while that session is active. An application AirPlay video request creates an encoded H.264/AAC source pipeline instead: HTTP(S) video or HLS is parsed and remuxed to the same local MPEG-TS stream. This path does not decode or encode video on the Odroid.
+The receiver advertises the projector through the pinned UxPlay implementation. Discovery does not call Home Assistant or start Kodi. Actual H.264 screen mirroring creates the native mux pipeline, with received audio converted to AAC-LC while that session is active. An application AirPlay video request creates an encoded H.264/AAC source pipeline instead: HTTP(S) video or HLS is parsed and remuxed to the same local framed FLV stream. This path does not decode or encode video on the Odroid.
 
-The Python service owns one receiver child and accepts its media only over a private Unix sequenced socket. Linux peer credentials must match that exact child PID and service UID. The socket directory is mode 0700 and the socket is mode 0600. Receiver JSON events use protocol 1 and a random 16-hex session identifier. TS packets carry the same identifier, consist of complete 188-byte packets, and are capped at 60160 bytes per message.
+The Python service owns one receiver child and accepts its media only over a private Unix sequenced socket. Linux peer credentials must match that exact child PID and service UID. The socket directory is mode 0700 and the socket is mode 0600. Receiver JSON events use protocol 1 and a random 16-hex session identifier. Media packets carry the same identifier and are capped at 60160 bytes per message. Production uses explicitly typed FLV fragments; the relay reconstructs complete header/tag records before publishing them. Explicit legacy TS sessions retain the 188-byte packet contract.
 
-Only the first validated TS packet permits an authenticated start at the matching local host-action adapter. The endpoint must return promptly with accepted or pending; projector readiness and Kodi delivery happen in its normal media-intent worker. The only playable URL is `http://127.0.0.1:8798/airplay/<session>.ts`.
+Only complete AVC codec configuration plus a complete actual IDR permits an authenticated start at the matching local host-action adapter. The endpoint returns promptly with accepted or pending; projector readiness and Kodi delivery happen in its normal media-intent worker. Production's admitted media identity is `http://127.0.0.1:8798/airplay/<session>.flv`; an explicitly declared legacy TS session uses `.ts`. The extensions are not aliases. Kodi opens the matching local `.m3u` metadata endpoint, whose single entry sets `isrealtimestream=true` and the exact container MIME. Playback proof, controls and cleanup still require the underlying media identity. Metadata reads cannot acquire ownership or start media.
+
+The framed stream carries each original H.264 access unit with its own decode and presentation time, at one-millisecond wire precision. During source silence, HTTP inserts bounded `onReceiverClock` AMF data tags every 100 ms between complete records. They contain actual receiver timing, create no video/audio samples, are not retained, and stop at source EOF. They keep the stock Kodi demux loop returning while a sender holds one still picture. Actual rendered pixels, original frame hashes and timestamp regressions remain mandatory CI gates; codec metadata alone is insufficient.
 
 ## Playback ownership
 
@@ -18,9 +20,9 @@ A failed stop never revokes or terminates the receiver again. The relay initiall
 
 The default media buffer is 8 MiB, with at most two loopback streaming clients and eight HTTP handlers in total. Each request-line or header socket read has an eight-second inactivity timeout before dispatch; this is not a total deadline for a peer that keeps sending bytes. Requests must use the exact loopback Host header. Health diagnostics contain state, buffer size, whether a join point is retained, and cancellation counts; they never publish a session nonce or stream URL. A client that falls behind the retained continuous stream is disconnected. There is no unbounded queue or media file accumulation.
 
-A new HTTP subscription starts at the newest retained actual H.264 IDR random-access point, prefixed by its CRC-checked PAT/PMT program tables. The index holds at most 128 points and discards entries with evicted media. If no decodable point remains, the subscription waits at most four seconds for a new one and otherwise returns unavailable; it does not serve a middle-of-GOP tail. This bounds replay delay to the sender's retained GOP rather than the entire warm-up buffer. Both streaming slots are reserved before this wait. A sender that provides no new IDR after the only retained IDR was evicted cannot be joined by this bounded copy-only path; compatibility with the actual phone requires the separate target test.
+A new HTTP subscription starts at the newest retained actual H.264 IDR, prefixed by its matching FLV header and codec configuration snapshot. Only one bounded configuration snapshot is retained; later codec changes cannot relabel an older GOP. Explicit legacy TS uses its CRC-checked PAT/PMT index. If no decodable point remains, the subscription waits at most four seconds for a new one and otherwise returns unavailable; it never serves a middle-of-GOP tail. Both streaming slots are reserved before this wait. A sender that provides no new IDR after the only retained IDR was evicted cannot be joined by this bounded copy-only path; compatibility with the actual phone requires separate target acceptance.
 
-For application video, the native source holds its validated first media in preroll while the projector and Kodi become ready. Only a real HTTP GET that receives the initial decodable TS sends the private matching-session subscription receipt. HEAD and health probes have no playback effect. The first subscriber receives the complete retained mux prefix, including audio before the first H.264 random-access packet; later reconnects use the regular GOP join. If that prefix was evicted, the first join fails explicitly. The source then continues with clock-paced output, preserving the start of short clips during projector warm-up. This handshake is explicitly requested by the native application-video session; legacy mirroring receives no feedback packets. A failed receipt cancels the owning session with a safe diagnostic instead of leaving the source paused indefinitely. Native readiness has a bounded 150-second deadline covering the host's 120-second activation window and local readiness.
+For application video, the native source holds its validated first media in preroll while the projector and Kodi become ready. Only a real HTTP GET that receives the initial complete decodable media sends the private matching-session subscription receipt. HEAD and health probes have no playback effect. The first subscriber receives the complete retained mux prefix, including audio before the first H.264 keyframe; later reconnects use the regular GOP join. If that prefix was evicted, the first join fails explicitly. The source then continues with clock-paced output, preserving the start of short clips during projector warm-up. This handshake is explicitly requested by the native application-video session; legacy mirroring receives no feedback packets. A failed receipt cancels the owning session with a safe diagnostic instead of leaving the source paused indefinitely. Native readiness has a bounded 150-second deadline covering the host's 120-second activation window and local readiness.
 
 ## Installation closure
 
@@ -45,7 +47,7 @@ The stable MAC belongs only in the private target configuration, not in public e
 
 Do not put the token in git, command-line arguments or logs. The systemd unit creates its runtime directory and keeps the GStreamer registry there, so discovery does not require writable program or home directories.
 
-Native runtime dependencies are those recorded by the ARM64 build's ELF and GStreamer plugin receipts. The application-video closure includes encoded URI parsing, HTTP source, HLS/MP4/TS demuxers and TLS support, as well as the mirror audio and TS mux plugins. The build checks the URI source's parse-streams capability and records actual plugin hashes, linked libraries and installed package versions. Install the missing runtime packages after checking the target package transaction; GIO TLS modules and the CA trust store are explicit dependencies. Building a binary alone does not make this closure complete.
+Native runtime dependencies are those recorded by the ARM64 build's ELF and GStreamer plugin receipts. The application-video closure includes encoded URI parsing, HTTP source, HLS/MP4/TS demuxers and TLS support, as well as the mirror audio, framed FLV mux and legacy TS mux plugins. The build checks the URI source's parse-streams capability and records actual plugin hashes, linked libraries and installed package versions. Install the missing runtime packages after checking the target package transaction; GIO TLS modules and the CA trust store are explicit dependencies. Building a binary alone does not make this closure complete.
 
 The URI renderer requires GLib's local VFS backend in its service environment.
 It rejects alternate VFS backends before source fetch and logs
@@ -183,7 +185,9 @@ The systemd unit uses `PrivateTmp`; while the service is running, its exact log
 can be read through `/proc/<MainPID>/root/tmp/...` by the operator. Journald also
 receives the same safe progress. Temporary logs are not permanent storage.
 
-Host-action replies log the operation, validated status and success flag, without private tokens or stream identifiers. Stream diagnostics distinguish a successful join, missing random access, eviction of the last retained keyframe, failed native subscription receipt, and bytes served before disconnect. These stages separate Kodi admission or joining failures from native source/mux errors.
+Host-action replies log the operation, validated status and success flag, without private tokens or stream identifiers. Terminal host revocation and private IPC closure have separate fixed reason diagnostics, so a host playback timeout can be distinguished from a native peer disconnect. IPC diagnostics include only a fixed reason and numeric errno, never packet contents. Stream diagnostics distinguish a successful join, missing random access, eviction of the last retained keyframe, failed native subscription receipt, and bytes served before disconnect. These stages separate Kodi admission or joining failures from native source/mux errors.
+
+Native transport diagnostics report a temporary wait, recovery or terminal send failure with fixed packet types, numeric errno, byte count and elapsed time. Media diagnostics identify the static video/audio source role, typed GStreamer flow result, queue admission failure and negotiated dimensions. They do not print GStreamer free-form debug strings or remote media URLs. A generic appsrc stream error alone is insufficient to identify the transport or codec cause.
 
 CI source preparation, dependency recording and packaging also create private
 per-run logs automatically. The delivery retains the source, runtime-closure and
@@ -210,8 +214,53 @@ installed with the matching media-owner adapter before enabling this service.
 
 ## Evidence and limits
 
-`test-airplay-relay.yml` runs the actual isolated Python process against private IPC, loopback HTTP and an authenticated host-action test server. It covers zero wake on discovery or metadata alone; first-TS start; malformed/stale packets; cancellation during an in-flight start; pause/resume and old-session end; receiver-only cancellation; bounded memory buffers and release on end. Failure controls exercise unavailable host actions, bounded stop retries, uncertain cancellation, stale negative responses, invalid HTTP status lines, malformed JSON outcomes, nonce-free health, header timeouts, bounded handler allocation and loopback Host validation. Application-video regressions additionally cover matching-session readiness, metadata-only HEAD, no feedback to mirroring peers, observable cancellation when the feedback path fails, seek replacement while old cancellation is in flight, and final TS drain at natural EOF.
+`test-airplay-relay.yml` runs the actual isolated Python process against private IPC, loopback HTTP and an authenticated host-action test server. It covers zero wake on discovery or metadata alone; first-media start; malformed/stale packets; cancellation during an in-flight start; pause/resume and old-session end; receiver-only cancellation; bounded memory buffers and release on end. Failure controls exercise unavailable host actions, bounded stop retries, uncertain cancellation, stale negative responses, invalid HTTP status lines, malformed JSON outcomes, nonce-free health, header timeouts, bounded handler allocation and loopback Host validation. Application-video regressions additionally cover matching-session readiness, metadata-only HEAD, no feedback to mirroring peers, observable cancellation when the feedback path fails, seek replacement while old cancellation is in flight, and complete final-media drain at natural EOF.
 
 The ARM64 workflow executes the actual C++ callbacks through the isolated Python relay, authenticated private IPC and its real HTTP stream. Independent FFmpeg probing verifies both H.264/AAC-LC and the AAC-ELD input path, decoded video/audio frames and A/V start alignment. Its audio-only case makes no host-action requests. A silent mirror case keeps the native sender open for twelve seconds and requires a real HTTP decoder to produce its first frame before sender EOF, so finite-file probing cannot hide a live startup failure. Application-video fixtures exercise the encoded URI path, delayed HTTP attachment, pause/resume, seek and natural EOF through the real relay. The same artifact job also runs the isolated relay process-boundary suite; both layers must pass before its receipt is marked verified. Real-phone acceptance on the installed target remains a separate requirement.
 
+The same isolated ARM64 job also runs the deployed Kodi 21 package under Xvfb with software rendering and a fresh dedicated profile. A silent fixture sends exactly one colored IDR and keeps its source open for 25 seconds. Within the existing 20-second proof window, the test requires the real matching `Player.GetItem` and `Player.GetProperties` response and independently captured framebuffer pixels containing all four source colors. No second media player, extra source frame or source EOF can satisfy that proof. Its `kodi-render-proof.json` records observed metadata, source liveness and the rendered frame hash; it remains CI evidence, separate from the actual phone/projector check.
+
 This path supports AirPlay screen mirroring with H.264 video and AAC audio, plus compatible application video delivered as HTTP(S) media or HLS with H.264/AAC. It does not implement Apple TV DRM, protected streaming-service playback, HEVC conversion or arbitrary unsupported codecs. Actual application compatibility depends on the sender's AirPlay request and unprotected source media; physical iPhone/projector acceptance is recorded separately from CI. YouTube phone casting uses the separate YouTube Lounge/DIAL integration.
+
+The framed path also requires `mirror-timestamps-proof.json` and `hls-timestamps-proof.json`. They retain the two original mirror pictures separated by 850 ms and a reordered URI source with signed composition offsets, respectively. Actual decoded picture hashes and actual frame PTS are checked; guessed timestamps and advancing metadata clocks cannot satisfy those gates. `framed_transport_verified`, `mirror_source_timestamps_verified` and `hls_source_timestamps_verified` are set only after the corresponding actual tests and the entire native/relay suite pass.
+
+
+### Private Kodi inputstream for sparse AirPlay media
+
+Framed sessions select `inputstream.ha-airplay` version `21.3.7.1` through the
+session M3U. This separate addon derives from the pinned Debian
+`kodi-inputstream-ffmpegdirect` `21.3.7+ds-2` source and compatibility patches.
+It accepts only `http://127.0.0.1:8798/airplay/<16-lowercase-hex>.flv` with the
+FLV MIME type. Ordinary Kodi playback and the stock FFmpegDirect addon are
+unchanged. The private addon has no background service, proxy, catchup mode,
+or timeshift/disk buffer.
+
+The consumer disables video frame-rate estimation for this interactive stream.
+A still screen may contain only one real picture, so additional video samples
+cannot be required during startup. Genuine receiver-clock DATA packets remain
+readable and return an empty demux packet before media-position accounting.
+They neither become selectable tracks nor alter original audio/video PTS.
+This addresses both the initial FLV probe and the synchronous player read loop;
+it does not fabricate pictures, audio, source timestamps or source EOF.
+
+The hosted ARM64 workflow builds the addon against the same Kodi 21.2 SDK and
+system FFmpeg ABI, publishes complete source/build receipts and loader closure,
+and requires the exact compiled library to be absent before Player.Open and
+mapped in the dedicated Kodi process during the unchanged one-picture,
+20-second RGB proof. `kodi_inputstream_verified` is set only after that actual
+proof and the full native/relay gates pass. Failed prototypes remain
+non-deployable; phone acceptance is recorded separately.
+
+Activation additionally installs the sealed addon directory under
+`/home/ultra/.kodi/addons/inputstream.ha-airplay`. The previous four-file helper
+is insufficient for this expanded scope. The reviewed rollout must preserve
+all other addons and database/settings files, require a fresh OFF/idle state,
+and validate the actual addon discovery/enabling contract without starting
+Kodi solely for installation. No addon or service is installed by these docs.
+
+Kodi may show its localized first-discovery prompt for a manually installed addon.
+The host and real-Kodi fixture share a bounded handler for that exact private-addon
+prompt: verify the dialog, localized heading/question and exact addon name, refresh
+power and lease authority, then use Back to close it before the normal enable API.
+Unrelated dialogs are left untouched. Enablement still requires verified readback
+before the exact session can be opened; this is not a general UI-dismissal routine.

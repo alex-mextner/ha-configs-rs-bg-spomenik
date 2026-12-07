@@ -64,22 +64,29 @@ configuration; CT8 uses the actual AirPlay AAC-ELD configuration `f8e85000`
 and 480-sample frames. The fixture proves this ELD input really decodes before
 claiming output AAC-LC support.
 
-[`mpegtsmux`](https://gstreamer.freedesktop.org/documentation/mpegtsmux/mpegtsmux.html)
-produces one MPEG-TS timeline. `h264parse config-interval=-1` repeats SPS/PPS at
-IDR frames, and PAT/PMT repeat every 9,000 ticks of the muxer's 90 kHz clock.
-The output pad marks only actual IDR access units as random-access points;
-non-IDR I-frames remain in the stream but cannot replace a decoder join point.
-This lets a bounded relay retain or join useful media without needing the
-receiver's first packet forever. There is no video decoder, display sink,
-ALSA/Pulse output or global volume control in this pipeline.
+The production `-kodi` path selects framed FLV output. H.264 access units are
+copied in AVC framing and AAC uses its actual codec configuration. Each FLV tag
+carries an explicit decode timestamp and signed composition offset; timestamp
+precision on this wire is one millisecond. No extra picture or audio sample is
+created to release a still frame. The legacy MPEG-TS fixture path remains
+available for its existing protocol regressions.
+
+Only an actual H.264 IDR access unit can become a decoder join point. The relay
+binds its codec configuration snapshot to that complete keyframe. Non-IDR
+I-frames remain media but cannot replace a join point. There is no video decoder,
+display sink, ALSA/Pulse output or global volume control in the native pipeline.
 
 Input buffers are limited to two MiB, cached parameter sets to 64 KiB each,
-and appsrc queue admission is bounded. A slow or disconnected IPC consumer
-closes the native transport; it cannot accumulate an unbounded output queue.
-The owning supervisor is responsible for a controlled receiver restart after
-an IPC failure. An ordinary session end does not require a receiver restart.
+and appsrc queue admission is bounded. Each current mux sample, including all
+its datagrams, has one two-second delivery deadline. A temporarily unwritable
+private socket is polled in intervals of at most 100 milliseconds without
+dropping media or adding another output queue. Disconnects and expired deadlines
+close the transport. The owning supervisor then controls receiver restart;
+an ordinary session end does not require a restart. Cancelling an output
+interrupts its data wait within one poll interval; the final END control
+message can separately use its own bounded two-second delivery window.
 
-Repeated H.264 negotiation preserves the live video state. The bounded audio branch is prepared only after accepted video, with inactive mux pads ignored; an initial AAC-LC or AAC-ELD format arriving later therefore keeps the same video session and source clock. Replacing an already known audio format may still require a new session. Video-only and audio-only behavior are tested separately.
+Repeated H.264 negotiation preserves the live video state. The bounded audio branch is prepared only after accepted video; its FLV mux input is attached only when real encoded AAC and configuration are available. An initial AAC-LC or AAC-ELD format arriving later therefore keeps the same video session and source clock. Replacing an already known audio format may still require a new session. Video-only and audio-only behavior are tested separately.
 
 A native pipeline ERROR ends its output once. The next upstream video callback tears down the failed pipeline outside the streaming thread, retains negotiated parameter sets and waits for the next real IDR before creating a new session. Recovery permits at most two replacement pipelines per physical connection. A third failure closes the private transport and leaves restart/backoff to the supervisor; no later IDR creates a pipeline on that closed transport. The counter resets only at connection end or a new authenticated transport initialization. Recovery does not pretend that a previously failed output continued uninterrupted. The CI-only failure entry posts an actual GStreamer bus ERROR and is absent from the production receiver target.
 
@@ -110,8 +117,9 @@ protocol, allow an optional process name, handle incomplete cached playlists,
 and return an error for missing playlist state instead of asserting.
 
 The lazy URI pipeline uses urisourcebin with parse-streams=true, encoded H.264
-and AAC-LC parsers, and the same MPEG-TS/private socket output. It preserves
-the source PTS/DTS, including reordered B-frames. It instantiates no URI media
+and AAC-LC parsers, and the same framed FLV/private socket output. It preserves
+the source PTS/DTS, including reordered B-frames, within the one-millisecond
+wire precision. It instantiates no URI media
 decoder or display/audio sink. Parsed H.265, unsupported audio, audio-only
 sources and sources without actual video cannot acquire a media lease.
 Network sources must use HTTP or HTTPS; file and other URI schemes do not
@@ -131,27 +139,27 @@ The isolated guard fixture uses only its own generated file to verify all file
 scheme case variants, resource/custom schemes, repeated initialization and
 ordinary path reads; it sends no malformed network requests.
 
-The retained startup prefix has a single two-second IPC backpressure budget.
-A briefly descheduled healthy reader can resume without losing that prefix;
-a stalled reader cannot hold the sender indefinitely. Cancellation is checked
-within 100 milliseconds while waiting for a writable socket. Normal live mirror
-packets still use nonblocking delivery. Consecutive physical mirror connections
-receive independent finite pipeline-recovery budgets.
+The retained startup prefix shares the bounded IPC delivery policy used for
+ordinary live mirror output. A briefly descheduled healthy reader can resume
+without losing media; a stalled reader cannot hold the sender indefinitely.
+Consecutive physical mirror connections receive independent finite
+pipeline-recovery budgets.
 
-A URI output starts PAUSED. Its bootstrap retains at most two MiB until PAT,
-PMT and an H.264 random-access PES are present and the H.264 parser has
-confirmed a real IDR and dimensions. A tables-only or audio-first preroll may
-briefly run the paced mux to complete this bounded prefix, then returns to
-PAUSED. The relay retains the complete prefix for the first URI subscriber,
-including audio preceding the video RAP. Ordinary mirror/reconnect joins
-still use a recent decoder entry point.
+A URI output starts PAUSED. Its bootstrap retains at most two MiB until a
+complete codec configuration and actual keyframe are available and the H.264
+parser has confirmed dimensions. A file header or audio-first preroll alone
+cannot dispatch playback or wait for subscription. The paced mux may briefly
+run to complete that bounded prefix before returning to PAUSED. The relay
+retains the complete prefix for the first URI subscriber, including audio
+preceding the video. Ordinary mirror/reconnect joins use the latest retained
+keyframe with its corresponding configuration.
 
 START carries await_subscriber:true only for URI output. The active URI
 worker accepts only this bounded, exact, nonce-scoped reverse datagram:
 
     J{"protocol":1,"event":"subscribed","session":"<16 lowercase hex>"}
 
-The relay sends it after a real GET has received the initial TS bytes.
+The relay sends it after a real GET has received the initial complete media bytes.
 HEAD, discovery, pairing and mirror playback send no acknowledgement.
 Until that acknowledgement the source clock stays paused, so a short file
 cannot finish during projector warmup. The wait expires after 150 seconds, covering the host activation budget
@@ -160,7 +168,7 @@ idle. Invalid and stale acknowledgements cannot release a newer session.
 
 Rate zero freezes the pipeline and reported position; rate one resumes only
 after subscription. A seek rebuilds the encoded pipeline at the requested
-position with a fresh nonce, discarding the old TS timeline. Its initial
+position with a fresh nonce, discarding the old media timeline. Its initial
 zero-position preroll is suppressed. Preroll is sent once even though
 appsink returns that buffer again after resuming. Unknown duration is zero,
 and not-ready position is -1; only a terminal source reports duration -1
@@ -196,21 +204,49 @@ written as 16 lowercase hexadecimal characters in control messages.
 | Datagram | Content |
 |---|---|
 | `J` + JSON | `{"event":"idle","protocol":1}` before any media. |
-| `J` + JSON start | `event`, `protocol:1`, `session`, `video_codec:"h264"`, `audio_codec:"aac"` or `"none"`, `audio_input_ct:4`, `8` or `0`, and `await_subscriber` (true only for URI video). |
-| `T` + binary | Eight-byte big-endian session identifier followed by 188-byte MPEG-TS packets. |
+| `J` + JSON start | `event`, `protocol:1`, `session`, `video_codec:"h264"`, `audio_codec:"aac"` or `"none"`, `audio_input_ct:4`, `8` or `0`, `container:"flv"` (absent means legacy MPEG-TS), and `await_subscriber` (true only for URI video). |
+| `T` + binary | Eight-byte big-endian session identifier followed by legacy 188-byte MPEG-TS packets. |
+| `F` + binary | Eight-byte big-endian session identifier followed by bounded fragments of FLV header/tag records. |
 | `J` + JSON control | `event:"pause"`, `"resume"`, `"end"` or URI-only `"eof"`, `protocol:1` and the exact `session`. |
 
 The START audio fields describe the format known when START was sent. A later supported audio negotiation may add AAC to that same session without changing its identifier.
 
-A `T` payload contains at most 60,160 bytes of media, for a maximum datagram
-size of 60,169 bytes. Every transport packet must have the MPEG-TS sync byte and
-no transport-error flag. START is emitted immediately before the first validated
-TS output, after parser-confirmed video readiness. A header-shaped NAL or audio
-packet alone cannot emit START. END is emitted at most once for a started session.
+A media payload contains at most 60,160 bytes, for a maximum datagram size of
+60,169 bytes. The immutable session format must agree with every packet tag.
+For legacy TS, each packet has the sync byte and no transport-error flag. For
+FLV, the relay reconstructs and bounds complete header/tag records, checks tag
+sizes and PreviousTagSize, and only then publishes them. Codec configuration
+alone cannot acquire a host lease: complete AVC configuration plus an actual
+complete IDR is required. END is emitted at most once for a started session.
 
-The separately owned relay serves only a nonce-bound loopback URL of the form
-`http://127.0.0.1:8798/airplay/<session>.ts`. That URL is an immutable media
-identity; it is not a general remote URL admission path.
+The relay serves one nonce-bound loopback media identity:
+`http://127.0.0.1:8798/airplay/<session>.flv` for framed output, or the legacy
+`.ts` endpoint for an explicit TS session. An extension alias is rejected on
+both GET and HEAD. Host admission, observation and cleanup retain that exact
+underlying identity; a `.m3u` playlist cannot itself acquire ownership.
+
+Kodi delivery opens the same nonce's finite `.m3u` endpoint. Its single entry
+sets `isrealtimestream=true` and the actual format's MIME (`video/x-flv` or
+`video/mp2t`). Metadata GET/HEAD never subscribe, acknowledge readiness or wake
+the projector. Retired nonces return 404. Stock Kodi still performs an initial
+format/stream probe for FLV, so the actual single-frame render test remains a
+required gate rather than relying on the item property alone.
+
+With no new framed media, an active HTTP subscription emits one valid AMF
+`onReceiverClock` data tag after a 100 ms empty read. Its values are actual
+monotonic receiver elapsed time and the last native tag timestamp. These are
+transport metadata, not source video/audio. Each is inserted only between
+complete FLV records, is not retained in the media buffer, and ends at source
+EOF or cancellation. It lets the stock demuxer return data packets while the
+sender's picture remains still, so Kodi can process playback control messages.
+The single-AU RGB and original-picture timestamp tests must verify that this
+mechanism neither fabricates media nor changes presentation times.
+
+Both formats retain the same two streaming-reader slots. Legacy TS emits only
+its standard null packet after a four-second empty read. A successful idle
+write preserves a legal request-side TCP half-close; a failed write releases
+the closed reader. Neither idle mechanism changes retained source bytes,
+source EOF, session ownership or the admission deadline.
 
 ## Power and ownership
 
@@ -259,3 +295,44 @@ H264 B-frames plus AAC, a direct MP4 and HTTP master playlist, longer-than-clip
 subscriber delay, complete decoded frame hashes, pause/resume, seek to a fresh
 nonce, explicit stop, audio-leading bootstrap, and late mirror teardown. These
 new checks are CI gates; the earlier run above is not evidence that they passed.
+
+
+### Private Kodi inputstream for sparse AirPlay media
+
+Framed sessions select `inputstream.ha-airplay` version `21.3.7.1` through the
+session M3U. This separate addon derives from the pinned Debian
+`kodi-inputstream-ffmpegdirect` `21.3.7+ds-2` source and compatibility patches.
+It accepts only `http://127.0.0.1:8798/airplay/<16-lowercase-hex>.flv` with the
+FLV MIME type. Ordinary Kodi playback and the stock FFmpegDirect addon are
+unchanged. The private addon has no background service, proxy, catchup mode,
+or timeshift/disk buffer.
+
+The consumer disables video frame-rate estimation for this interactive stream.
+A still screen may contain only one real picture, so additional video samples
+cannot be required during startup. Genuine receiver-clock DATA packets remain
+readable and return an empty demux packet before media-position accounting.
+They neither become selectable tracks nor alter original audio/video PTS.
+This addresses both the initial FLV probe and the synchronous player read loop;
+it does not fabricate pictures, audio, source timestamps or source EOF.
+
+The hosted ARM64 workflow builds the addon against the same Kodi 21.2 SDK and
+system FFmpeg ABI, publishes complete source/build receipts and loader closure,
+and requires the exact compiled library to be absent before Player.Open and
+mapped in the dedicated Kodi process during the unchanged one-picture,
+20-second RGB proof. `kodi_inputstream_verified` is set only after that actual
+proof and the full native/relay gates pass. Failed prototypes remain
+non-deployable; phone acceptance is recorded separately.
+
+Activation additionally installs the sealed addon directory under
+`/home/ultra/.kodi/addons/inputstream.ha-airplay`. The previous four-file helper
+is insufficient for this expanded scope. The reviewed rollout must preserve
+all other addons and database/settings files, require a fresh OFF/idle state,
+and validate the actual addon discovery/enabling contract without starting
+Kodi solely for installation. No addon or service is installed by these docs.
+
+Kodi may show its localized first-discovery prompt for a manually installed addon.
+The host and real-Kodi fixture share a bounded handler for that exact private-addon
+prompt: verify the dialog, localized heading/question and exact addon name, refresh
+power and lease authority, then use Back to close it before the normal enable API.
+Unrelated dialogs are left untouched. Enablement still requires verified readback
+before the exact session can be opened; this is not a general UI-dismissal routine.

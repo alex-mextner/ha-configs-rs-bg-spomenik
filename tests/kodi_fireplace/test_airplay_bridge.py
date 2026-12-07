@@ -158,6 +158,15 @@ class AirplayBridgeTests(unittest.TestCase):
         self.assertEqual(self.act("start")["status"], "playing")
         self.assertEqual(self.factories, 1)
 
+    def test_framed_transport_is_admitted_without_a_url_alias(self) -> None:
+        payload = self.payload("start")
+        payload["url"] = payload["url"].removesuffix(".ts") + ".flv"
+        self.assertEqual(self.adapter.action(payload)["status"], "pending")
+        self.assertEqual(self.calls("reserve"), [("reserve", A, payload["url"])])
+        self.run_jobs()
+        self.assertEqual(self.act("status")["status"], "playing")
+        self.assertEqual(len(self.calls("activate")), 1)
+
     def test_stop_before_worker_fences_activation_before_async_cleanup(self) -> None:
         self.act("start")
         self.act("stop")
