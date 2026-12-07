@@ -13,6 +13,14 @@ const trOptional = (value) => {
   return ["", "unknown", "unavailable", "none", "None"].includes(text) ? "" : text;
 };
 
+const trAddResponse = (value) => {
+  const response = value?.response ?? value?.service_response ?? value;
+  if (response?.ok !== true) {
+    throw new Error(response?.error || "Transmission не подтвердил добавление.");
+  }
+  return response;
+};
+
 class RuTrackerResultsCard extends HTMLElement {
   setConfig(config) {
     this.config = {
@@ -202,13 +210,14 @@ class RuTrackerResultsCard extends HTMLElement {
         data.paused = false;
       }
       const response = await this._hass.callService(domain, service, data, undefined, true, wantsResponse);
-      if (wantsResponse && response?.ok === false) {
-        this._feedback = { id, kind: "error", message: response.error || "Transmission rejected the torrent." };
-      } else {
-        const title = response?.title || this._resultTitle(id);
+      if (wantsResponse) {
+        const added = trAddResponse(response);
+        const title = added.title || this._resultTitle(id);
         this._feedback = { id, kind: "ok", message: title ? `Добавлено: ${title}` : "Добавлено в Transmission." };
-        window.dispatchEvent(new CustomEvent("transmission-refresh"));
+      } else {
+        this._feedback = { id, kind: "info", message: "Запрос отправлен в Transmission." };
       }
+      window.dispatchEvent(new CustomEvent("transmission-refresh"));
     } catch (error) {
       this._feedback = { id, kind: "error", message: error?.message || String(error) };
     } finally {
@@ -465,11 +474,8 @@ class TransmissionAddCard extends HTMLElement {
           labels,
           paused: false,
         }, undefined, true, true);
-        if (response?.ok === false) {
-          this._setStatus("error", response.error || "Transmission rejected the torrent.");
-          return;
-        }
-        const addedName = response?.title || (response?.topic_id ? `RuTracker.org topic ${response.topic_id}` : "");
+        const added = trAddResponse(response);
+        const addedName = added.title || (added.topic_id ? `RuTracker.org topic ${added.topic_id}` : "");
         this._setStatus("ok", addedName ? `Добавлено: ${addedName}` : "Добавлено в Transmission.");
       } else {
         await this._hass.callService("script", "transmission_add_torrent", { torrent, labels, download_path: downloadPath });

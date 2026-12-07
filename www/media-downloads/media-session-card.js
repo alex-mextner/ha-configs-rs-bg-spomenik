@@ -163,7 +163,11 @@ class MediaSessionCard extends HTMLElement {
     try {
       // Normal HTTP login only. Do not silently switch access methods on a denied request.
       const result = await this.call(service, {username, password, method:"http"});
-      if (result?.password_save_ok === true) r.getElementById("password").value = "";
+      if (result?.password_save_ok === true &&
+          r.getElementById("username").value.trim() === username &&
+          r.getElementById("password").value === password) {
+        r.getElementById("password").value = "";
+      }
       this.render(result);
     } catch { this.show("Сервер не подтвердил сохранение. Пароль оставлен в поле для повторной отправки.", "", "error"); }
     finally { this.setBusy(false); }

@@ -36,7 +36,8 @@ test('saved password is visibly distinct from authentication and permits a blank
   const result = { ok: false, status: 'requires_user_verification', password_saved: true, username: 'ultra', message: 'RuTracker требует проверку доступа.' };
   const card = cardWith(async (...args) => { calls.push(args); return { response: result }; });
   card.render(result);
-  assert.match(card.shadowRoot.getElementById('details').textContent, /Пароль: сохранён/);
+  assert.equal(card.shadowRoot.getElementById('credential-message').textContent, 'Пароль сохранён на сервере.');
+  assert.match(card.shadowRoot.getElementById('message').textContent, /Вход в RuTracker не подтверждён/);
   assert.equal(card.shadowRoot.getElementById('password').required, false);
   await card.login();
   assert.equal(calls.length, 1);
@@ -57,7 +58,8 @@ test('confirmed server save clears the browser field even when access is challen
   card.shadowRoot.getElementById('password').value = 'test-password';
   await card.login();
   assert.equal(card.shadowRoot.getElementById('password').value, '');
-  assert.match(card.shadowRoot.getElementById('details').textContent, /Пароль: сохранён/);
+  assert.equal(card.shadowRoot.getElementById('credential-message').textContent, 'Пароль сохранён на сервере.');
+  assert.match(card.shadowRoot.getElementById('message').textContent, /Вход в RuTracker не подтверждён/);
 });
 
 test('an older saved password does not clear a replacement that failed to save', async () => {
@@ -92,3 +94,25 @@ test('save-only action persists without attempting login or status probe', async
   assert.deepEqual(services, ['save_credentials']);
   assert.equal(card.shadowRoot.getElementById('password').value, '');
 });
+
+for (const service of ["save_credentials", "login"]) {
+  for (const changedField of ["password", "username"]) {
+    test(service + " acknowledgement preserves a newer " + changedField + " draft", async () => {
+      let resolve;
+      const pending = new Promise(done => {resolve = done;});
+      const card = cardWith(async () => pending);
+      const username = card.shadowRoot.getElementById("username");
+      const password = card.shadowRoot.getElementById("password");
+      username.value = "first-user";
+      password.value = "first-password";
+      const submitted = card.submit(service);
+      if (changedField === "password") password.value = "new-password";
+      else username.value = "new-user";
+      resolve({response: {status: "saved", password_saved: true, password_save_ok: true, ok: true}});
+      await submitted;
+      assert.equal(password.value, changedField === "password" ? "new-password" : "first-password");
+      assert.equal(username.value, changedField === "username" ? "new-user" : "first-user");
+      assert.equal(card.shadowRoot.getElementById("credential-message").textContent, "Пароль сохранён на сервере.");
+    });
+  }
+}
