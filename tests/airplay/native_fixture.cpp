@@ -109,12 +109,13 @@ static int fixture_hls_handover(int argc, char **argv) {
 
 static bool fixture_initial_audio(const std::string &mode) {
     return mode != "late_audio" && mode != "late_eld" &&
-        mode != "video_only" && mode != "video_only_live";
+        mode != "video_only" && mode != "video_only_live" && mode != "video_only_burst";
 }
 
 static int fixture_finish(const std::string &mode, bool only_audio, int argc, char **argv) {
     if (mode == "hls_handover") return fixture_hls_handover(argc, argv);
     if (mode == "video_only_live") g_usleep(12000000);
+    if (mode == "video_only_burst") g_usleep(3000000);
     g_usleep(500000);
     if (only_audio && gst_is_initialized()) return 7;
     open_connections = 1;
