@@ -662,6 +662,7 @@ class Router:
             == related(registry.entities.values(), owner, "select", "suction_level")
         )
 
+    @callback
     def _suction_transition(self, entity_id: str, state: Any, old_state: Any) -> bool:
         # Metadata and native availability transitions remain distinct from edits.
         if old_state and old_state.state == state.state:
@@ -701,6 +702,7 @@ class Router:
             self._schedule_control_check()
         return True
 
+    @callback
     def control_intervention(self, entity_id: str, state: Any, old_state: Any) -> None:
         """Preserve explicit changes; settle only native availability transitions."""
         current = self.engine.current
