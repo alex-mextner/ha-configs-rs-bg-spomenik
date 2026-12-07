@@ -96,48 +96,60 @@ class NativeChatGPTPanel extends HTMLElement {
     const status = this.querySelector('[data-clip-status]');
     const alive = () => current() && this.querySelector('[data-clip-text]') === area;
     try {
-      if (action === 'ctrl-c' || action === 'ctrl-v') {
-        if (!current()) return;
-        this.sendRemoteShortcut(action.at(-1));
-        if (alive()) status.textContent = `Ctrl+${action.at(-1).toUpperCase()} отправлено в Ubuntu.`;
-      } else if (action === 'local') {
-        if (!navigator.clipboard?.readText) throw new Error('manual');
-        const text = await navigator.clipboard.readText();
-        if (!alive()) return;
-        area.value = text;
-        status.textContent = 'Текст получен с устройства. Нажмите «На Ubuntu». ';
-      } else if (action === 'send') {
-        if (new TextEncoder().encode(area.value).length > 65536) throw new Error('size');
-        await this._hass.callApi('POST', 'chatgpt_native/clipboard', {text: area.value});
-        if (alive()) status.textContent = 'Текст в буфере Ubuntu. Вставьте его в нужное приложение: Ctrl+V.';
-      } else if (action === 'receive') {
-        const result = await this._hass.callApi('GET', 'chatgpt_native/clipboard');
-        if (!alive()) return;
-        area.value = result.text;
-        status.textContent = 'Текст получен с Ubuntu. Нажмите «Копировать на устройство». ';
-      } else if (action === 'copy') {
-        if (!navigator.clipboard?.writeText) {
-          area.focus(); area.select(); throw new Error('manual');
-        }
-        await navigator.clipboard.writeText(area.value);
-        if (alive()) status.textContent = 'Скопировано в буфер этого устройства.';
-      }
+      const message = await this.clipboardStep(action, area, current, alive);
+      if (message && alive()) status.textContent = message;
     } catch (error) {
       if (!alive()) return;
-      const code = error.status_code ?? error.status;
-      if (code === 423) {
-        area.value = '';
-        status.textContent = 'Сначала разблокируйте Ubuntu на экране ниже. Буфер заблокирован вместе с экраном.';
-      } else if (error.message === 'size') {
-        status.textContent = 'Слишком большой текст: максимум 64 КБ.';
-      } else if (action === 'ctrl-c' || action === 'ctrl-v') {
-        status.textContent = 'Нет подключения к Ubuntu или включён режим только просмотра.';
-      } else if (action === 'copy' || action === 'local') {
-        status.textContent = 'Браузер не дал доступ к буферу. Скопируйте или вставьте текст в это поле вручную.';
-      } else {
-        status.textContent = 'Буфер недоступен. Проверьте, что Ubuntu разблокирована и в буфере есть текст, затем повторите.';
-      }
+      if ((error.status_code ?? error.status) === 423) area.value = '';
+      status.textContent = NativeChatGPTPanel.clipboardFailure(error, action);
     }
+  }
+  clipboardStep(action, area, current, alive) {
+    if (action === 'ctrl-c' || action === 'ctrl-v') return this.shortcutStep(action, current);
+    if (action === 'local') return this.deviceTextStep(area, alive);
+    if (action === 'send') return this.sendStep(area);
+    if (action === 'receive') return this.receiveStep(area, alive);
+    if (action === 'copy') return this.copyStep(area);
+    return '';
+  }
+  shortcutStep(action, current) {
+    if (!current()) return '';
+    this.sendRemoteShortcut(action.at(-1));
+    return `Ctrl+${action.at(-1).toUpperCase()} отправлено в Ubuntu.`;
+  }
+  async deviceTextStep(area, alive) {
+    if (!navigator.clipboard?.readText) throw new Error('manual');
+    const text = await navigator.clipboard.readText();
+    if (!alive()) return '';
+    area.value = text;
+    return 'Текст получен с устройства. Нажмите «На Ubuntu». ';
+  }
+  async sendStep(area) {
+    if (!area.value) throw new Error('empty');
+    if (new TextEncoder().encode(area.value).length > 65536) throw new Error('size');
+    await this._hass.callApi('POST', 'chatgpt_native/clipboard', {text: area.value});
+    return 'Текст в буфере Ubuntu. Вставьте его в нужное приложение: Ctrl+V.';
+  }
+  async receiveStep(area, alive) {
+    const result = await this._hass.callApi('GET', 'chatgpt_native/clipboard');
+    if (!alive()) return '';
+    area.value = result.text;
+    return 'Текст получен с Ubuntu. Нажмите «Копировать на устройство». ';
+  }
+  async copyStep(area) {
+    if (!navigator.clipboard?.writeText) {
+      area.focus(); area.select(); throw new Error('manual');
+    }
+    await navigator.clipboard.writeText(area.value);
+    return 'Скопировано в буфер этого устройства.';
+  }
+  static clipboardFailure(error, action) {
+    if ((error.status_code ?? error.status) === 423) return 'Сначала разблокируйте Ubuntu на экране ниже. Буфер заблокирован вместе с экраном.';
+    if (error.message === 'size') return 'Слишком большой текст: максимум 64 КБ.';
+    if (error.message === 'empty') return 'Сначала вставьте или введите текст в поле.';
+    if (action === 'ctrl-c' || action === 'ctrl-v') return 'Нет подключения к Ubuntu или включён режим только просмотра.';
+    if (action === 'copy' || action === 'local') return 'Браузер не дал доступ к буферу. Скопируйте или вставьте текст в это поле вручную.';
+    return 'Буфер недоступен. Проверьте, что Ubuntu разблокирована и в буфере есть текст, затем повторите.';
   }
   static tabler(name) {
     const paths = {

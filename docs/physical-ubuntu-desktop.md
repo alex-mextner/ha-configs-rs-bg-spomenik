@@ -4,11 +4,21 @@ The `Ubuntu Desktop` and `ChatGPT Native` sidebar panels now display the **exist
 
 ## Topology
 
-HA runs on `odroidn2` (`100.116.57.66`). Its existing administrator-authenticated `/api/chatgpt_native/*` proxy reaches `home` (`100.74.26.95:6081`). The host bridge accepts only the configured Odroid source IP and connects to a mode-0600 Unix socket under `/run/user/1000/ha-physical-desktop`.
+HA runs on `odroidn2` (`<odroid-tailnet-ip>`). Its existing administrator-authenticated `/api/chatgpt_native/*` proxy reaches `home` (`<ubuntu-tailnet-ip>:6081`). The host bridge accepts only the configured Odroid source IP **and** a per-install shared token (`X-ChatGPT-Native-Token`, compared in constant time on every route), then connects to a mode-0600 Unix socket under `/run/user/1000/ha-physical-desktop`.
+
+The addresses in this document are placeholders: `<odroid-tailnet-ip>` is the Odroid's Tailscale address and `<ubuntu-tailnet-ip>` is the desktop host's. The source IP alone is not enough: every container on the Odroid is masqueraded to the same address, so any of them could otherwise open the desktop without HA authentication.
+
+The backend address and token are per host and live in `chatgpt_native.local.json` in the HA config directory (next to `secrets.yaml`; gitignored, keep it mode 0600):
+
+```json
+{"backend_url": "http://<ubuntu-tailnet-ip>:6081", "backend_token": "<contents of ~/.config/ha-physical-desktop/bridge-token on the desktop host>"}
+```
+
+`packages/chatgpt_native.yaml` deliberately contains no `!secret`: a secret missing on one host would stop Home Assistant's whole configuration load. Without the file the integration uses `http://127.0.0.1:6081` and no token, so the panel shows an unavailable desktop (HTTP 503) instead of breaking HA. Reload the integration by restarting HA after creating or changing the file. The installer creates `bridge-token` (0600) on first run and keeps it on reruns; delete it and rerun the installer to rotate it. Anyone who can read the HA config directory or the token file on the desktop host can reach the desktop, so keep both private.
 
 GNOME Desktop Sharing, FreeRDP and the VNC transport run together in a Bubblewrap network namespace. The RDP listener on 3390 and VNC listener on 5902 do **not** exist in the host network namespace, LAN or Tailnet. GNOME uses `mirror-primary`, not `--headless` or Remote Login. FreeRDP renders that live desktop into an Xvfb transport surface (`:110`), exported through noVNC. Xvfb is not a second user desktop: it has no window manager, app launcher or separate account/profile.
 
-RDP uses a generated password stored privately in the desktop user's keyring and `~/.config/ha-physical-desktop/credentials.json` (0600). Passwords go through stdin, not process arguments or logs. The local RDP certificate is pinned by SHA-256. VNC has no second password because it is reachable only through the private Unix socket and the existing HA administrator proxy.
+RDP uses a generated password stored privately in the desktop user's keyring and `~/.config/ha-physical-desktop/credentials.json` (0600). Passwords go through stdin, not process arguments or logs. The local RDP certificate is pinned by SHA-256. VNC has no second password because it is reachable only through the private Unix socket, the bridge that requires the shared token, and the existing HA administrator proxy.
 
 ## Installation and restart
 
@@ -28,10 +38,10 @@ done
 From the checked-out repository on the desktop host:
 
 ```sh
-python3 scripts/physical-desktop/install.py --listen 100.74.26.95 --peer 100.116.57.66
+python3 scripts/physical-desktop/install.py --listen <ubuntu-tailnet-ip> --peer <odroid-tailnet-ip>
 ```
 
-The installer backs up previous settings, installs user services, preserves generated credentials on reruns and disables the superseded `chatgpt-native-ha` service when replacing port 6081. No HA restart is needed to switch the stream. HA panel JavaScript is a tracked static file; reload the HA page after deploying a changed panel script.
+The installer backs up previous settings, installs user services, preserves generated credentials and the bridge token on reruns and stops the superseded `chatgpt-native-ha` service (disabling it unless it is masked) when replacing port 6081. The stream switches when the bridge restarts; HA needs a restart only to read a new or changed `chatgpt_native.local.json`, and until then the bridge answers 403 and the panel shows the desktop as unavailable. HA panel JavaScript is a tracked static file; reload the HA page after deploying a changed panel script.
 
 Services:
 
@@ -56,7 +66,7 @@ GNOME's on-screen screen-sharing indicator is deliberately retained.
 ```sh
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 <test-python> -m pytest -p pytest_asyncio.plugin -q tests/physical_desktop
 node tests/physical_desktop/test_panel.cjs
-<python-with-aiohttp-and-pillow> scripts/physical-desktop/verify.py --url http://100.116.57.66:8123 --input-test
+<python-with-aiohttp-and-pillow> scripts/physical-desktop/verify.py --url http://<odroid-tailnet-ip>:8123 --input-test
 ```
 
 The live verification authenticates with the existing HA token, obtains the actual 1920x1080 framebuffer through HA's WebSocket, sends Super to open GNOME's overview, captures the result, then Escape to restore the previously focused window. Screenshots are atomically written with mode 0600 under `~/.cache/ha-physical-desktop/verification` by default, never committed. Also verify anonymous HA access is 401, unrelated backend peers are 403, and host `ss -ltn` shows no 3390/5902 listeners.
@@ -82,8 +92,10 @@ Clipboard access is denied while the native desktop is locked, including to HA a
 The RDP file clipboard remains disabled deliberately: GNOME 50 creates a FUSE clipboard
 mount when that channel is enabled, which failed in this deployment's isolated namespace.
 The text-only path uses `xclip` on the **real Xwayland display**, not the RDP framebuffer.
-The existing private Tailnet peer restriction and per-request HA administrator checks
-remain in place. No RDP/VNC port is opened on the host network.
+The `/api/chatgpt_native/clipboard` route is served by the bridge like every other route:
+it needs the configured peer address **and** the per-install token, and HA checks the
+current administrator on each request. An unreachable bridge or a refused token shows as
+an unavailable clipboard (HTTP 503). No RDP/VNC port is opened on the host network.
 
 Provision xclip using the distribution package (the same architecture as the desktop):
 
@@ -92,7 +104,8 @@ cd ~/.local/share/ha-physical-desktop/downloads
 apt-get download xclip
 for package in xclip_*.deb; do dpkg-deb -x "$package" ../runtime; done
 cd /path/to/this/checkout
-python3 scripts/physical-desktop/install.py --listen <desktop-tailnet-IP> --peer <HA-tailnet-IP>
+git submodule update --init submodules/allow-locked-remote-desktop
+python3 scripts/physical-desktop/install.py --listen <ubuntu-tailnet-ip> --peer <odroid-tailnet-ip>
 python3 scripts/physical-desktop/install-lock-screen.py
 ```
 
@@ -104,9 +117,10 @@ normal graphical login, which the installer reports rather than forcing logout.
 The first live installation can also use GNOME's official extension-install dialog.
 
 To undo locked access, disable `allowlockedremotedesktop@kamens.us` using GNOME
-Extensions. Previous extension files and the enabled-extension setting are backed up.
+Extensions. Previous extension files and the enabled and disabled extension settings are backed up;
+running the installer again removes the UUID from the disabled list so that it can start.
 The native lock and desktop session remain intact. To undo the text bridge, restore
-its saved `bridge.env` and `bridge.py` from the private host backup and restart only
+its saved `bridge.env`, `bridge.py` and `text_clipboard.py` from the private host backup and restart only
 `ha-physical-desktop-web.service`.
 
 ### Compact toolbar and remote shortcuts
@@ -125,3 +139,7 @@ an input error occurs. The real-browser regression can be run from the repositor
 root with a Python environment containing Playwright:
 `python tests/physical_desktop/check_toolbar_browser.py` (uses installed Chrome).
 It checks desktop, portrait-phone and landscape-phone viewport sizes.
+
+Phone and browser clipboard behaviour (iPhone Safari, Chrome) has not been tested
+on real devices yet; acceptance is tracked in
+https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/20.

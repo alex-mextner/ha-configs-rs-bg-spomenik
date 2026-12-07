@@ -6,7 +6,7 @@ Other integrations retain the standard HACS installer. A managed error stops the
 installation; it never falls back to extracting a ZIP through a submodule symlink.
 
 The policy maps each domain to its submodule, canonical fork, accepted HACS aliases,
-and branch. Dataplicity, ingress, and HACS have protected branches. Their updates
+and branch. Dataplicity, ingress, yandex_station, and HACS have protected branches. Their updates
 fetch the fork branch and require its manifest version to match a requested release.
 HACS also requires its Git adapter and bundled `hacs_frontend/__init__.py` to exist in
 the target commit. Update and publish those forks first; do not replace them with
@@ -42,10 +42,17 @@ Bundled frontend assets must already be committed in the HACS fork's pinned comm
 `--install-hooks` enables `.githooks` only when another hook manager is not active.
 Existing hooks are never replaced. For a global/local hook manager, arrange for it to
 call this checkout's `.githooks/post-checkout` and `.githooks/post-merge`, preserving
-its existing checks. The tracked hooks call the optional global dispatcher, perform
-an offline sync, and report failures. File-only checkouts do not deploy. Hooks need
-`HA_VERSION` or this checkout's `.HA_VERSION`. A failed post-checkout/post-merge hook
-does not undo the Git operation: resolve the reported mismatch and rerun setup.
+its existing checks. The tracked hooks call the optional global dispatcher once per
+hook run with `HA_GLOBAL_HOOKS_RUNNING=1` set; a hook that sees that variable exits at
+once, so a dispatcher that calls these hooks back neither loops nor syncs twice (the
+variable is set only by the tracked hook around its own dispatcher call; a manager
+must not export it, or the sync is skipped). The hooks perform an
+offline sync, and report failures. File-only checkouts, linked worktrees and branch
+switches that change no submodule pin do not deploy and need no HA version; when a
+pin did change, hooks need `HA_VERSION` or this checkout's `.HA_VERSION`. A failed
+post-checkout/post-merge hook does not undo the Git operation: resolve the reported
+mismatch and rerun setup. A broken integration does not stop the others: every
+selected integration is attempted and all failures are reported together.
 
 Manual offline sync uses the same path:
 
@@ -72,7 +79,7 @@ Use HACS's Update button or the public API wrapper:
 python3 scripts/ha_updates.py repositories
 python3 scripts/ha_updates.py registry
 python3 scripts/ha_updates.py states
-scripts/apply-fork-update.sh update.yandex_station_update --version v3.21.0
+scripts/apply-fork-update.sh update.yandex_station_update --version v3.22.4
 ```
 
 Find the actual entity and compatible available release first; entity IDs vary.
@@ -97,9 +104,13 @@ One checkout-wide nonblocking lock serializes installs. The installer fetches th
 exact requested tag (or approved branch), checks HA compatibility and Python syntax,
 backs up the deployment and transaction metadata under `backups/integration-updates/`,
 and commits only the integration's parent Git pointer. Other staged files are preserved.
-On a deployment/pin-commit failure it restores the prior checkout and deployment.
-Cancellation allows the HA installation/reconciliation to finish; installer subprocess
-waits are bounded and permit rollback before termination.
+On a deployment/pin-commit failure it restores the deployment first, then the prior
+checkout; each rollback step runs even if another fails, and an incomplete rollback
+is reported with the backup path. SIGTERM aborts the installer while nothing has
+changed; once the checkout, file moves and pin commit have started it is held
+until the transaction is committed or rolled back, and a multi-integration run then
+stops before the next integration. Installer subprocess waits are
+bounded.
 
 HACS's normal post-install flow owns installed-version metadata and restart notices.
 Never manually edit `.storage/hacs.repositories` or `.storage/hacs.data`, falsify
@@ -117,7 +128,7 @@ HA runs with a different filesystem from its host. Provision the host native git
 python3 scripts/ha_setup_integrations.py --target xtend_tuya --ha-version 2026.9.3 --gitleaks "$(command -v gitleaks)"
 ```
 
-The scanner is version-probed, atomically copied into ignored `.tools/bin/gitleaks`, and its version/checksum recorded alongside it. The Git installer puts this verified tools directory on PATH for the existing pre-commit secret scan; the hook itself is unchanged. A missing scanner still refuses the commit; no hook is bypassed. Re-provision after changing host architecture.
+The scanner is version-probed, atomically copied into ignored `.tools/bin/gitleaks`, and its version/checksum recorded alongside it (informational: the checksum is not re-verified at use). The Git installer puts this tools directory on PATH for the parent checkout's pre-commit secret scan only; a submodule's own `.tools` is never used, and `git` itself is resolved once before PATH changes. The hook itself is unchanged. A missing scanner still refuses the commit; no hook is bypassed. Re-provision after changing host architecture.
 
 ## Parent pin transitions
 

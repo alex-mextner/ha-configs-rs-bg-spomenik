@@ -89,13 +89,38 @@ first step, including a bare «сначала», never becomes a cleaning reques
 or mismatched wording receives a spoken clarification without execution;
 malformed protocol data remains
 refused. The full selected target participates in request deduplication. Queue
-status and queue cancellation retain their existing household-wide meaning.
+status describes the household queue. Cancellation naming a robot is scoped to
+that robot. After a session starts a plan, a bare cancellation targets that exact
+accepted plan even after it advances to another robot; it cannot cancel a newer
+replacement plan. A bare cancellation with only a pending robot selection keeps
+that entity scope. An explicit unscoped invocation retains global cancellation.
 
 «Отправь Коляна …» and «запусти пылесос …» are supported inside the skill or
 through the Home Assistant service. The handler cannot intercept ordinary Alice
-requests that the platform does not deliver to it. Ongoing sessions use
-`request.command` and normal catalog disambiguation; no persistent default robot
-is inferred.
+requests that the platform does not deliver to it. An empty skill launch asks for
+the cleaning target and keeps the validated activation selector for five minutes
+in that exact authorized user and session. A follow-up such as «в гостиной» now
+answers that prompt: the planner receives the selected robot and the room with
+normal dry cleaning as the default. A generic launch retains no invented robot;
+rooms shared by multiple robots still require clarification. An explicit robot
+in the follow-up overrides the pending selection. Unknown or removed rooms,
+conflicting floors and changed catalogs remain subject to the same planner checks.
+Successful cancellation and session restart discard the pending selection; it is never
+shared between users or sessions.
+
+To verify actual Alice routing without starting cleaning, say «Попроси Коляна
+сделать проверку команды сухую уборку в гостиной». Inside the skill, use «Проверь
+команду убери гостиную». The explicit preview marker is preserved when the skill
+activation consumes the robot name or action. The response names the validated
+target and says that cleaning did not start. Preview uses the same planner,
+capability checks and permission boundary, with `dry_run` enabled. It cannot cancel
+an active queue or issue a motor command.
+
+`sensor.vacuum_voice.last_voice_request` shows only the latest authenticated
+utterance, the normalized command, whether it was a preview, and its actual result
+and plan. It contains no skill, session or user identifiers. This is a private
+runtime observation for diagnosing what Alice actually delivered; a simulated
+webhook request is not evidence of acoustic speech recognition.
 
 This integration owns a separate secret Home Assistant webhook. It does not change
 `/api/yandex_dialogs`, its global handler, or existing `search_tv` automations. An
@@ -123,9 +148,9 @@ visible in the queue state. Refusals contain `ok: false`, `code` and `message`.
 | `vacuum_voice.plan` | `text`; always a dry run. |
 | `vacuum_voice.execute` | `text`; checks the whole plan before dispatch. |
 | `vacuum_voice.catalog` | Current robots, room IDs, zones, map identity and readiness. |
-| `vacuum_voice.clean` | `robot_entity_id`, `cleaning_mode`, `target_type`; optional `segments` or `zone`, `expected_map_id`, `dry_run`. |
+| `vacuum_voice.clean` | `robot_entity_id`, `cleaning_mode`, `target_type`; optional `segments` or `zone`, `expected_map_id`, `suction_level`, paired `zone_id`/`zone_name`, `dry_run`. |
 | `vacuum_voice.start_queue` | `tasks`, each using the structured clean fields; `dry_run` defaults to `true`. All tasks are validated together. |
-| `vacuum_voice.cancel` | Optional `robot_entity_id`; cancels the owned queue and waits for already-issued service calls to settle. |
+| `vacuum_voice.cancel` | Optional `robot_entity_id` and `accepted_queue_id`; cancels the matching accepted queue after authorization and waits for already-issued service calls to settle. Omitting both retains explicit global cancellation. |
 
 `cleaning_mode` is `vacuum_only` or `vacuum_and_mop`. `target_type` is `all`,
 `segments` or `zone`. Segment IDs are integers from the catalog. Zones are lists
@@ -135,8 +160,25 @@ same field is recommended for room selections. A changed map fingerprint rejects
 a stale selection before mutation. `enqueue: true` is refused: callers must submit
 the complete ordered plan through `start_queue`.
 
+Zone tasks may include `zone_id` and `zone_name` together. These preserve the
+card's zone identity and label through acceptance and step advancement; geometry
+and the validated map fingerprint remain authoritative. The ID uses 1–128 ASCII
+letters, digits, `_`, `.`, `:` or `-`; the name is printable, trimmed and 1–80
+characters. Other target types cannot carry this metadata.
+
+A successful start returns a server-issued `accepted_queue_id`. It stays the same
+through all steps and robot handoffs and is retained in terminal snapshots. A
+replacement plan receives a new ID; restarting Home Assistant clears ownership.
+Cards send the displayed ID with their fixed robot entity when cancelling. The
+engine checks that ID again after authorizing every remaining target, immediately
+before mutation. A stale ID cannot invalidate a newer accepted or pending plan.
+Cancellation publishes `queue_status: cancelled`; interrupted or unconfirmed
+cleaning remains distinct.
+
 `sensor.vacuum_voice` exposes `robots`, `configured`, `dialogs_configured`, `queue`,
-`queue_status` and `queue_message`. Each robot includes its name, aliases, floor,
+`queue_status`, `queue_message`, `queue_robot_entity_id` and `accepted_queue_id`.
+The current robot owner may change while the accepted plan ID stays fixed. Each
+robot includes its name, aliases, floor,
 rooms, `named_zones`, `map_entity_id`, `map_id` fingerprint, underlying
 `source_map_id`, mode/history entities, `ready` and a human-readable `reason`.
 With no connected robot, the catalog is empty. No pretend robot or map is created.
@@ -193,10 +235,21 @@ and its cleaning-start timestamp (within two seconds before dispatch through the
 instead of guessing. Errors, pausing, unavailable state, external conflicting
 activity, changed map and unsuccessful history also halt it. A confirmation timer
 can halt missing evidence; no periodic polling or arbitrary cleaning delay is used.
-A cancelled caller does not abandon a command already being dispatched: that
-owned task continues independently and blocks duplicate starts until its result
-is known. Unexpected backend failures halt the pending plan and return a refusal.
-No queue is persisted or automatically resumed after a Home Assistant restart.
+Dispatch has a separate **30-second queue deadline** covering mode selection and
+the cleaning service. It remains active if the calling script or request is
+cancelled, or if a native event has already confirmed that cleaning started. If
+the service has not settled by the deadline, the queue halts and a waiting caller
+receives a refusal. This is a deliberate queue limit, not an upper bound
+on every Dreame or cloud network retry.
+
+The physical service is not forcibly cancelled. If the cleaning command was
+already sent, the robot may continue cleaning. Its dispatch lock keeps new
+physical submissions `busy` until that service settles, and a late result cannot
+resume the discarded queue. If only mode selection was pending, the ownership
+check after it returns prevents the subsequent cleaning command. A cancelled
+caller therefore cannot remove either the deadline or protection against duplicate
+starts. Unexpected backend failures also halt the plan and return a refusal. No
+queue is persisted or automatically resumed after a Home Assistant restart.
 
 ## Configuration
 
@@ -215,11 +268,76 @@ Per robot it accepts:
 - `saved_map_id`: optional stable saved-map identity; require this when aliases
   refer to IDs from one map, because camera slots can be reused.
 - `room_aliases`: a mapping from real current-map room IDs to lists of aliases.
+- `maps`: a mapping from native saved-map IDs to an existing HA `floor_id`,
+  `room_areas` (native segment ID to HA area ID), and optional map-specific
+  `room_aliases`. An area binding is used only on its exact configured floor.
+  A robot with multiple saved maps needs a floor binding for each map; its fixed
+  device area cannot identify a different floor. Legacy room/floor aliases apply
+  only to an explicitly pinned saved map or an evidenced single-map robot.
 - `zones`: named entries with `name`, optional `aliases`, `zone` rectangles and
   mandatory `map_id` matching the catalog's underlying `source_map_id`.
 
 Names and aliases supplement current map data. They cannot introduce nonexistent
 rooms. Named rectangles for a different saved map are not exposed.
+
+### Exact map geometry and Home Assistant area bindings
+
+The dashboard reads the pinned Dreame camera's authenticated saved-map JSON
+endpoint. Its run-length layers contain the actual 50 mm cells for this robot;
+room bounding boxes are never used as selectable regions. The frontend traces
+cell boundaries, keeps holes and separate components, and removes only collinear
+vertices. Native wall layers are rendered separately from room segmentation.
+One label is placed inside each real segment and uses its bound HA area's current
+name. There is no baked camera label under an additional overlay.
+
+The catalog fingerprints the registry-bound Dreame coordinator's already-cached
+saved-map uint8 mask, dimensions, rotation and segment identities. The frontend
+checks the exact mask SHA-256 and the complete renderer coordinate frame, including
+native origin and pinned lidar/object-shift offsets, before exposing targets. The
+coordinator's selected map is checked directly even before its HA entity updates.
+The loader caches geometry
+by the catalog map identity and makes no polling request. Every launch still
+checks that identity after each awaited preparation step; a new cell layout,
+remap or selected map invalidates an existing plan even if bounding boxes stayed
+unchanged. Rendering the map does not select it or trigger a robot map update.
+
+Explicit area bindings are persistent configuration, for example:
+
+```yaml
+robots:
+  vacuum.example:
+    saved_map_id: "7"
+    maps:
+      "7":
+        floor_id: ground_floor
+        room_areas:
+          "1": living_room
+          "2": bathroom
+```
+
+Without an explicit binding, a native name or configured alias binds only when
+it matches exactly one HA area name/alias on the same known floor. Ambiguous,
+missing or cross-floor bindings remain visible as unbound metadata; they never
+invent a robot segment. HA registry updates refresh display names and aliases.
+A HA area without its own robot segment cannot be dispatched as a distinct room.
+
+### Native power and settings
+
+A structured task may include `suction_level`, chosen from that robot's current
+catalog `suction_levels`. These are exact options from its global Dreame selector.
+The vacuum `fan_speed_list` is exposed separately: `silent` and `quiet` are not
+assumed to be interchangeable. Omission preserves the existing power setting.
+Chosen power is permission-checked, applied after cleaning mode, acknowledged and
+rechecked with the current map before launch. A manual power change stops the
+remaining owned plan. Both selector waits remain inside the existing 30-second
+start deadline and retain the caller's HA context.
+
+The catalog also publishes metadata for registered global native settings,
+including their current availability, options and numeric ranges. Segment
+selectors cannot impersonate global controls. The dashboard uses ordinary HA
+services for explicit user edits; the integration does not provide an arbitrary
+service-dispatch endpoint. Missing mops are reported only from a known false
+`mop_pad` attribute, independently of other reasons for unavailable wet cleaning.
 
 Add a `dialogs` block only after the dedicated private skill is created:
 
@@ -260,6 +378,16 @@ cleaning webhook, an HA administrator can call `vacuum_voice.enrollment_start`
 with that `skill_id`. The response contains a new secret `webhook_path`. Use the
 existing external HTTPS base plus that path as the skill's temporary endpoint.
 
+Yandex publication can outlast the ten-minute observation window. After the skill
+is published and invited users are ready, an administrator can explicitly pass the
+previous observer's `webhook_id` to `enrollment_start` with the exact `skill_id`.
+This rearms the same published URL for a fresh ten-minute window with no retained
+observations. The supplied secret must have the original 43-character URL-safe
+format; keep it private. An ID used by the permanent cleaning endpoint or any
+registered webhook is rejected before the current window is changed. Expiry still
+removes the route and its identities. Omitting `webhook_id` still generates a new
+random URL, and neither path grants access or executes cleaning automatically.
+
 Invoke this private skill from the owner's Alice account, then call
 `vacuum_voice.enrollment_status` in Home Assistant. The administrator sees the
 observed `session.user.user_id` values. This modern ID identifies an authorized
@@ -292,3 +420,30 @@ Primary contracts: [Yandex request](https://yandex.ru/dev/dialogs/alice/doc/ru/r
 [utterance fields](https://yandex.ru/dev/dialogs/alice/doc/ru/request-simpleutterance),
 [webhook protocol](https://yandex.ru/dev/dialogs/alice/doc/ru/protocol),
 [Dreame v2.0.3](https://github.com/Tasshack/dreame-vacuum/tree/v2.0.3).
+
+
+## Voice package preparation
+
+The settings screen lists a native language selector only when the bound robot
+actually exposes one. The installed Xiaomi X10+ currently provides native volume
+control and the Dreame custom-package installation service; it exposes no language
+selector, including disabled registry entries. Service availability alone does
+not establish firmware compatibility for an arbitrary archive.
+
+`vacuum_voice.prepare_voice_pack` accepts `robot_entity_id`, a direct public HTTPS
+`url`, and a string `lang_id` from the package publisher. It calculates the exact
+file size and MD5 required by the native service, so neither field needs manual
+entry. The response contains `package.url`, `lang_id`, `filename`, `size`, `md5`,
+and `compatibility: unverified`. Preparation does not extract or install the file.
+The selected file must be a gzip archive no larger than 32 MiB. One download runs
+at a time under a 30-second total deadline. Redirects, credentials in the URL,
+nonstandard ports, private or special-use network destinations and additional
+HTTP content encoding are refused. The downloader pins its validated DNS result
+for the connection and uses ordinary certificate verification.
+
+Preparation requires a signed-in active Home Assistant administrator with control
+permission for that discovered robot. It does not accept anonymous automation
+contexts. Installation is a separate explicit UI action using the native Dreame
+service and the calculated metadata. Choose a package known to match the robot
+model and firmware; successful preparation proves the downloaded bytes and their
+size, not package compatibility or successful installation.

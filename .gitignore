@@ -60,13 +60,14 @@ known_devices.yaml
 
 # Secrets and credentials
 secrets.yaml
+chatgpt_native.local.json
 .env
 .env.tuya-local
 
 # HACS-managed submodule integrations: custom_components/<domain> is a plain
-# rsync copy of submodules/<repo>/custom_components/<domain>, not a symlink
-# and not tracked here — the submodule is the source of truth. See
-# scripts/sync-submodule-to-custom-components.sh and AGENTS.md.
+# copy of the pinned submodules/<repo>/custom_components/<domain> (not a symlink,
+# not tracked here), deployed by scripts/ha_setup_integrations.py and the
+# tracked Git hooks. See docs/git-managed-integration-updates.md.
 custom_components/xtend_tuya/
 custom_components/mcp_server_http_transport/
 custom_components/yandex_station/
@@ -89,6 +90,9 @@ backups/integration-updates/
 # Host-provisioned tools for container commit hooks (not source).
 .tools/
 
+# Written by `3d ha deploy` (3d-cli SHA + time of the last deploy).
+.3d-cli-deployed
+
 # Native vacuum controls; vendor map bundle remains an ignored pinned artifact.
 !www/vacuum-control/
 www/vacuum-control/*
@@ -97,7 +101,6 @@ www/vacuum-control/*
 
 # Local deployment snapshots, private media and downloaded dependencies.
 *.bak-*
-.3d-cli-deployed
 private-media/
 scripts/host/*.whl
 
@@ -122,3 +125,5 @@ custom_components/aisis_speaker/
 # Kettle sources are pinned in their own repository.
 custom_components/kettle_cutoff/
 custom_components/yunmi_kettle/
+!www/vacuum-control/vacuum-map-geometry.js
+!www/vacuum-control/vacuum-control-settings.js

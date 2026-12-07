@@ -15,20 +15,26 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote_from_bytes, urlencode, urljoin, unquote, urlparse
 import urllib.request
 import xml.etree.ElementTree as ET
 
 import aiohttp
-import voluptuous as vol
-
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import fromstring as safe_fromstring
 from homeassistant.const import CONF_HOST, CONF_PATH, CONF_PORT
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+
+# Home Assistant installs its validation compatibility layer before voluptuous loads.
+# isort: split
+import voluptuous as vol
+from homeassistant.core import SupportsResponse
 from homeassistant.helpers import config_validation as cv, discovery
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.typing import ConfigType
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant, ServiceCall
+    from homeassistant.helpers.typing import ConfigType
 
 from .auth_state import TrackerAccessError, challenge_evidence, classify_session, search_failure
 from .credentials import CredentialStore
@@ -59,7 +65,8 @@ CONF_COOKIES_FILE = "cookies_file"
 CONF_CREDENTIALS_FILE = "credentials_file"
 CONF_RUTRACKER_URL = "rutracker_url"
 CONF_FEED_URL = "feed_url"
-CONF_HOST_ACTIONS_TOKEN = "host_actions_token"
+# This public configuration key names a credential; its value is not a secret.
+CONF_HOST_ACTIONS_TOKEN = "host_actions_token"  # noqa: S105
 CONF_HOST_LOGIN_URL = "host_login_url"
 CONF_TEST_DOWNLOAD_DIR = "test_download_dir"
 CONF_USER_AGENT = "user_agent"
@@ -1074,7 +1081,11 @@ async def _search_feed(
 ) -> list[Candidate]:
     url = cfg[CONF_FEED_URL].format(forum_id=forum_id)
     text = await _http_get_text(session, cfg, url)
-    root = ET.fromstring(text)
+    try:
+        root = safe_fromstring(text)
+    except DefusedXmlException as err:
+        error_message = f"Unsafe Atom feed: {err}"
+        raise ET.ParseError(error_message) from err
     ns = {"atom": "http://www.w3.org/2005/Atom"}
     candidates: list[Candidate] = []
     for entry in root.findall("atom:entry", ns):

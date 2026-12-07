@@ -1,5 +1,5 @@
-const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const source=fs.readFileSync('custom_components/chatgpt_native/panel.js','utf8'),registry={};
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const source=fs.readFileSync(path.join(__dirname,'../../custom_components/chatgpt_native/panel.js'),'utf8'),registry={};
 class Element {constructor(){this.isConnected=true;}}
 vm.runInNewContext(source,{HTMLElement:Element,customElements:{define:(n,c)=>registry[n]=c},TextEncoder,setInterval,clearInterval});
 const p=new registry['ubuntu-desktop-panel'](),events=[];

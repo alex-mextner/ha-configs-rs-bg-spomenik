@@ -1,0 +1,2136 @@
+--- a/uxplay.cpp
++++ b/uxplay.cpp
+@@ -73,6 +73,8 @@
+ #endif
+ 
+ 
++#include "kodi_renderer.h"
++
+ #define VERSION "1.73.7"
+ 
+ #define SECOND_IN_USECS 1000000
+@@ -108,6 +110,7 @@
+ static std::string videosink_options = "";
+ static videoflip_t videoflip[2] = { NONE , NONE };
+ static bool use_video = true;
++static std::string kodi_socket;
+ static unsigned char compression_type = 0;
+ static std::string audiosink = "autoaudiosink";
+ static int  audiodelay = -1;
+@@ -1732,6 +1735,12 @@
+             if (i < argc - 1 && *argv[i+1] != '-') {
+                 lang = argv[++i];
+             }
++        } else if (arg == "-kodi") {
++            if (i + 1 >= argc) {
++                fprintf(stderr, "-kodi requires a private Unix socket path\n");
++                exit(1);
++            }
++            kodi_socket = argv[++i];
+         } else if (arg == "-h265") {
+             h265_support = true;
+         } else if (arg == "-nofreeze") {
+@@ -2116,6 +2125,14 @@
+ //to be simplified
+ 
+ extern "C" void video_reset(void *cls, reset_type_t type) {
++    if (!kodi_socket.empty()) {
++        if (type == RESET_TYPE_RTP_SHUTDOWN || type == RESET_TYPE_RTP_TO_HLS_TEARDOWN)
++            kodi_renderer_mirror_end();
++        else if (type == RESET_TYPE_HLS_SHUTDOWN || type == RESET_TYPE_HLS_EOS)
++            kodi_renderer_hls_cleanup();
++        else if (type == RESET_TYPE_NOHOLD)
++            kodi_renderer_end();
++    }
+     switch (type) {
+     case RESET_TYPE_NOHOLD:
+         LOGD("video_reset: type = NoHold");
+@@ -2176,6 +2193,7 @@
+ }
+ 
+ extern "C" int video_set_codec(void *cls, video_codec_t codec) {
++    if (!kodi_socket.empty()) return kodi_renderer_video_codec(codec == VIDEO_CODEC_H264);
+     bool video_is_h265 = (codec == VIDEO_CODEC_H265);
+     if (mux_to_file) {
+         mux_renderer_choose_video_codec(video_is_h265);
+@@ -2233,6 +2251,7 @@
+     open_connections--;
+     LOGD("Open connections: %i", open_connections);
+     if (open_connections == 0) {
++        if (!kodi_socket.empty()) kodi_renderer_mirror_end();
+         remote_clock_offset = 0;
+         if (use_audio) {
+             audio_renderer_stop();
+@@ -2252,6 +2271,7 @@
+ }
+ 
+ extern "C" void conn_reset (void *cls, int reason) {
++    if (!kodi_socket.empty()) kodi_renderer_mirror_end();
+     switch (reason) {
+     case 1:
+         LOGI("*** ERROR lost connection with client (network problem?)");
+@@ -2272,6 +2292,12 @@
+ }
+ 
+ extern "C" void report_client_request(void *cls, char *deviceid, char * model, char *name, bool * admit) {
++    (void) cls;
++    if (!deviceid || !*deviceid) {
++        *admit = !restrict_clients && blocked_clients.empty();
++        if (!*admit) LOGI("client device identity is required by the configured access policy");
++        return;
++    }
+     LOGI("connection request from %s (%s) with deviceID = %s\n", name, model, deviceid);
+     if (restrict_clients) {
+         *admit = check_client(deviceid);
+@@ -2293,6 +2319,10 @@
+ }
+ 
+ extern "C" void audio_process (void *cls, raop_ntp_t *ntp, audio_decode_struct *data) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_audio(data->data, data->data_len, data->ntp_time_remote, data->ct);
++        return;
++    }
+     if (dump_audio) {
+         dump_audio_to_file(data->data, data->data_len, (data->data)[0] & 0xf0);
+     }
+@@ -2328,6 +2358,10 @@
+ }
+ 
+ extern "C" void video_process (void *cls, raop_ntp_t *ntp, video_decode_struct *data) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_video(data->data, data->data_len, data->ntp_time_remote);
++        return;
++    }
+     if (dump_video) {
+         dump_video_to_file(data->data, data->data_len);
+     }
+@@ -2363,12 +2397,20 @@
+ #endif
+ 
+ extern "C" void video_pause (void *cls) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_pause();
++        return;
++    }
+     if (use_video) {
+         video_renderer_pause();
+     }
+ }
+ 
+ extern "C" void video_resume (void *cls) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_resume();
++        return;
++    }
+     if (use_video) {
+         video_renderer_resume();
+     }
+@@ -2382,6 +2424,10 @@
+ }
+ 
+ extern "C" void video_flush (void *cls) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_flush();
++        return;
++    }
+     if (use_video) {
+         video_renderer_flush();
+     }
+@@ -2438,6 +2484,10 @@
+ }
+ 
+ extern "C" void audio_get_format (void *cls, unsigned char *ct, unsigned short *spf, bool *usingScreen, bool *isMedia, uint64_t *audioFormat) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_audio_format(*ct, *spf);
++        return;
++    }
+     unsigned char type;
+     LOGI("ct=%d spf=%d usingScreen=%d isMedia=%d  audioFormat=0x%lx",*ct, *spf, *usingScreen, *isMedia, (unsigned long) *audioFormat);
+     switch (*ct) {
+@@ -2556,13 +2606,12 @@
+ }
+ 
+ extern "C" void register_client(void *cls, const char *device_id, const char *client_pk, const char *client_name) {
+-    if (!registration_list) {
+-      /* we are not maintaining a list of registered clients */
+-        return;
+-    }
++    (void) cls;
++    if (!registration_list && pin_pw != 1) return;
++    if (!client_pk || std::find(registered_keys.begin(), registered_keys.end(), client_pk) != registered_keys.end()) return;
+     LOGI("registered new client: %s DeviceID = %s PK = \n%s", client_name, device_id, client_pk);
+     registered_keys.push_back(client_pk);
+-    if (strlen(pairing_register.c_str())) {
++    if (registration_list && !pairing_register.empty()) {
+         FILE *fp = fopen(pairing_register.c_str(), "a");
+         if (fp) {
+             fprintf(fp, "%s,%s,%s\n", client_pk, device_id, client_name);
+@@ -2572,10 +2621,9 @@
+ }
+ 
+ extern "C" bool check_register(void *cls, const char *client_pk) {
+-    if (!registration_list) {
+-        /* we are not maintaining a list of registered clients */
+-        return true;
+-    }
++    (void) cls;
++    if (!registration_list && pin_pw != 1) return true;
++    if (!client_pk) return false;
+     LOGD("check returning client's pairing registration");
+     std::string pk = client_pk;
+     if (std::find(registered_keys.rbegin(), registered_keys.rend(), pk) != registered_keys.rend()) {
+@@ -2589,6 +2637,11 @@
+ /* control  callbacks for video player (unimplemented) */
+ 
+ extern "C" void on_video_play(void *cls, const char* location, const float start_position) {
++    if (!kodi_socket.empty()) {
++        if (!kodi_renderer_hls_play(location, start_position))
++            LOGE("stage=kodi_uri_start_rejected");
++        return;
++    }
+     /* start_position needs to be implemented */
+     video_renderer_set_start(start_position);
+     url.erase();
+@@ -2600,11 +2653,19 @@
+ }
+ 
+ extern "C" void on_video_scrub(void *cls, const float position) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_hls_seek(position);
++        return;
++    }
+     LOGI("on_video_scrub: position = %7.5f\n", position);
+     video_renderer_seek(position);
+ }
+ 
+ extern "C" void on_video_rate(void *cls, const float rate) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_hls_rate(rate);
++        return;
++    }
+     LOGI("on_video_rate = %7.5f\n", rate);
+     if (rate == 1.0f) {
+         video_renderer_resume();
+@@ -2618,6 +2679,10 @@
+ 
+ 
+ extern "C" float on_video_playlist_remove (void *cls) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_hls_rate(0.0);
++        return static_cast<float>(kodi_renderer_hls_info().position);
++    }
+     double duration, position, seek_start, seek_end;
+     float rate;
+     bool buffer_empty, buffer_full;
+@@ -2628,11 +2693,29 @@
+ }
+ 
+  extern "C" void on_video_stop(void *cls) {
++    if (!kodi_socket.empty()) {
++        kodi_renderer_hls_stop();
++        return;
++    }
+     LOGI("**************************on_video_stop\n");
+     video_renderer_hls_ready();
+  }
+ 
+ extern "C" void on_video_acquire_playback_info (void *cls, playback_info_t *playback_info) {
++    if (!kodi_socket.empty()) {
++        const KodiPlaybackInfo info = kodi_renderer_hls_info();
++        memset(playback_info, 0, sizeof(*playback_info));
++        playback_info->duration = info.duration;
++        playback_info->position = info.position;
++        playback_info->seek_start = info.seek_start;
++        playback_info->seek_duration = info.seek_duration;
++        playback_info->rate = info.rate;
++        playback_info->ready_to_play = info.ready;
++        playback_info->playback_buffer_empty = info.buffer_empty;
++        playback_info->playback_buffer_full = info.buffer_full;
++        playback_info->playback_likely_to_keep_up = info.ready;
++        return;
++    }
+     int buffering_level;
+     bool still_playing = video_get_playback_info(&playback_info->duration, &playback_info->position,
+                                                  &playback_info->seek_start, &playback_info->seek_duration,
+@@ -2876,6 +2959,8 @@
+ #else
+ int main (int argc, char *argv[]) {
+ #endif
++    setvbuf(stdout, nullptr, _IOLBF, 0);
++    setvbuf(stderr, nullptr, _IONBF, 0);
+     std::vector<char> server_hw_addr;
+     std::string config_file = "";
+ 
+@@ -3126,7 +3211,21 @@
+         append_hostname(server_name);
+     }
+ 
+-    if (!gstreamer_init()) {
++    if (!kodi_socket.empty()) {
++        use_video = false;
++        use_audio = false;
++        mux_to_file = false;
++        hls_support = true;
++        h265_support = false;
++        render_coverart = false;
++        nohold = false;
++        if (kodi_renderer_init(kodi_socket.c_str()) != 0) {
++            fprintf(stderr, "Unable to open private Kodi receiver transport\n");
++            exit(1);
++        }
++    }
++
++    if (kodi_socket.empty() && !gstreamer_init()) {
+         LOGE ("stopping");
+         exit (1);
+     }
+@@ -3271,6 +3370,7 @@
+ }
+  
+ static void cleanup() {
++    kodi_renderer_destroy();
+     if (use_audio) {
+         audio_renderer_destroy();
+     }
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -59,8 +59,11 @@
+      message ( STATUS "define GST_MACOS" )
+ endif()
+ 
+-add_executable( uxplay uxplay.cpp )
+-target_link_libraries( uxplay renderers airplay )
++find_package(PkgConfig REQUIRED)
++pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
++
++add_executable( uxplay uxplay.cpp kodi_renderer.cpp kodi_uri_policy.cpp )
++target_link_libraries( uxplay renderers airplay PkgConfig::GIO )
+ if (DBUS_FOUND)
+       target_link_libraries( uxplay ${DBUS_LIBRARY})
+ endif()
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -19,6 +19,303 @@
+ #include "airplay_video.h"
+ #include "fcup_request.h"
+ 
++/* HTTP video connections perform the same configured admission checks as
++ * RTSP media. Authorization is connection-local, never inferred from a peer
++ * address or from the client-supplied playback session identifier. */
++static bool
++http_video_reject(http_response_t *response, int status, const char *reason) {
++    http_response_init(response, "HTTP/1.1", status, reason);
++    http_response_add_header(response, "Content-Length", "0");
++    return false;
++}
++
++/* Cached FCUP playlists are an internal player route. A Host header cannot
++ * identify its caller: only the accepted socket's actual peer may grant access. */
++static bool
++http_video_peer_loopback(const unsigned char *remote, int length) {
++    if (!remote) return false;
++    if (length == 4) return remote[0] == 127;
++    if (length != 16) return false;
++    static const unsigned char loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0,
++                                               0, 0, 0, 0, 0, 0, 0, 1};
++    static const unsigned char mapped_prefix[12] = {0, 0, 0, 0, 0, 0,
++                                                    0, 0, 0, 0, 255, 255};
++    return !memcmp(remote, loopback, sizeof(loopback)) ||
++           (!memcmp(remote, mapped_prefix, sizeof(mapped_prefix)) && remote[12] == 127);
++}
++
++static bool
++http_video_device_id(const char *source, char result[18]) {
++    if (!source) return false;
++    size_t length = strlen(source);
++    bool compact = (length == 14 && source[0] == '0' &&
++                    (source[1] == 'x' || source[1] == 'X'));
++    if (!compact && length != 17) return false;
++    const char *digits = compact ? source + 2 : source;
++    const char *hex = "0123456789ABCDEF";
++    for (size_t i = 0; i < 6; i++) {
++        for (size_t j = 0; j < 2; j++) {
++            char c = digits[(compact ? 2 : 3) * i + j];
++            if (c >= 'a' && c <= 'f') c = (char) (c - 'a' + 'A');
++            if (!strchr(hex, c) || !c) return false;
++            result[3 * i + j] = c;
++        }
++        if (!compact && i < 5 && digits[3 * i + 2] != ':') return false;
++        result[3 * i + 2] = i == 5 ? '\0' : ':';
++    }
++    return true;
++}
++
++static bool
++http_video_capture_device(raop_conn_t *conn, http_request_t *request,
++                          http_response_t *response) {
++    const char *source = http_request_get_header(request, "X-Apple-Device-ID");
++    if (!source) return true;
++    char device[18] = {0};
++    if (!http_video_device_id(source, device)) {
++        return http_video_reject(response, 400, "Bad Request");
++    }
++    if (conn->http_device_id[0] && strcmp(device, conn->http_device_id)) {
++        return http_video_reject(response, 403, "Forbidden");
++    }
++    memcpy(conn->http_device_id, device, sizeof(device));
++    return true;
++}
++
++/* Normalize only the quoted Digest fields we advertise. The existing digest
++ * verifier receives a complete, bounded header in its required field order. */
++static bool
++http_video_digest_field(const char *header, const char *key, char *value, size_t capacity) {
++    if (!header || strncmp(header, "Digest ", 7)) return false;
++    const char *cursor = header + 7;
++    size_t key_len = strlen(key);
++    while ((cursor = strstr(cursor, key))) {
++        bool boundary = cursor == header + 7 || cursor[-1] == ' ' || cursor[-1] == ',';
++        if (boundary && cursor[key_len] == '=' && cursor[key_len + 1] == '"') break;
++        cursor += key_len;
++    }
++    if (!cursor) return false;
++    const char *start = cursor + key_len + 2;
++    const char *end = strchr(start, '"');
++    if (!end || end == start || (size_t) (end - start) >= capacity) return false;
++    memcpy(value, start, (size_t) (end - start));
++    value[end - start] = '\0';
++    return true;
++}
++
++static bool
++http_video_digest_valid(raop_conn_t *conn, http_request_t *request, const char *password) {
++    const char *authorization = http_request_get_header(request, "Authorization");
++    const char *url = http_request_get_url(request);
++    char username[128] = {0}, realm[32] = {0}, nonce[33] = {0};
++    char uri[1025] = {0}, digest[33] = {0};
++    if (!password || !conn->http_nonce[0] || !url) return false;
++    if (!http_video_digest_field(authorization, "username", username, sizeof(username)) ||
++        !http_video_digest_field(authorization, "realm", realm, sizeof(realm)) ||
++        !http_video_digest_field(authorization, "nonce", nonce, sizeof(nonce)) ||
++        !http_video_digest_field(authorization, "uri", uri, sizeof(uri)) ||
++        !http_video_digest_field(authorization, "response", digest, sizeof(digest))) return false;
++    if (strcmp(realm, "AirPlay") || strcmp(nonce, conn->http_nonce) || strcmp(uri, url)) return false;
++    if (strlen(digest) != 32 || strspn(digest, "0123456789abcdef") != 32) return false;
++    char canonical[1400];
++    int length = snprintf(canonical, sizeof(canonical),
++                          "Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", uri=\"%s\", response=\"%s\"",
++                          username, realm, nonce, uri, digest);
++    if (length < 0 || (size_t) length >= sizeof(canonical)) return false;
++    return pairing_digest_verify(http_request_get_method(request), canonical, password);
++}
++
++static bool
++http_video_digest_challenge(raop_conn_t *conn, http_request_t *request,
++                            http_response_t *response) {
++    if (!conn->http_nonce[0]) {
++        unsigned char nonce[16] = {0};
++        uint64_t now = raop_ntp_get_local_time();
++        if (pairing_session_make_nonce(conn->session, &now, http_request_get_url(request),
++                                       nonce, sizeof(nonce))) {
++            return http_video_reject(response, 503, "Service Unavailable");
++        }
++        char *text = utils_hex_to_string(nonce, sizeof(nonce));
++        if (!text) return http_video_reject(response, 503, "Service Unavailable");
++        memcpy(conn->http_nonce, text, sizeof(conn->http_nonce) - 1);
++        free(text);
++    }
++    char challenge[80];
++    snprintf(challenge, sizeof(challenge), "Digest realm=\"AirPlay\", nonce=\"%s\"", conn->http_nonce);
++    http_video_reject(response, 401, "Unauthorized");
++    http_response_add_header(response, "WWW-Authenticate", challenge);
++    return false;
++}
++
++static bool
++http_video_password_admitted(raop_conn_t *conn, http_request_t *request,
++                             http_response_t *response) {
++    raop_t *raop = conn->raop;
++    int length = 0;
++    const char *password = raop->callbacks.passwd ?
++                           raop->callbacks.passwd(raop->callbacks.cls, &length) : NULL;
++    if (!length || conn->http_authenticated) return true;
++    if (length == -1) {
++        if (!conn->http_password[0]) {
++            int pin = random_pin();
++            if (pin < 0) return http_video_reject(response, 503, "Service Unavailable");
++            snprintf(conn->http_password, sizeof(conn->http_password), "%04u", (unsigned int) pin % 10000);
++            if (raop->callbacks.display_pin) {
++                raop->callbacks.display_pin(raop->callbacks.cls, conn->http_password);
++            }
++        }
++        password = conn->http_password;
++    }
++    if (http_video_digest_valid(conn, request, password)) {
++        conn->http_authenticated = true;
++        memset(conn->http_password, 0, sizeof(conn->http_password));
++        memset(conn->http_nonce, 0, sizeof(conn->http_nonce));
++        return true;
++    }
++    if (http_request_get_header(request, "Authorization") &&
++        ++conn->http_auth_failures >= MAX_PW_ATTEMPTS) {
++        http_response_set_disconnect(response, 1);
++    }
++    return http_video_digest_challenge(conn, request, response);
++}
++
++static bool
++http_video_request_public(const char *method, const char *url) {
++    if (!strcmp(method, "GET") && !strcmp(url, "/server-info")) return true;
++    if (strcmp(method, "POST")) return false;
++    return !strcmp(url, "/pair-pin-start") || !strcmp(url, "/pair-setup-pin") ||
++           !strcmp(url, "/pair-setup") || !strcmp(url, "/pair-verify");
++}
++
++static bool
++http_video_request_admitted(raop_conn_t *conn, http_request_t *request,
++                            http_response_t *response) {
++    if (conn->http_admitted) return true;
++    raop_t *raop = conn->raop;
++    bool admit = true;
++    if (raop->callbacks.report_client_request) {
++        char model[] = "HTTP video";
++        char name[] = "AirPlay client";
++        raop->callbacks.report_client_request(raop->callbacks.cls, conn->http_device_id,
++                                             model, name, &admit);
++    }
++    if (!admit || (raop->use_pin && !conn->pin_authenticated)) {
++        return http_video_reject(response, 403, "Forbidden");
++    }
++    if (!http_video_password_admitted(conn, request, response)) return false;
++    if (conn->pin_authenticated && conn->pin_setup_complete && raop->callbacks.register_client) {
++        char *device = NULL, *paired_key = NULL;
++        get_pairing_session_client_data(conn->session, &device, &paired_key);
++        if (device && paired_key) {
++            raop->callbacks.register_client(raop->callbacks.cls, device, paired_key, "AirPlay client");
++        }
++        free(paired_key);
++    }
++    conn->http_admitted = true;
++    return true;
++}
++
++static void
++http_video_stop_mirror(raop_t *raop) {
++    raop_conn_t *mirror = httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_RAOP, 1);
++    if (!mirror) return;
++    if (mirror->raop_rtp_mirror) raop_rtp_mirror_stop(mirror->raop_rtp_mirror);
++    if (mirror->raop_rtp) raop_rtp_stop(mirror->raop_rtp);
++    if (mirror->raop_ntp) raop_ntp_stop(mirror->raop_ntp);
++}
++
++static bool
++http_video_fcup_source(const char *location) {
++    if (!location) return false;
++    const char *suffix = strstr(location, "/master.m3u8");
++    return suffix && suffix > location;
++}
++
++static void
++http_video_fcup_clear(airplay_fcup_state_t *state) {
++    free(state->pending_url);
++    state->pending_url = NULL;
++    state->pending_request_id = 0;
++    state->pending_generation = 0;
++    state->pending_video = -1;
++}
++
++static void
++http_video_fcup_advance(airplay_fcup_state_t *state) {
++    http_video_fcup_clear(state);
++    ++state->generation;
++}
++
++static int
++http_video_fcup_expect(airplay_fcup_state_t *state, int video, const char *url) {
++    http_video_fcup_clear(state);
++    if (!state->generation || video < 0 || !url || !url[0] ||
++        state->next_request_id == INT_MAX) return 0;
++    size_t length = strlen(url);
++    if (length > 16384) return 0;
++    state->pending_url = calloc(length + 1, 1);
++    if (!state->pending_url) return 0;
++    memcpy(state->pending_url, url, length);
++    /* The existing wire RequestID is never reused during this receiver lifetime. */
++    state->pending_request_id = ++state->next_request_id;
++    state->pending_generation = state->generation;
++    state->pending_video = video;
++    return state->pending_request_id;
++}
++
++static bool
++http_video_fcup_take(airplay_fcup_state_t *state, int video, uint64_t request_id,
++                     const char *url, const char *uri_prefix) {
++    if (!uri_prefix || !uri_prefix[0] || !state->pending_request_id || !state->pending_url || !url ||
++        state->pending_generation != state->generation || state->pending_video != video ||
++        request_id != (uint64_t) state->pending_request_id || strcmp(state->pending_url, url))
++        return false;
++    http_video_fcup_clear(state);
++    return true;
++}
++
++static bool
++http_video_fcup_send(raop_conn_t *conn, const char *url, const char *session) {
++    raop_t *raop = conn->raop;
++    int request_id = http_video_fcup_expect(&raop->airplay_fcup, raop->current_video, url);
++    if (!request_id) return false;
++    if (fcup_request((void *) conn, url, session, request_id) < 0) {
++        http_video_fcup_clear(&raop->airplay_fcup);
++        return false;
++    }
++    return true;
++}
++
++/* Retain the last accepted owner across playlist cleanup at EOF. */
++static void
++http_video_session_set(raop_conn_t *conn, const char *session) {
++    raop_t *raop = conn->raop;
++    http_video_fcup_advance(&raop->airplay_fcup);
++    memset(raop->airplay_control_remote, 0, sizeof(raop->airplay_control_remote));
++    raop->airplay_control_remotelen = 0;
++    if (conn->remotelen == 4 || conn->remotelen == 16) {
++        memcpy(raop->airplay_control_remote, conn->remote, (size_t) conn->remotelen);
++        raop->airplay_control_remotelen = conn->remotelen;
++    }
++    raop->airplay_control_zone_id = conn->zone_id;
++    http_video_stop_mirror(raop);
++    memset(raop->airplay_control_session, 0, sizeof(raop->airplay_control_session));
++    memcpy(raop->airplay_control_session, session, strlen(session));
++}
++
++static bool
++http_video_session_current(raop_conn_t *conn, http_request_t *request,
++                           http_response_t *response, bool allow_unowned) {
++    const char *owner = conn->raop->airplay_control_session;
++    const char *session = http_request_get_header(request, "X-Apple-Session-ID");
++    if (!owner[0] && allow_unowned) return true;
++    if (owner[0] && session && !strcmp(owner, session) &&
++        fcup_sender_current(conn->raop, conn)) return true;
++    http_response_init(response, "HTTP/1.1", 409, "Conflict");
++    http_response_add_header(response, "Content-Length", "0");
++    return false;
++}
++
+ static void
+ *hls_get_current_video(raop_t *raop) {
+     if (raop->current_video < 0) {
+@@ -102,57 +399,70 @@
+     free(hw_addr);
+ }    
+ 
++/* Control values use one complete decimal parameter; never default a bad
++ * request to zero, which would turn a parse failure into pause or seek. */
++static bool
++http_video_query_value(const char *url, const char *prefix, double maximum,
++                       double *value) {
++    size_t prefix_len = strlen(prefix);
++    if (!url || strncmp(url, prefix, prefix_len)) return false;
++    const char *number = url + prefix_len;
++    if (*number < '0' || *number > '9') return false;
++    if (strspn(number, "0123456789.") != strlen(number)) return false;
++    char *end = NULL;
++    double parsed = strtod(number, &end);
++    if (end == number || *end || !(parsed >= 0.0 && parsed <= maximum)) return false;
++    *value = parsed;
++    return true;
++}
++
++static void
++http_video_bad_control(http_response_t *response) {
++    http_response_init(response, "HTTP/1.1", 400, "Bad Request");
++    http_response_add_header(response, "Content-Length", "0");
++}
++
+ static void
+ http_handler_scrub(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                    char **response_data, int *response_datalen) {
+-    raop_t *raop = conn->raop;
+-    const char *url = http_request_get_url(request);
+-    const char *data = strstr(url, "?");
+-    float scrub_position = 0.0f;
+-    if (data) {
+-        data++;
+-        const char *position = strstr(data, "=") + 1;
+-        char *end = NULL;
+-        double value = strtod(position, &end);
+-        if (end && end != position) {
+-            scrub_position = (float) value;
+-            logger_log(raop->logger, LOGGER_DEBUG, "http_handler_scrub: got position = %.6f",
+-                       scrub_position);	  
+-        }
+-    }
+-    logger_log(raop->logger, LOGGER_DEBUG, "**********************SCRUB %f ***********************",scrub_position);
+-    raop->callbacks.on_video_scrub(raop->callbacks.cls, scrub_position);
++    if (!http_video_session_current(conn, request, response, false)) return;
++    double position = 0.0;
++    if (!http_video_query_value(http_request_get_url(request), "/scrub?position=",
++                                7.0 * 86400.0, &position)) {
++        http_video_bad_control(response);
++        return;
++    }
++    raop_t *raop = conn->raop;
++    logger_log(raop->logger, LOGGER_DEBUG, "http_handler_scrub: got position = %.6f", position);
++    raop->callbacks.on_video_scrub(raop->callbacks.cls, (float) position);
+ }
+ 
+ static void
+ http_handler_rate(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                   char **response_data, int *response_datalen) {
+-
+-    raop_t *raop = conn->raop;
+-    const char *url = http_request_get_url(request);
+-    const char *data = strstr(url, "?");
+-    float rate_value = 0.0f;
+-    if (data) {
+-        data++;
+-        const char *rate = strstr(data, "=") + 1;
+-        char *end = NULL;
+-        float value = strtof(rate, &end);
+-        if (end && end != rate) {
+-            rate_value =  value;
+-            logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate_value);
+-        }
+-    }
+-    raop->callbacks.on_video_rate(raop->callbacks.cls, rate_value);
++    if (!http_video_session_current(conn, request, response, false)) return;
++    double rate = 0.0;
++    if (!http_video_query_value(http_request_get_url(request), "/rate?value=", 1.0, &rate) ||
++        (rate != 0.0 && rate != 1.0)) {
++        http_video_bad_control(response);
++        return;
++    }
++    raop_t *raop = conn->raop;
++    logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate);
++    raop->callbacks.on_video_rate(raop->callbacks.cls, (float) rate);
+ }
+ 
+ static void
+ http_handler_stop(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                   char **response_data, int *response_datalen) {
++    if (!http_video_session_current(conn, request, response, false)) return;
+ 
+     raop_t *raop = conn->raop;
+     logger_log(raop->logger, LOGGER_INFO, "client HTTP request POST stop");
+ 
+     raop->callbacks.on_video_stop(raop->callbacks.cls);
++    /* Late playlist replies must not restart playback after explicit stop. */
++    raop_destroy_airplay_video(raop, -1);
+ }
+ 
+ /* handles PUT /setProperty http requests from Client to Server */
+@@ -161,6 +471,7 @@
+ http_handler_set_property(raop_conn_t *conn,
+                           http_request_t *request, http_response_t *response,
+                           char **response_data, int *response_datalen) {
++    if (!http_video_session_current(conn, request, response, false)) return;
+ 
+     raop_t *raop = conn->raop;
+     const char *url = http_request_get_url(request);
+@@ -179,7 +490,10 @@
+     */
+ 
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 404, "Not Found");
++        return;
++    }
+     if (!strcmp(property, "selectedMediaArray")) {
+         /* verify that this request contains a binary plist*/
+         char *header_str = NULL;
+@@ -378,6 +692,7 @@
+ http_handler_playback_info(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                            char **response_data, int *response_datalen)
+ {
++    if (!http_video_session_current(conn, request, response, true)) return;
+     raop_t *raop = conn->raop;
+     //const char *session_id = http_request_get_header(request, "X-Apple-Session-ID");
+     playback_info_t playback_info;
+@@ -429,32 +744,21 @@
+ static void
+ http_handler_reverse(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                      char **response_data, int *response_datalen) {
+-
+-    raop_t *raop = conn->raop;
+-    /* get http socket for send */
+-    int socket_fd = httpd_get_connection_socket (raop->httpd, (void *) conn);
+-    if (socket_fd < 0) {
+-        logger_log(raop->logger, LOGGER_ERR, "fcup_request failed to retrieve socket_fd from httpd");
+-        /* shut down connection? */
+-    }
+-    
+-    const char *purpose = http_request_get_header(request, "X-Apple-Purpose");
+-    const char *connection = http_request_get_header(request, "Connection");
+-    const char *upgrade = http_request_get_header(request, "Upgrade");
+-    logger_log(raop->logger, LOGGER_INFO, "client requested reverse connection: %s; purpose: %s  \"%s\"",
+-               connection, upgrade, purpose);
+-
++    raop_t *raop = conn->raop;
++    int socket_fd = httpd_get_connection_socket(raop->httpd, (void *) conn);
++    if (socket_fd < 0 || !conn->http_admitted || !conn->client_session_id ||
++        !fcup_peer_valid(conn->remote, conn->remotelen)) {
++        http_video_reject(response, 400, "Bad Request");
++        return;
++    }
++    fcup_retire_sender_channels(conn);
+     httpd_set_connection_type(raop->httpd, (void *) conn, CONNECTION_TYPE_PTTH);
+-    int type_PTTH = httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_PTTH);
+-
+-    if (type_PTTH == 1) {
+-        logger_log(raop->logger, LOGGER_DEBUG, "will use socket %d for %s connections", socket_fd, purpose);
+-        http_response_init(response, "HTTP/1.1", 101, "Switching Protocols");
+-        http_response_add_header(response, "Connection", "Upgrade");
+-        http_response_add_header(response, "Upgrade", "PTTH/1.0");
+-    } else {
+-        logger_log(raop->logger, LOGGER_ERR, "multiple TPPH connections (%d) are forbidden", type_PTTH );
+-    }    
++    conn->connection_type = CONNECTION_TYPE_PTTH;
++    conn->reverse_ready = true;
++    logger_log(raop->logger, LOGGER_DEBUG, "accepted sender reverse channel on socket %d", socket_fd);
++    http_response_init(response, "HTTP/1.1", 101, "Switching Protocols");
++    http_response_add_header(response, "Connection", "Upgrade");
++    http_response_add_header(response, "Upgrade", "PTTH/1.0");
+ }
+ 
+ /* the POST /action request from Client to Server on the AirPlay http channel follows a POST /event "FCUP Request"
+@@ -465,14 +769,18 @@
+ static void
+ http_handler_action(raop_conn_t *conn, http_request_t *request, http_response_t *response,
+                     char **response_data, int *response_datalen) {
++    if (!http_video_session_current(conn, request, response, false)) return;
+ 
+     raop_t *raop = conn->raop;
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 404, "Not Found");
++        return;
++    }
+     bool data_is_plist = false;
+     plist_t req_root_node = NULL;
+     uint64_t uint_val = 0;
+-    int request_id = 0;
++    uint64_t request_id = 0;
+     int fcup_response_statuscode = 0;
+     char *type = NULL;
+     bool logger_debug = (logger_get_level(raop->logger) >= LOGGER_DEBUG);
+@@ -544,6 +852,7 @@
+         assert(remove_uuid);
+         int id  =  get_playlist_by_uuid(raop, remove_uuid);
+         if (id == raop->current_video) {
++            http_video_fcup_clear(&raop->airplay_fcup);
+             raop->current_video = -1;
+             float position = raop->callbacks.on_video_playlist_remove(raop->callbacks.cls);
+             /* keep the playlist (until space is needed for another one) in case its playback_uuid is re-requested
+@@ -595,15 +904,12 @@
+                            fcup_response_statuscode);
+             }
+ 
+-            plist_t req_params_fcup_response_requestid_node = plist_dict_get_item(req_params_node,
+-                                                                     "FCUP_Response_RequestID");
+-            if (req_params_fcup_response_requestid_node) {
+-                plist_get_uint_val(req_params_fcup_response_requestid_node, &uint_val);
+-                request_id = (int) uint_val;
+-                uint_val = 0;
+-                logger_log(raop->logger, LOGGER_DEBUG, "FCUP_Response_RequestID =  %d", request_id);
+-            }
+-        }
++        }
++
++        plist_t req_params_fcup_response_requestid_node = plist_dict_get_item(
++            req_params_node, "FCUP_Response_RequestID");
++        if (!PLIST_IS_UINT(req_params_fcup_response_requestid_node)) goto post_action_error;
++        plist_get_uint_val(req_params_fcup_response_requestid_node, &request_id);
+ 
+         plist_t req_params_fcup_response_url_node = plist_dict_get_item(req_params_node, "FCUP_Response_URL");
+         if (!PLIST_IS_STRING(req_params_fcup_response_url_node)) {
+@@ -614,7 +920,14 @@
+         if (!fcup_response_url) {
+             goto post_action_error;
+         }
+-        logger_log(raop->logger, LOGGER_DEBUG, "FCUP_Response_URL =  %s", fcup_response_url);
++        if (!http_video_fcup_take(&raop->airplay_fcup, raop->current_video, request_id,
++                                  fcup_response_url, get_uri_prefix(airplay_video))) {
++            logger_log(raop->logger, LOGGER_DEBUG, "Ignoring obsolete FCUP playlist response");
++            plist_mem_free(fcup_response_url);
++            plist_mem_free(type);
++            plist_free(req_root_node);
++            return;
++        }
+ 	
+         plist_t req_params_fcup_response_data_node = plist_dict_get_item(req_params_node, "FCUP_Response_Data");
+         if (!PLIST_IS_DATA(req_params_fcup_response_data_node)){
+@@ -663,9 +976,20 @@
+             char *uri_local_prefix = get_uri_local_prefix(airplay_video);
+             playlist = select_master_playlist_language(airplay_video, playlist);
+             playlist_len = strlen(playlist);
+-            create_media_uri_table(uri_prefix, playlist, playlist_len, &uri_list, &num_uri);	
+-            char *new_master = adjust_master_playlist (playlist, playlist_len,  uri_prefix, uri_local_prefix);
++            if (create_media_uri_table(uri_prefix, playlist, playlist_len, &uri_list, &num_uri) ||
++                num_uri <= 0) {
++                free(playlist);
++                plist_mem_free(fcup_response_url);
++                goto post_action_error;
++            }
++            char *new_master = adjust_master_playlist(playlist, playlist_len, uri_prefix, uri_local_prefix);
+             free(playlist);
++            if (!new_master) {
++                for (int i = 0; i < num_uri; ++i) free(uri_list[i]);
++                free(uri_list);
++                plist_mem_free(fcup_response_url);
++                goto post_action_error;
++            }
+             store_master_playlist(airplay_video, new_master);
+             create_media_data_store(airplay_video, uri_list, num_uri);
+             free (uri_list);
+@@ -693,9 +1017,8 @@
+         int num_uri = get_num_media_uri(airplay_video);
+         int uri_num = get_next_media_uri_id(airplay_video);
+         if (uri_num <  num_uri) {
+-            fcup_request((void *) conn, get_media_uri_by_num(airplay_video, uri_num),
+-                                                             apple_session_id,
+-                                                             get_next_FCUP_RequestID(airplay_video));
++            if (!http_video_fcup_send(conn, get_media_uri_by_num(airplay_video, uri_num),
++                                      apple_session_id)) goto post_action_error;
+             set_next_media_uri_id(airplay_video, ++uri_num);
+         } else {
+             raop->callbacks.on_video_play(raop->callbacks.cls,
+@@ -740,8 +1063,9 @@
+     logger_log(raop->logger, LOGGER_DEBUG, "http_handler_play");
+ 
+     const char* apple_session_id = http_request_get_header(request, "X-Apple-Session-ID");
+-    if (!apple_session_id) {
+-        logger_log(raop->logger, LOGGER_ERR, "Play request had no X-Apple-Session-ID");
++    if (!apple_session_id || !apple_session_id[0] ||
++            strlen(apple_session_id) >= sizeof(raop->airplay_control_session)) {
++        logger_log(raop->logger, LOGGER_ERR, "Play request has invalid X-Apple-Session-ID");
+         goto play_error;
+     }
+ 
+@@ -763,12 +1087,14 @@
+ 
+     plist_from_bin(request_data, request_datalen, &req_root_node);
+ 
++    if (!req_root_node) goto play_error;
+     plist_t req_uuid_node = plist_dict_get_item(req_root_node, "uuid");
+     if (!req_uuid_node) {
+        goto play_error;
+     }
+     char* playback_uuid = NULL;
+     plist_get_string_val(req_uuid_node, &playback_uuid);
++    if (!playback_uuid) goto play_error;
+ 
+ #if 0
+     for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
+@@ -783,18 +1109,30 @@
+     int id = -1;
+     id = get_playlist_by_uuid(raop, playback_uuid);
+ 
++    /* A local playback URL exists before the sender has supplied every playlist.
++     * Reissue incomplete acquisition instead of treating it as a completed cache. */
++    if (id >= 0 && !airplay_video_cache_complete(raop->airplay_video[id])) {
++        raop_destroy_airplay_video(raop, id);
++        id = -1;
++    }
++
+     /* check if playlist is already downloaded and stored (may have been interrupted by advertisements ) */
+     if (id >= 0) {
+       //printf("====use EXISTING  airplay_video[%d] %p %s %s\n", id, raop->airplay_video[id], playback_uuid, get_playback_uuid(raop->airplay_video[id]));
+         plist_mem_free(playback_uuid);
++        playback_uuid = NULL;
+         plist_free(req_root_node);
++        req_root_node = NULL;
+         raop->current_video = id;
+         airplay_video = hls_get_current_video(raop);
+-        assert(airplay_video);
++        if (!airplay_video) {
++            goto play_error;
++        }
+         set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
+         float resume_pos = get_resume_position_seconds(airplay_video);
+         float start_pos = get_start_position_seconds(airplay_video);
+ 	//printf("========= %f ============call on_video_play===== %f ==========\n", start_pos, resume_pos);
++        http_video_session_set(conn, apple_session_id);
+         raop->callbacks.on_video_play(raop->callbacks.cls,
+                                       get_playback_location(airplay_video),
+                                       resume_pos > start_pos ? resume_pos : start_pos);
+@@ -833,7 +1171,10 @@
+     raop->current_video = id;
+     raop->airplay_video[id] = airplay_video_init(raop, raop->port, raop->lang);
+     airplay_video = hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        plist_mem_free(playback_uuid);
++        goto play_error;
++    }
+     set_apple_session_id(airplay_video, apple_session_id, strlen(apple_session_id));
+     set_playback_uuid(airplay_video, playback_uuid, strlen(playback_uuid));
+     plist_mem_free (playback_uuid);
+@@ -864,19 +1205,10 @@
+     } else {
+         plist_get_string_val(req_content_location_node, &playback_location);
+     }
+-
+-    plist_t req_client_proc_name_node = plist_dict_get_item(req_root_node, "clientProcName");
+-    if (!req_client_proc_name_node) {
+-        goto play_error;
+-    } else {
+-        plist_get_string_val(req_client_proc_name_node, &client_proc_name);
+-        if (!strstr(supported_hls_proc_names, client_proc_name)){
+-            logger_log(raop->logger, LOGGER_WARNING, "Unsupported HLS streaming format: clientProcName %s not found in supported list: %s",
+-                       client_proc_name, supported_hls_proc_names);
+-        }
+-        plist_mem_free(client_proc_name);
+-    }
+-
++    /* we support HLS playlists if the playback location is terminated by "/master.m3u8", otherwise pass location to player */
++    if (!playback_location || strlen(playback_location) > 16384 || strpbrk(playback_location, "\r\n")) goto play_error;
++    const char *uri_suffix = strstr(playback_location, "/master.m3u8");    
++    
+     plist_t req_start_position_seconds_node = plist_dict_get_item(req_root_node, "Start-Position-Seconds");
+     if (!req_start_position_seconds_node) {
+         logger_log(raop->logger, LOGGER_INFO, "No Start-Position-Seconds in Play request");	    
+@@ -885,14 +1217,28 @@
+          plist_get_real_val(req_start_position_seconds_node, &start_position);
+          start_position_seconds = (float) start_position;
+     }
++    if (!(start_position_seconds >= 0.0f && start_position_seconds <= 7 * 86400))
++        goto play_error;
+     set_start_position_seconds(airplay_video, (float) start_position_seconds);
+ 
+-    /* we only support HLS if the playback location is terminated by "/master.m3u8" */
+-    const char *uri_suffix = strstr(playback_location, "/master.m3u8");
+-    if (!uri_suffix) { 
+-        logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form:\n%s\n", playback_location);	    
+-        goto play_error;
+-    } else {
++    /* we now also support playing video from direct Content-Location sources  (such as Safari on iOS/macOS via airplay button)) */ 
++    if (!strncmp(playback_location, "http://", strlen("http://")) ||
++        !strncmp(playback_location, "https://", strlen("https://"))) {
++        set_playback_location(airplay_video, playback_location, strlen(playback_location));
++        http_video_session_set(conn, apple_session_id);
++        raop->callbacks.on_video_play(raop->callbacks.cls,
++                                      get_playback_location(airplay_video),
++                                      start_position_seconds);
++    } else if (http_video_fcup_source(playback_location)) {
++        plist_t req_client_proc_name_node = plist_dict_get_item(req_root_node, "clientProcName");
++        if (req_client_proc_name_node) {
++            plist_get_string_val(req_client_proc_name_node, &client_proc_name);
++            if (client_proc_name && !strstr(supported_hls_proc_names, client_proc_name)){
++                logger_log(raop->logger, LOGGER_WARNING, "Unsupported m3u8 HLS streaming format: clientProcName %s not found in supported list: %s",
++                           client_proc_name, supported_hls_proc_names);
++            }
++            plist_mem_free(client_proc_name);
++        }
+         size_t len = strlen(get_uri_local_prefix(airplay_video)) + strlen(uri_suffix);
+         char *location = (char *) calloc(len + 1, sizeof(char));
+         if (!location) {
+@@ -904,18 +1250,22 @@
+         set_playback_location(airplay_video, location, strlen(location));
+         free(location);
+         char *uri_prefix = (char *) calloc(strlen(playback_location) + 1, sizeof(char));
+-        if (!playback_location) {
+-            printf("Memeory allocation failed (playback_location)\n");
++        if (!uri_prefix) {
++            printf("Memory allocation failed (uri_prefix)\n");
+             exit(1);
+         }
+         strcat(uri_prefix, playback_location);
+         char *end = strstr(uri_prefix, "/master.m3u8");
+-        *end = '\0';						  
++        *end = '\0';
+         set_uri_prefix(airplay_video, uri_prefix, strlen(uri_prefix));
+         free (uri_prefix);
+-    }
+-    set_next_media_uri_id(airplay_video, 0);
+-    fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
++        set_next_media_uri_id(airplay_video, 0);
++        http_video_session_set(conn, apple_session_id);
++        if (!http_video_fcup_send(conn, playback_location, apple_session_id)) goto play_error;
++    } else {
++        logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form");
++        goto play_error;
++    }
+ 
+     plist_mem_free(playback_location);
+ 
+@@ -966,7 +1316,10 @@
+         return;
+     }
+     airplay_video_t *airplay_video = (airplay_video_t *) hls_get_current_video(raop);
+-    assert(airplay_video);
++    if (!airplay_video) {
++        http_response_init(response, "HTTP/1.1", 404, "Not Found");
++        return;
++    }
+     if (!strcmp(url, "/master.m3u8")){
+         char * master_playlist  = get_master_playlist(airplay_video);
+         if (master_playlist) {
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -18,6 +18,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <assert.h>
++#include <limits.h>
+ 
+ #include "raop.h"
+ #include "raop_rtp.h"
+@@ -41,6 +42,16 @@
+     }
+ }
+ #endif
++
++/* One pending reverse request belongs to one accepted playback generation. */
++typedef struct {
++    uint64_t generation;
++    uint64_t pending_generation;
++    int next_request_id;
++    int pending_request_id;
++    int pending_video;
++    char *pending_url;
++} airplay_fcup_state_t;
+ 
+ struct raop_s {
+     /* Callbacks for audio and video */
+@@ -84,6 +95,12 @@
+     /* place to store media_data_store */
+     airplay_video_t *airplay_video[MAX_AIRPLAY_VIDEO];
+     int current_video;
++    /* Last accepted HTTP video owner survives metadata cleanup at EOF. */
++    char airplay_control_session[128];
++    unsigned char airplay_control_remote[16];
++    int airplay_control_remotelen;
++    unsigned int airplay_control_zone_id;
++    airplay_fcup_state_t airplay_fcup;
+   
+     /* activate support for HLS live streaming */
+     bool hls_support;
+@@ -119,6 +136,20 @@
+     char *client_session_id;
+     bool authenticated;
+     bool have_active_remote;
++    bool pair_verified;
++    bool pin_srp_started;
++    bool pin_srp_verified;
++    bool pin_setup_complete;
++    bool pin_key_admitted;
++    bool pin_authenticated;
++    char pin_challenge[5];
++    bool http_authenticated;
++    bool http_admitted;
++    bool reverse_ready;
++    unsigned char http_auth_failures;
++    char http_device_id[18];
++    char http_nonce[33];
++    char http_password[5];
+ };
+ typedef struct raop_conn_s raop_conn_t;
+ 
+@@ -265,10 +296,43 @@
+ 
+     const char *client_session_id = http_request_get_header(request, "X-Apple-Session-ID");
+     const char *host = http_request_get_header(request, "Host");
+-    hls_request =  (host && !cseq && !client_session_id);
++    hls_request = (host && !cseq && !client_session_id &&
++                   !http_video_request_public(method, url));
++
++    /* Reject protected HTTP work before changing a media owner or transport. */
++    *response = http_response_create();
++    http_response_init(*response, protocol, 200, "OK");
++    if (hls_request && !http_video_peer_loopback(conn->remote, conn->remotelen)) {
++        http_video_reject(*response, 403, "Forbidden");
++        goto finish;
++    }
++    if (!strcmp(protocol, "HTTP/1.1") && !hls_request) {
++        if (client_session_id) {
++            size_t session_len = strlen(client_session_id);
++            if (!session_len || session_len >= sizeof(raop->airplay_control_session)) {
++                http_video_reject(*response, 400, "Bad Request");
++                goto finish;
++            }
++            if (conn->client_session_id && strcmp(client_session_id, conn->client_session_id)) {
++                http_video_reject(*response, 409, "Conflict");
++                goto finish;
++            }
++            if (!conn->client_session_id) {
++                conn->client_session_id = calloc(session_len + 1, sizeof(char));
++                if (!conn->client_session_id) {
++                    http_video_reject(*response, 503, "Service Unavailable");
++                    goto finish;
++                }
++                memcpy(conn->client_session_id, client_session_id, session_len);
++            }
++        }
++        if (!http_video_capture_device(conn, request, *response)) goto finish;
++        if (!http_video_request_public(method, url) &&
++            !http_video_request_admitted(conn, request, *response)) goto finish;
++    }
+ 
+     if (conn->connection_type == CONNECTION_TYPE_UNKNOWN) {
+-        if (cseq || ble) {
++        if (!strcmp(protocol, "RTSP/1.0") && (cseq || ble)) {
+             if (httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_RAOP)) {
+                 char ipaddr[40] = { '\0' };
+                 utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, ipaddr, (int) (sizeof(ipaddr)));
+@@ -280,7 +344,6 @@
+                     }
+                 } else {
+                     logger_log(raop->logger, LOGGER_WARNING, "rejecting new connection request from %s", ipaddr);
+-                    *response = http_response_create();
+                     http_response_init(*response, protocol, 409, "Conflict: Server is connected to another client");
+                     goto finish;
+                 }
+@@ -288,37 +351,10 @@
+             logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type RAOP", ptr);
+             httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_RAOP);
+             conn->connection_type = CONNECTION_TYPE_RAOP;
+-        } else if (client_session_id) {
+-            logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type AirPlay", ptr);            
++        } else if (client_session_id || http_video_request_public(method, url)) {
++            logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type AirPlay", ptr);
+             httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_AIRPLAY);
+             conn->connection_type = CONNECTION_TYPE_AIRPLAY;
+-            conn->client_session_id = (char *) calloc(strlen(client_session_id) + 1, sizeof(char));
+-            assert(conn->client_session_id);
+-            memcpy(conn->client_session_id, client_session_id, strlen(client_session_id));
+-            /* airplay video has been requested: shut down any running RAOP udp services */
+-            raop_conn_t *raop_conn = (raop_conn_t *) httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_RAOP, 1);
+-            if (raop_conn) {
+-                raop_rtp_mirror_t *raop_rtp_mirror = raop_conn->raop_rtp_mirror;
+-                if (raop_rtp_mirror) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP mirror"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_rtp_mirror_stop(raop_rtp_mirror);
+-                }
+-
+-                raop_rtp_t *raop_rtp = raop_conn->raop_rtp;
+-                if (raop_rtp) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP audio"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_rtp_stop(raop_rtp);
+-                }
+-
+-                raop_ntp_t *raop_ntp = raop_conn->raop_ntp;
+-                if (raop_rtp) {
+-                    logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping NTP time"
+-                               " service on RAOP connection %p", raop_conn);
+-                    raop_ntp_stop(raop_ntp);
+-                }
+-            }
+         } else if (host) {
+             logger_log(raop->logger, LOGGER_DEBUG, "New connection %p identified as Connection type HLS", ptr);            
+             httpd_set_connection_type(raop->httpd, ptr, CONNECTION_TYPE_HLS);
+@@ -327,10 +363,6 @@
+             logger_log(raop->logger, LOGGER_WARNING, "connection from unknown connection type");
+         }	  
+     }
+-
+-    /* this response code and message  will be modified by the handler if necessary */
+-    *response = http_response_create();
+-    http_response_init(*response, protocol, 200, "OK");
+ 
+     /* is this really necessary? or is it obsolete? (added for all RTSP requests EXCEPT "RECORD") */
+     if (cseq && strcmp(method, "RECORD")) {
+@@ -395,10 +427,6 @@
+         free(header_str);
+     }
+     
+-    if (client_session_id) {
+-        assert(!strcmp(client_session_id, conn->client_session_id));
+-    }
+-
+     logger_log(raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
+     raop_handler_t handler = NULL;
+     if (!hls_request && !strcmp(protocol, "RTSP/1.0")) {
+@@ -442,7 +470,15 @@
+         }
+     } else if (!hls_request && !strcmp(protocol, "HTTP/1.1")) {
+         if (!strcmp(method, "POST")) {
+-            if (!strcmp(url, "/reverse")) {
++            if (!strcmp(url, "/pair-pin-start")) {
++                handler = &raop_handler_pairpinstart;
++            } else if (!strcmp(url, "/pair-setup-pin")) {
++                handler = &raop_handler_pairsetup_pin;
++            } else if (!strcmp(url, "/pair-setup")) {
++                handler = &raop_handler_pairsetup;
++            } else if (!strcmp(url, "/pair-verify")) {
++                handler = &raop_handler_pairverify;
++            } else if (!strcmp(url, "/reverse")) {
+                 handler = &http_handler_reverse;
+             } else if (!strcmp(url, "/play")) {
+                 handler = &http_handler_play;
+@@ -565,7 +601,7 @@
+         raop_ntp_destroy(conn->raop_ntp);
+     }
+ 
+-    if (raop->callbacks.video_flush) {
++    if (conn->raop_rtp_mirror && raop->callbacks.video_flush) {
+         raop->callbacks.video_flush(raop->callbacks.cls);
+     }
+ 
+@@ -577,6 +613,9 @@
+         free(conn->client_session_id);
+     }
+ 
++    memset(conn->pin_challenge, 0, sizeof(conn->pin_challenge));
++    memset(conn->http_password, 0, sizeof(conn->http_password));
++    memset(conn->http_nonce, 0, sizeof(conn->http_nonce));
+     free(conn);
+ }
+ 
+@@ -861,6 +900,9 @@
+ 
+ void raop_destroy_airplay_video(raop_t *raop, int id) {
+     assert (id < MAX_AIRPLAY_VIDEO);
++    if (id < 0 || id == raop->airplay_fcup.pending_video) {
++        http_video_fcup_clear(&raop->airplay_fcup);
++    }
+     for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
+         if (id >= 0 && id != i) {
+             continue;
+--- a/lib/airplay_video.c
++++ b/lib/airplay_video.c
+@@ -18,6 +18,7 @@
+ // otherwise participating in them.  
+ 
+ #include <stdlib.h>
++#include <limits.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdbool.h>
+@@ -281,6 +282,22 @@
+     return airplay_video->local_uri_prefix;
+ }
+ 
++bool airplay_video_cache_complete(const airplay_video_t *airplay_video) {
++    if (!airplay_video || !airplay_video->playback_location ||
++        !airplay_video->playback_location[0]) return false;
++    if (!airplay_video->uri_prefix) return true;  /* Direct HTTP media. */
++    if (!airplay_video->uri_prefix[0] || !airplay_video->master_playlist ||
++        !airplay_video->master_playlist[0] || !airplay_video->media_data_store ||
++        airplay_video->num_uri <= 0) return false;
++    for (int i = 0; i < airplay_video->num_uri; ++i) {
++        int canonical = airplay_video->media_data_store[i].num;
++        if (canonical < 0 || canonical >= airplay_video->num_uri) return false;
++        const char *playlist = airplay_video->media_data_store[canonical].playlist;
++        if (!playlist || !playlist[0]) return false;
++    }
++    return true;
++}
++
+ int get_next_FCUP_RequestID(airplay_video_t *airplay_video) {    
+     return ++(airplay_video->FCUP_RequestID);
+ }
+@@ -308,108 +325,110 @@
+     char *name;
+ } language_t;
+ 
+-language_t* master_playlist_process_language(const char * data, int *slices, int *language_count) {
++static void
++master_playlist_free_languages(language_t *languages, int count) {
++    if (!languages) return;
++    for (int i = 1; i <= count; i++) free(languages[i].name);
++    free(languages);
++}
++
++/* The FCUP language filter understands a small optional subset of HLS.
++ * Attribute searches must stay within their media line. Unsupported metadata
++ * leaves the original master playlist intact for the media player. */
++static bool
++master_playlist_quoted_value(const char *line, const char *line_end,
++                             const char *key, const char **value, size_t *length) {
++    const char *start = strstr(line, key);
++    if (!start || start >= line_end) return false;
++    start += strlen(key);
++    if (start >= line_end || *start != '"') return false;
++    start++;
++    const char *end = memchr(start, '"', (size_t) (line_end - start));
++    if (!end || end == start) return false;
++    *value = start;
++    *length = (size_t) (end - start);
++    return true;
++}
++
++static bool
++master_playlist_language_line(const char *line, const char *line_end,
++                              language_t *language) {
++    const char *name = NULL, *code = NULL;
++    size_t name_len = 0, code_len = 0;
++    const char *default_value = strstr(line, "DEFAULT=");
++    if (!default_value || default_value >= line_end) return false;
++    default_value += strlen("DEFAULT=");
++    if (default_value >= line_end) return false;
++    if (!master_playlist_quoted_value(line, line_end, "NAME=", &name, &name_len) ||
++        !master_playlist_quoted_value(line, line_end, "LANGUAGE=", &code, &code_len)) return false;
++    if (name_len > 1024 || code_len >= sizeof(language->code)) return false;
++    const char *valid_code = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
++    if (strspn(code, valid_code) != code_len) return false;
++    language->name = calloc(name_len + 1, sizeof(char));
++    if (!language->name) return false;
++    memcpy(language->name, name, name_len);
++    memcpy(language->code, code, code_len);
++    language->code[code_len] = '\0';
++    language->is_default = ((size_t) (line_end - default_value) >= 3 &&
++                            !strncmp(default_value, "YES", 3));
++    language->start = line;
++    language->len = (int) (line_end + 1 - line);
++    return true;
++}
++
++language_t* master_playlist_process_language(const char *data, int *slices, int *language_count) {
++    *slices = 0;
+     *language_count = 0;
++    if (!data || strlen(data) > 1024 * 1024) return NULL;
+     const char *ptr = data;
+-    int count = 0, count1 = 0;
+-    while (ptr) {
+-        ptr = strstr(ptr,"#EXT-X-MEDIA:URI=");
+-        if(!ptr) {
+-            break;
+-        }
+-        ptr = strstr(ptr, "LANGUAGE=");
+-        if(!ptr) {
+-            break;
+-        }
+-        ptr = strstr(ptr,"YT-EXT-AUDIO-CONTENT-ID=");
+-        if(!ptr) {
+-            break;
+-        }
++    int count = 0;
++    while ((ptr = strstr(ptr, "#EXT-X-MEDIA:URI="))) {
++        const char *line_end = strchr(ptr, '\n');
++        const char *content_id = strstr(ptr, "YT-EXT-AUDIO-CONTENT-ID=");
++        if (!line_end || !content_id || content_id >= line_end) return NULL;
+         count++;
+-    }
+-    if (count == 0) {
+-        return NULL;
+-    }
+-    language_t *languages = (language_t *) calloc(count + 2, sizeof(language_t));
++        ptr = line_end + 1;
++    }
++    if (!count) return NULL;
++    language_t *languages = calloc((size_t) count + 2, sizeof(language_t));
++    if (!languages) return NULL;
++    ptr = data;
+     size_t length = 0;
+-    ptr = data;
+     for (int i = 1; i <= count; i++) {
+-        const char *end;
+-        int len_name;
+-        if (!(ptr = strstr(ptr, "#EXT-X-MEDIA"))) {
+-            break;
+-        }
++        const char *line = strstr(ptr, "#EXT-X-MEDIA:URI=");
++        const char *line_end = line ? strchr(line, '\n') : NULL;
++        if (!line || !line_end) goto unsupported;
+         if (i == 1) {
+-            length = (int) (ptr - data);
+             languages[0].start = data;
+-            languages[0].len = length;
+-            *languages[0].code = '\0';
+-            languages[0].name = NULL;
+-        }
+-        languages[i].start = ptr;
+-
+-	    if (!(ptr = strstr(ptr, "DEFAULT="))) {
+-            break;
+-        }
+-	    ptr += strlen("DEFAULT=");
+-	    languages[i].is_default = !strncmp(ptr, "YES", strlen("YES"));
+-	    if (!(ptr = strstr(ptr, "NAME="))) {
+-            break;
+-        }
+-	    ptr += strlen("NAME=");
+-	    end = strchr(++ptr,'"');
+-	    if (!end) {
+-            break;
+-        }
+-	    len_name = end - ptr;
+-	    languages[i].name = (char *) calloc(len_name + 1, sizeof(char));
+-	    memcpy(languages[i].name, ptr, len_name *sizeof(char));
+-	    if (!(ptr = strstr(ptr, "LANGUAGE="))) {
+-            break;
+-        }
+-        if (!(ptr = strchr(ptr,'"'))) {
+-            break;
+-        }
+-        if (!(end = strchr(++ptr,'"'))) {
+-            break;
+-        }
+-        strncpy(languages[i].code, ptr, end - ptr);
+-        if (!(ptr = strchr(ptr,'\n'))) {
+-            break;
+-        }
+-        count1++;
+-        languages[i].len = (int) (ptr + 1 - languages[i].start);
+-	    length += languages[i].len;
+-    }
+-    assert (count1 == count);
+-    
+-    languages[count + 1].start = ++ptr;
+-    languages[count + 1].len = strlen(ptr);
+-    *languages[count + 1].code = '\0';
+-    languages[count + 1].name = NULL;
+-
+-    length += languages[count + 1].len;
+-    assert(length == strlen(data));
++            languages[0].len = (int) (line - data);
++            length = (size_t) languages[0].len;
++        } else if (line != ptr) {
++            goto unsupported;
++        }
++        if (!master_playlist_language_line(line, line_end, &languages[i])) goto unsupported;
++        length += (size_t) languages[i].len;
++        ptr = line_end + 1;
++    }
++    languages[count + 1].start = ptr;
++    languages[count + 1].len = (int) strlen(ptr);
++    length += (size_t) languages[count + 1].len;
++    if (length != strlen(data)) goto unsupported;
++    int copies = 0;
++    for (int i = 1; i <= count; i++) {
++        if (!strcmp(languages[i].code, languages[1].code)) copies++;
++    }
++    if (!copies || count % copies) goto unsupported;
++    int choices = count / copies;
++    for (int i = choices + 1; i <= count; i++) {
++        if (strcmp(languages[i].code, languages[i - choices].code)) goto unsupported;
++    }
+     *slices = count + 2;
+-
+-    int copies = 0;
+-    for (int i = 1; i < count; i++) {
+-        if (!strcmp(languages[i].code, languages[1].code)) {
+-            copies++;
+-        }
+-     }
+-
+-    *language_count = count/copies;
+-    assert(count == *language_count * copies);
+-
+-    /* verify expected structure of language choice information */
+-    for (int i = 1; i <= count; i++) {
+-  	int j = i - *language_count;
+-        if (j > 0) {
+-            assert (!strcmp(languages[i].code, languages[j].code));
+-        }
+-    }
++    *language_count = choices;
+     return languages;
++
++unsupported:
++    master_playlist_free_languages(languages, count);
++    return NULL;
+ }
+ 
+ char * select_master_playlist_language(airplay_video_t *airplay_video, char *master_playlist) {
+@@ -442,7 +461,10 @@
+         printf("%2d %-5.5s \"%s\" %s\n",i, languages[i].code, languages[i].name, (languages[i].is_default ? "(DEFAULT)" : ""));
+     }
+     printf("\n");
+-    assert(i_default >= 0);
++    if (i_default < 0) {
++        master_playlist_free_languages(languages, slices - 2);
++        return master_playlist;
++    }
+ 
+     const char *ptrc = airplay_video->lang;;
+     code = NULL;
+@@ -486,10 +508,12 @@
+     if (name != language_name) {   /* compare addresses */
+         size_t len = strlen(name);
+         char *new_language_name = (char *) calloc(len + 1, sizeof(char));
+-        char *new_language_code = (char *) calloc(len + 1, sizeof(char));
++        char *new_language_code = (char *) calloc(strlen(code) + 1, sizeof(char));
+         if (!new_language_name || !new_language_code) {
+-            printf("Memory allocation failure (new_language_name/code\n");
+-            exit (1);
++            free(new_language_name);
++            free(new_language_code);
++            master_playlist_free_languages(languages, slices - 2);
++            return master_playlist;
+         }
+         memcpy(new_language_name, name, len);
+         set_language_name(airplay_video, new_language_name, len);
+@@ -505,6 +529,10 @@
+         }
+     }
+     char *new_master_playlist = (char *) calloc(len + 1, sizeof(char));
++    if (!new_master_playlist) {
++        master_playlist_free_languages(languages, slices - 2);
++        return master_playlist;
++    }
+ 
+     char *ptr = new_master_playlist;
+     for (int i = 0; i < slices; i++) {
+@@ -514,10 +542,7 @@
+         }
+     }
+ 
+-    for (int i = 1; i <= slices - 2 ; i++) {
+-        free (languages[i].name);
+-    }
+-    free (languages);
++    master_playlist_free_languages(languages, slices - 2);
+     free (master_playlist);
+     
+     return new_master_playlist;
+@@ -692,6 +717,7 @@
+ /* parse Master Playlist, make table of Media Playlist uri's that it lists */
+ int create_media_uri_table(const char *url_prefix, const char *master_playlist_data,
+                            int datalen, char ***media_uri_table, int *num_uri) {
++    if (!url_prefix || !url_prefix[0] || !master_playlist_data || datalen <= 0) return -1;
+     const char *ptr = strstr(master_playlist_data, url_prefix);
+     char ** table = NULL;
+     if (ptr == NULL) {
+@@ -742,53 +768,57 @@
+ }
+ 
+ /* Adjust uri prefixes in the Master Playlist, for sending to the Media Player */
++static bool master_playlist_rewrite_append(char *output, size_t limit, size_t *used,
++                                           const char *data, size_t length) {
++    if (*used > limit || length > limit - *used) return false;
++    if (output && length) memcpy(output + *used, data, length);
++    *used += length;
++    return true;
++}
++
++static bool master_playlist_rewrite_pass(const char *data, size_t data_length,
++                                         const char *prefix, const char *replacement,
++                                         char *output, size_t limit, size_t *written) {
++    if (!prefix || !prefix[0] || !replacement) return false;
++    size_t prefix_length = strlen(prefix);
++    size_t replacement_length = strlen(replacement);
++    size_t used = 0;
++    const char *cursor = data;
++    const char *end = data + data_length;
++    while (cursor < end) {
++        const char *match = strstr(cursor, prefix);
++        size_t unchanged = (size_t) ((match ? match : end) - cursor);
++        if (!master_playlist_rewrite_append(output, limit, &used, cursor, unchanged)) return false;
++        if (!match) break;
++        if (!master_playlist_rewrite_append(output, limit, &used, replacement, replacement_length))
++            return false;
++        /* Counting and copying share this non-overlapping traversal. */
++        cursor = match + prefix_length;
++    }
++    *written = used;
++    return true;
++}
++
+ char *adjust_master_playlist (char *fcup_response_data, int fcup_response_datalen,
+                               const char *uri_prefix, char *uri_local_prefix) {
+-    size_t uri_prefix_len = strlen(uri_prefix);
+-    size_t uri_local_prefix_len = strlen(uri_local_prefix);
+-    int counter = 0;
+-    char *ptr = strstr(fcup_response_data, uri_prefix);
+-    while (ptr != NULL) {
+-        counter++;
+-        ptr++;
+-        ptr = strstr(ptr, uri_prefix);
+-    }
+-
+-    size_t len = uri_local_prefix_len - uri_prefix_len;
+-    len *= counter;
+-    len += fcup_response_datalen;
+-    int byte_count = 0;
+-    int new_len = (int) len;
+-    char *new_master = (char *) malloc(new_len + 1);
+-    if (!new_master) {
+-        printf("Memory allocation failure (new_master)\n");
+-        exit(1);
+-    }
+-    new_master[new_len] = '\0';
+-    char *first = fcup_response_data;
+-    char *new = new_master;
+-    char *last = strstr(first, uri_prefix);
+-    counter  = 0;
+-    while (last != NULL) {
+-        counter++;
+-        len = last - first;
+-        memcpy(new, first, len);
+-        byte_count += len;
+-        first = last + uri_prefix_len;
+-        new += len;
+-        memcpy(new, uri_local_prefix, uri_local_prefix_len);
+-        byte_count += uri_local_prefix_len;
+-        new += uri_local_prefix_len;
+-        last = strstr(last + uri_prefix_len, uri_prefix);
+-        if (last  == NULL) {
+-            len = fcup_response_data  + fcup_response_datalen  - first;
+-            memcpy(new, first, len);
+-            byte_count += len;
+-            break;
+-        }
+-    }
+-    assert(byte_count == new_len); 
+-    return new_master;
++    if (!uri_prefix || !uri_prefix[0] || !uri_local_prefix || !uri_local_prefix[0] ||
++        !fcup_response_data || fcup_response_datalen <= 0 ||
++        strlen(fcup_response_data) != (size_t) fcup_response_datalen) return NULL;
++    size_t required = 0;
++    if (!master_playlist_rewrite_pass(fcup_response_data, (size_t) fcup_response_datalen,
++                                      uri_prefix, uri_local_prefix, NULL, INT_MAX, &required) ||
++        required == SIZE_MAX) return NULL;
++    char *rewritten = malloc(required + 1);
++    if (!rewritten) return NULL;
++    size_t written = 0;
++    if (!master_playlist_rewrite_pass(fcup_response_data, (size_t) fcup_response_datalen,
++                                      uri_prefix, uri_local_prefix, rewritten, required, &written) ||
++        written != required) {
++        free(rewritten);
++        return NULL;
++    }
++    rewritten[written] = '\0';
++    return rewritten;
+ }
+ 
+ char *adjust_yt_condensed_playlist(const char *media_playlist) {
+--- a/lib/raop_handlers.h
++++ b/lib/raop_handlers.h
+@@ -248,11 +248,51 @@
+     http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
+ }
+ 
++/* A verified legacy signature alone is not evidence of the configured PIN.
++ * Keep the SRP PIN proof and the trusted key decision separate until the
++ * final pair-verify signature has completed. */
++static void
++raop_pairing_clear_proof(raop_conn_t *conn) {
++    conn->pin_srp_started = false;
++    conn->pin_srp_verified = false;
++    conn->pin_setup_complete = false;
++    conn->pin_key_admitted = false;
++    conn->pin_authenticated = false;
++    conn->pair_verified = false;
++    conn->http_admitted = false;
++}
++
++static bool
++raop_pairing_key_admitted(raop_conn_t *conn, const unsigned char *key) {
++    char *candidate = NULL;
++    ed25519_pk_to_base64(key, &candidate);
++    if (!candidate) return false;
++    bool admitted = false;
++    if (conn->pin_setup_complete) {
++        char *device = NULL, *paired_key = NULL;
++        get_pairing_session_client_data(conn->session, &device, &paired_key);
++        admitted = paired_key && !strcmp(candidate, paired_key);
++        free(paired_key);
++    } else if (conn->raop->use_pin && conn->raop->callbacks.check_register) {
++        admitted = conn->raop->callbacks.check_register(conn->raop->callbacks.cls, candidate);
++    }
++    free(candidate);
++    return admitted;
++}
++
++static void
++raop_pairing_verify_complete(raop_conn_t *conn) {
++    conn->pair_verified = true;
++    conn->pin_authenticated = conn->pin_key_admitted;
++}
++
+ static void
+ raop_handler_pairpinstart(raop_conn_t *conn,
+                           http_request_t *request, http_response_t *response,
+                           char **response_data, int *response_datalen) {
+     raop_t *raop = conn->raop;
++    raop_pairing_clear_proof(conn);
++    memset(conn->pin_challenge, 0, sizeof(conn->pin_challenge));
+     logger_log(raop->logger, LOGGER_INFO, "client sent PAIR-PIN-START request");
+     int pin_4 = 0;
+     if (raop->pin > 9999) {
+@@ -261,12 +301,16 @@
+         pin_4 = random_pin();
+         if (pin_4 < 0) {
+             logger_log(raop->logger, LOGGER_ERR, "Failed to generate random pin");
++            http_response_init(response, http_request_get_protocol(request), 503, "Service Unavailable");
++            http_response_add_header(response, "Content-Length", "0");
++            return;
+         } else {
+             raop->pin = (unsigned short) pin_4 % 10000;
+         }
+     }
+     char pin[6] = { '\0' };
+     snprintf(pin, 5, "%04u", pin_4);
++    memcpy(conn->pin_challenge, pin, sizeof(conn->pin_challenge));
+     if (raop->callbacks.display_pin) {
+          raop->callbacks.display_pin(raop->callbacks.cls, pin);
+     }
+@@ -309,6 +353,14 @@
+   
+     if (PLIST_IS_STRING(req_method_node) && PLIST_IS_STRING(req_user_node)) {
+         /* this is the initial pair-setup-pin request */
++        raop_pairing_clear_proof(conn);
++        if (!conn->pin_challenge[0] && raop->pin > 9999) {
++            snprintf(conn->pin_challenge, sizeof(conn->pin_challenge), "%04u", raop->pin % 10000);
++        }
++        if (!conn->pin_challenge[0]) {
++            plist_free(req_root_node);
++            goto authentication_failed;
++        }
+         const char *salt = NULL;
+         char pin[6] = { '\0' };
+         const char *pk = NULL;
+@@ -316,17 +368,18 @@
+         char *method = NULL;
+         char *user = NULL;
+         plist_get_string_val(req_method_node, &method);
+-        if (strncmp(method, "pin", strlen (method))) {
+-            logger_log(raop->logger, LOGGER_ERR, "error, required method is \"pin\", client requested \"%s\"", method);
+-            free (method);
+-            plist_free (req_root_node);
+-            return;
++        if (!method || strcmp(method, "pin")) {
++            logger_log(raop->logger, LOGGER_ERR, "pair-setup-pin requires the PIN method");
++            free(method);
++            plist_free(req_root_node);
++            goto authentication_failed;
+         }
+         plist_mem_free(method);
+         method = NULL;
+         plist_get_string_val(req_user_node, &user);
+         logger_log(raop->logger, LOGGER_INFO, "pair-setup-pin:  device_id = %s", user);
+-        snprintf(pin, 6, "%04u", raop->pin % 10000);
++        memcpy(pin, conn->pin_challenge, sizeof(conn->pin_challenge));
++        memset(conn->pin_challenge, 0, sizeof(conn->pin_challenge));
+         if (raop->pin < 10000) {
+             raop->pin = 0;
+         }
+@@ -339,6 +392,7 @@
+             logger_log(raop->logger, LOGGER_ERR, "failed to create user, err = %d", ret);
+             goto authentication_failed;
+         }
++        conn->pin_srp_started = true;
+         plist_t res_root_node = plist_new_dict();
+         plist_t res_salt_node = plist_new_data(salt, len_salt);
+         plist_t res_pk_node = plist_new_data(pk, len_pk);
+@@ -350,6 +404,10 @@
+         return;
+     } else if (PLIST_IS_DATA(req_pk_node) && PLIST_IS_DATA(req_proof_node)) {
+         /* this is the second part of pair-setup-pin request */
++        if (!conn->pin_srp_started) {
++            plist_free(req_root_node);
++            goto authentication_failed;
++        }
+         char *client_pk = NULL;
+         char *client_proof = NULL;
+         unsigned char proof[64] = { '\0' };
+@@ -358,8 +416,12 @@
+         uint64_t client_proof_len = 0;
+         plist_get_data_val(req_pk_node, &client_pk, &client_pk_len); 
+         plist_get_data_val(req_proof_node, &client_proof, &client_proof_len);
+-        if (client_proof_len != sizeof(proof)) {
+-            logger_log(raop->logger, LOGGER_ERR, "Client Authentication Failure (client_proof_len %d invalid)", (int) client_proof_len);
++        if (!client_pk || !client_proof || !client_pk_len || client_pk_len > SRP_PK_SIZE ||
++            client_proof_len != sizeof(proof)) {
++            logger_log(raop->logger, LOGGER_ERR, "Client Authentication Failure (invalid SRP proof fields)");
++            free(client_pk);
++            free(client_proof);
++            plist_free(req_root_node);
+             goto authentication_failed;
+         }
+         if (logger_debug) {
+@@ -377,6 +439,8 @@
+             logger_log(raop->logger, LOGGER_ERR, "Client Authentication Failure (client proof not validated)");
+             goto authentication_failed;
+         }
++        conn->pin_srp_started = false;
++        conn->pin_srp_verified = true;
+         if (logger_debug) {
+ 	    char *str = utils_data_to_string((const unsigned char *) proof, sizeof(proof), 20);
+             logger_log(raop->logger, LOGGER_DEBUG, "server SRP6a proof <M1> :\n%s", str);
+@@ -391,6 +455,10 @@
+         return;
+     } else if (PLIST_IS_DATA(req_epk_node) && PLIST_IS_DATA(req_authtag_node)) {
+         /* this is the third part of pair-setup-pin request */
++        if (!conn->pin_srp_verified) {
++            plist_free(req_root_node);
++            goto authentication_failed;
++        }
+         char *client_epk = NULL;
+         char *client_authtag = NULL;
+         uint64_t client_epk_len = 0;
+@@ -400,6 +468,13 @@
+         int ret = 0;
+         plist_get_data_val(req_epk_node, &client_epk, &client_epk_len); 
+         plist_get_data_val(req_authtag_node, &client_authtag, &client_authtag_len);
++        if (!client_epk || !client_authtag ||
++            client_epk_len != sizeof(epk) || client_authtag_len != sizeof(authtag)) {
++            free(client_epk);
++            free(client_authtag);
++            plist_free(req_root_node);
++            goto authentication_failed;
++        }
+ 
+         if (logger_debug) {
+             char *str = utils_data_to_string((const unsigned char *) client_epk, client_epk_len, 16);
+@@ -415,12 +490,14 @@
+         free (client_epk);
+         plist_free(req_root_node);
+         ret = srp_confirm_pair_setup(conn->session, raop->pairing, epk, authtag);
+-        if (ret < 0) {
++        if (ret <= 0) {
+             logger_log(raop->logger, LOGGER_ERR, "pair-pin-setup (step 3): client authentication failed\n");
+             goto authentication_failed;
+         } else {
+             logger_log(raop->logger, LOGGER_DEBUG, "pair-pin-setup success\n");
+         }
++        conn->pin_srp_verified = false;
++        conn->pin_setup_complete = true;
+         pairing_session_set_setup_status(conn->session);
+         plist_t res_root_node = plist_new_dict();
+         plist_t res_epk_node = plist_new_data((const char *) epk, 32);
+@@ -433,7 +510,10 @@
+         return;
+     }
+  authentication_failed:;
+-    http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
++    raop_pairing_clear_proof(conn);
++    memset(conn->pin_challenge, 0, sizeof(conn->pin_challenge));
++    http_response_init(response, http_request_get_protocol(request), 470, "Client Authentication Failure");
++    http_response_add_header(response, "Content-Length", "0");
+ }
+ 
+ static void
+@@ -442,6 +522,8 @@
+                        char **response_data, int *response_datalen)
+ {
+     raop_t *raop = conn->raop;
++    raop_pairing_clear_proof(conn);
++    memset(conn->pin_challenge, 0, sizeof(conn->pin_challenge));
+     unsigned char public_key[ED25519_KEY_SIZE];
+     //const char *data;
+     int datalen = 0;
+@@ -470,54 +552,38 @@
+                         char **response_data, int *response_datalen)
+ {
+     raop_t *raop = conn->raop;
+-    bool register_check = false;  
++    conn->pair_verified = false;
++    conn->pin_authenticated = false;
++    conn->http_admitted = false;
+     if (pairing_session_check_handshake_status(conn->session)) {
+         if (raop->use_pin) {
+             pairing_session_set_setup_status(conn->session);
+-            register_check = true;
+         } else {
+             return;
+         }
+     }
+     unsigned char public_key[X25519_KEY_SIZE];
+     unsigned char signature[PAIRING_SIG_SIZE];
+-    const unsigned char *data = NULL;
+     int datalen = 0;
+-
+-    data = (unsigned char *) http_request_get_data(request, &datalen);
+-    if (datalen < 4) {
+-        logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+-        return;
+-    }
++    const unsigned char *data = (unsigned char *) http_request_get_data(request, &datalen);
++    if (!data || datalen < 4) return;
++
+     switch (data[0]) {
+     case 1:
+-        if (datalen != 4 + X25519_KEY_SIZE + ED25519_KEY_SIZE) {
+-            logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
++        conn->pin_key_admitted = false;
++        if (datalen != 4 + X25519_KEY_SIZE + ED25519_KEY_SIZE) return;
++        conn->pin_key_admitted = raop_pairing_key_admitted(conn, data + 4 + X25519_KEY_SIZE);
++        if (raop->use_pin && !conn->pin_key_admitted) {
++            http_response_init(response, http_request_get_protocol(request), 470,
++                               "Client Authentication Failure");
++            http_response_add_header(response, "Content-Length", "0");
+             return;
+         }
+-        /* We can fall through these errors, the result will just be garbage... */
+-        if (pairing_session_handshake(conn->session, data + 4, data + 4 + X25519_KEY_SIZE)) {
+-            logger_log(raop->logger, LOGGER_ERR, "Error initializing pair-verify handshake");
+-        }
+-        if (pairing_session_get_public_key(conn->session, public_key)) {
+-            logger_log(raop->logger, LOGGER_ERR, "Error getting ECDH public key");
+-        }
+-        if (pairing_session_get_signature(conn->session, signature)) {
+-            logger_log(raop->logger, LOGGER_ERR, "Error getting ED25519 signature");
+-        }
+-        if (register_check) {
+-            bool registered_client = true;
+-            if (raop->callbacks.check_register) {
+-                const unsigned char *pk = data + 4 + X25519_KEY_SIZE;
+-                char *pk64 = NULL;
+-                ed25519_pk_to_base64(pk, &pk64);
+-                registered_client = raop->callbacks.check_register(raop->callbacks.cls, pk64);
+-                free (pk64);
+-            }
+-
+-            if (!registered_client) {
+-                return;
+-            }
++        if (pairing_session_handshake(conn->session, data + 4, data + 4 + X25519_KEY_SIZE) ||
++            pairing_session_get_public_key(conn->session, public_key) ||
++            pairing_session_get_signature(conn->session, signature)) {
++            conn->pin_key_admitted = false;
++            return;
+         }
+         *response_data = calloc(1, sizeof(public_key) + sizeof(signature));
+         if (*response_data) {
+@@ -528,18 +594,14 @@
+         }
+         break;
+     case 0:
+-        logger_log(raop->logger, LOGGER_DEBUG, "2nd pair-verify step: checking signature");
+-        if (datalen != 4 + PAIRING_SIG_SIZE) {
+-            logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+-            return;
+-        }
+-
+-        if (pairing_session_finish(conn->session, data + 4)) {
+-            logger_log(raop->logger, LOGGER_ERR, "Incorrect pair-verify signature");
++        if (datalen != 4 + PAIRING_SIG_SIZE ||
++            pairing_session_finish(conn->session, data + 4)) {
++            conn->pin_key_admitted = false;
+             http_response_set_disconnect(response, 1);
+             return;
+         }
+-        logger_log(raop->logger, LOGGER_DEBUG, "pair-verify: signature is verified");	    
++        raop_pairing_verify_complete(conn);
++        logger_log(raop->logger, LOGGER_DEBUG, "pair-verify: signature is verified");
+         http_response_add_header(response, "Content-Type", "application/octet-stream");
+         break;
+     }
+--- a/lib/fcup_request.h
++++ b/lib/fcup_request.h
+@@ -67,6 +67,73 @@
+     return plist_xml; //needs to be freed after use
+ }
+ 
++static bool
++fcup_peer_valid(const unsigned char *peer, int length) {
++    return peer && (length == 4 || length == 16);
++}
++
++static bool
++fcup_peer_equal(const unsigned char *left, int left_len, unsigned int left_zone,
++                 const unsigned char *right, int right_len, unsigned int right_zone) {
++    if (!fcup_peer_valid(left, left_len) || !fcup_peer_valid(right, right_len)) return false;
++    static const unsigned char mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255};
++    if (left_len == 16 && !memcmp(left, mapped, sizeof(mapped))) {
++        left += 12;
++        left_len = 4;
++    }
++    if (right_len == 16 && !memcmp(right, mapped, sizeof(mapped))) {
++        right += 12;
++        right_len = 4;
++    }
++    if (left_len != right_len || (left_len != 4 && left_len != 16)) return false;
++    if (left_len == 16 && left_zone != right_zone) return false;
++    return !memcmp(left, right, (size_t) left_len);
++}
++
++static bool
++fcup_same_sender(const raop_conn_t *left, const raop_conn_t *right) {
++    return left->client_session_id && right->client_session_id &&
++           !strcmp(left->client_session_id, right->client_session_id) &&
++           fcup_peer_equal(left->remote, left->remotelen, left->zone_id,
++                           right->remote, right->remotelen, right->zone_id);
++}
++
++static bool
++fcup_sender_current(const raop_t *raop, const raop_conn_t *conn) {
++    return raop->airplay_control_session[0] && conn->client_session_id &&
++           !strcmp(raop->airplay_control_session, conn->client_session_id) &&
++           fcup_peer_equal(raop->airplay_control_remote, raop->airplay_control_remotelen,
++                           raop->airplay_control_zone_id,
++                           conn->remote, conn->remotelen, conn->zone_id);
++}
++
++/* A newer reverse channel replaces only the same independently admitted sender. */
++static void
++fcup_retire_sender_channels(raop_conn_t *sender) {
++    raop_t *raop = sender->raop;
++    int count = httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_PTTH);
++    for (int i = 1; i <= count; ++i) {
++        raop_conn_t *reverse = httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_PTTH, i);
++        if (reverse && reverse != sender && fcup_same_sender(reverse, sender)) {
++            reverse->reverse_ready = false;
++            httpd_schedule_connection_removal(raop->httpd, reverse);
++        }
++    }
++}
++
++static raop_conn_t *
++fcup_reverse_for_sender(raop_conn_t *sender) {
++    raop_t *raop = sender->raop;
++    if (!sender->http_admitted || !fcup_sender_current(raop, sender)) return NULL;
++    int count = httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_PTTH);
++    for (int i = 1; i <= count; ++i) {
++        raop_conn_t *reverse = httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_PTTH, i);
++        if (reverse && reverse->reverse_ready && reverse->http_admitted &&
++            fcup_sender_current(raop, reverse)) return reverse;
++    }
++    return NULL;
++}
++
+ int fcup_request(void *conn_opaque, const char *media_url, const char *client_session_id, int request_id) {
+ 
+     raop_conn_t *conn = (raop_conn_t *) conn_opaque;
+@@ -74,7 +141,13 @@
+     int datalen = 0;
+     int requestlen = 0;
+ 
+-    int socket_fd = httpd_get_connection_socket_by_type(raop->httpd, CONNECTION_TYPE_PTTH, 1);
++    raop_conn_t *reverse = fcup_reverse_for_sender(conn);
++    if (!reverse || !client_session_id || strcmp(client_session_id, raop->airplay_control_session)) {
++        logger_log(raop->logger, LOGGER_WARNING, "No admitted reverse channel for current AirPlay sender");
++        return -1;
++    }
++    int socket_fd = httpd_get_connection_socket(raop->httpd, (void *) reverse);
++    if (socket_fd < 0) return -1;
+     
+     logger_log(raop->logger, LOGGER_DEBUG, "fcup_request send socket = %d", socket_fd);
+     
+--- a/lib/airplay_video.h
++++ b/lib/airplay_video.h
+@@ -46,6 +46,7 @@
+ void set_language_name(airplay_video_t *airplay_video, const char *language_name, size_t len);
+ const char *get_language_name(airplay_video_t *airplay_video);
+ 
++bool airplay_video_cache_complete(const airplay_video_t *airplay_video);
+ int get_next_FCUP_RequestID(airplay_video_t *airplay_video);    
+ void set_next_media_uri_id(airplay_video_t *airplay_video, int id);
+ int get_next_media_uri_id(airplay_video_t *airplay_video);
+--- a/lib/httpd.c
++++ b/lib/httpd.c
+@@ -353,6 +353,19 @@
+             continue;
+         }
+         connection->pending_remove = 1;
++    }
++}
++
++/* Called from a request callback: normal loop cleanup owns socket teardown. */
++void
++httpd_schedule_connection_removal(httpd_t *httpd, void *user_data) {
++    if (!httpd || !user_data) return;
++    for (int i = 0; i < httpd->max_connections; ++i) {
++        http_connection_t *connection = &httpd->connections[i];
++        if (connection->connected && connection->user_data == user_data) {
++            connection->pending_remove = 1;
++            return;
++        }
+     }
+ }
+ 
+--- a/lib/httpd.h
++++ b/lib/httpd.h
+@@ -40,6 +40,7 @@
+ bool httpd_nohold(httpd_t *httpd);
+ void httpd_remove_known_connections(httpd_t *httpd);
+ void httpd_remove_connections_by_type(httpd_t *httpd, connection_type_t type);
++void httpd_schedule_connection_removal(httpd_t *httpd, void *user_data);
+ 
+ int httpd_set_connection_type (httpd_t *http, void *user_data, connection_type_t type);
+ int httpd_count_connection_type (httpd_t *http, connection_type_t type);

@@ -4,12 +4,22 @@ import asyncio
 import json
 import re
 from pathlib import Path
+
 from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-async def main():
+def _html_handler(sidebar: int):  # noqa: ANN202 - playwright route handler
+    """Build a route handler serving the toolbar test page with a sidebar offset."""
+    body = '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;height:100vh"><div style="height:auto;margin-left:SIDEBARpx"><ubuntu-desktop-panel></ubuntu-desktop-panel></div></body></html>'.replace(
+        "SIDEBAR", str(sidebar)
+    )
+    return lambda route: route.fulfill(content_type="text/html", body=body)
+
+
+async def main() -> None:  # noqa: PLR0915 - long manual browser check
+    """Run the compact panel checks across viewports."""
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
             executable_path="/usr/bin/google-chrome",
@@ -34,12 +44,7 @@ async def main():
                 )
                 await page.route(
                     "**/toolbar-test",
-                    lambda route: route.fulfill(
-                        content_type="text/html",
-                        body='<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;height:100vh"><div style="height:auto;margin-left:SIDEBARpx"><ubuntu-desktop-panel></ubuntu-desktop-panel></div></body></html>'.replace(
-                            "SIDEBAR", str(sidebar)
-                        ),
-                    ),
+                    _html_handler(sidebar),
                 )
                 await page.goto("http://127.0.0.1/toolbar-test")
                 await page.add_script_tag(
@@ -57,13 +62,19 @@ async def main():
                 iframe = page.locator("iframe")
                 before = await iframe.bounding_box()
                 assert round(before["y"]) == 28, before
-                assert (
-                    round(before["x"]) == sidebar
-                    and round(before["width"]) == width - sidebar
-                ), ("panel_covers_sidebar", before)
+                assert round(before["x"]) == sidebar, ("panel_covers_sidebar", before)
+                assert round(before["width"]) == width - sidebar, (
+                    "panel_covers_sidebar",
+                    before,
+                )
                 await page.locator("[data-toolbar-toggle]").click()
                 after = await iframe.bounding_box()
-                assert round(after["y"]) == 0 and round(after["height"]) == height, (
+                assert round(after["y"]) == 0, (
+                    "collapse_did_not_reclaim_header",
+                    before,
+                    after,
+                )
+                assert round(after["height"]) == height, (
                     "collapse_did_not_reclaim_header",
                     before,
                     after,
@@ -118,7 +129,7 @@ async def main():
                     assert "^" not in await button.inner_text()
                 assert await page.locator("svg:not([data-tabler])").count() == 0
                 assert "\U0001f4cb" not in await shell.inner_text()
-                print(
+                print(  # noqa: T201 - script output
                     json.dumps(
                         {
                             "viewport": [width, height],
