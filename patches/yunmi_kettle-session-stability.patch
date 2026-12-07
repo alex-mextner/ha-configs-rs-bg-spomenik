@@ -1,0 +1,75 @@
+diff -r a/custom_components/yunmi_kettle/coordinator.py b/custom_components/yunmi_kettle/coordinator.py
+--- a/custom_components/yunmi_kettle/coordinator.py
++++ b/custom_components/yunmi_kettle/coordinator.py
+@@ -64,13 +64,23 @@
+         )
+         if not ble_device:
+             raise UpdateFailed(f"{self.address} not in range of any Bluetooth adapter/proxy")
+-        self._client = await establish_connection(BleakClient, ble_device, self.address)
+-        self._dev = YunmiKettle(self._client, self._token)
+-        await self._dev.start()
+-        await self._dev.login()
+-        return self._dev
++        client = await establish_connection(BleakClient, ble_device, self.address)
++        dev = YunmiKettle(client, self._token)
++        try:
++            await dev.start()
++            await dev.login()
++        except BaseException:
++            # never keep a half-authenticated session: the same-session retry in _async_update_data
++            # would reuse it (KeyError 'app_key') and a stale client blocks the next real login
++            try:
++                await client.disconnect()
++            except Exception:  # noqa: BLE001
++                pass
++            raise
++        self._client, self._dev = client, dev
++        return dev
+ 
+-    async def _async_update_data(self) -> dict:
++    async def _poll(self) -> dict:
+         try:
+             dev = await self._ensure_session()
+             # While heating only status + temperature are read (~1 s instead of ~6 s). If that read
+@@ -116,8 +126,27 @@
+                 if data.get("status") in FAST_POLL_STATUSES else self._idle_interval
+             )
+             return data
+-        except Exception as err:  # noqa: BLE001
++        except Exception:  # noqa: BLE001
+             self.update_interval = self._idle_interval
++            raise
++
++    async def _async_update_data(self) -> dict:
++        """Poll; a failed read on a still-connected session is retried once on that session.
++
++        Dropping the session forces a new login on the next poll, and the kettle beeps on every
++        login (measured 2026-10-22). Only drop when the link is really down or the retry fails too.
++        """
++        try:
++            return await self._poll()
++        except Exception as err:  # noqa: BLE001
++            connected = bool(self._client and self._client.is_connected)
++            _LOGGER.warning("poll failed (%s), client connected=%s", err, connected)
++            if connected:
++                try:
++                    return await self._poll()
++                except Exception as err2:  # noqa: BLE001
++                    _LOGGER.warning("retry on the same session failed (%s)", err2)
++                    err = err2
+             await self._drop()
+             raise UpdateFailed(str(err)) from err
+ 
+diff -r a/custom_components/yunmi_kettle/protocol.py b/custom_components/yunmi_kettle/protocol.py
+--- a/custom_components/yunmi_kettle/protocol.py
++++ b/custom_components/yunmi_kettle/protocol.py
+@@ -399,6 +399,9 @@
+         pairs = pairs or self.SUBSCRIBE_PAIRS
+         for i in range(0, len(pairs), self.SUBSCRIBE_CHUNK):
+             chunk = pairs[i:i + self.SUBSCRIBE_CHUNK]
++            # A poll must only see answers to its own request: frames left in the inbox by an earlier
++            # read (second push of the same value, late reply after a timeout) would be taken as current.
++            self._inbox.clear()
+             await self._send_subscribe(chunk)
+             got = await self._collect(collect, stop_when=set(chunk))
+             result.update(got)

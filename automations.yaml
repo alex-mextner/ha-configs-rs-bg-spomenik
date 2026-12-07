@@ -76,3 +76,44 @@
         }})'
       entity_id: select.bracho_assistant
   mode: restart
+- id: kettle_plug_keep_on
+  alias: Kettle plug keep on
+  description: 'Blueprint kettle/kettle_plug_keep_on.yaml: switch the kettle plug
+    back on after a power or connection loss'
+  use_blueprint:
+    path: kettle/kettle_plug_keep_on.yaml
+    input:
+      switch_entity: switch.kettle_plug_local
+- id: kettle_entry_recover
+  alias: Kettle integration recover
+  description: 'Blueprint kettle/kettle_entry_recover.yaml: reload yunmi_kettle right
+    after the plug is on and the kettle is unavailable'
+  use_blueprint:
+    path: kettle/kettle_entry_recover.yaml
+    input:
+      switch_entity: switch.kettle_plug_local
+      config_entry_id: 01M5DEQG2KDNKV342Z1R863QHX
+- id: kettle_ble_watchdog
+  alias: Kettle Bluetooth watchdog
+  description: The kettle integration hangs silently (no error, no data, 2026-10-23
+    06:55-08:53 and 08:53-now). A healthy coordinator publishes at least every 133
+    s even when the value is unchanged. If nothing was published for 5 min and the
+    plug is idle, reload the integration; at most once per 20 min.
+  triggers:
+  - trigger: time_pattern
+    minutes: /1
+  conditions:
+  - condition: numeric_state
+    entity_id: sensor.kettle_plug_local_moshchnost
+    below: 100
+  - condition: template
+    value_template: '{{ (as_timestamp(now()) - states.sensor.kettle_water_temperature.last_reported.timestamp())
+      > 300 }}'
+  - condition: template
+    value_template: '{{ this.attributes.last_triggered is none or (now() - this.attributes.last_triggered).total_seconds()
+      > 1200 }}'
+  actions:
+  - action: homeassistant.reload_config_entry
+    data:
+      entry_id: 01M5DEQG2KDNKV342Z1R863QHX
+  mode: single
