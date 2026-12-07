@@ -1,0 +1,25 @@
+[Unit]
+Description=Kodi media center (on demand, started by ha-host-actions via sudo)
+# Kodi state (library DB, sources, settings) lives under /home/ultra, which is a late mount.
+RequiresMountsFor=/home/ultra
+After=network-online.target sound.target home-ultra.mount
+BindsTo=home-ultra.mount
+
+[Service]
+Type=simple
+User=ultra
+Group=ultra
+SupplementaryGroups=video render audio input
+Environment=HOME=/home/ultra
+Environment=XDG_RUNTIME_DIR=/run/kodi
+RuntimeDirectory=kodi
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/bin/kodi-session
+Restart=no
+TimeoutStopSec=20
+# HA, Music Assistant and the voice stack share 3.7 GB: a runaway Kodi must die alone.
+MemoryHigh=900M
+MemoryMax=1200M
+OOMScoreAdjust=500
+UMask=0077
+# Deliberately no [Install]: nothing starts Kodi at boot; the bridge starts it for the projector.

@@ -140,11 +140,16 @@ The PC is a headless-ish media/HA box; these settings are load-bearing — never
   `sleep-inactive-ac-type='nothing'` + `/etc/systemd/logind.conf.d/lid-switch.conf`
   (`IdleAction=ignore`, power/suspend keys ignored). Screen blanking during playback is
   inhibited by the `media-inhibit` user service. Do not re-enable automatic suspend.
-- **Kodi runs on demand, not forever.** `script.vkliuchi_serialy` (source → pc) and
-  projector power-on start Kodi via `ha-host-actions`; `packages/kodi_lifecycle.yaml`
-  quits it after 30 min with nothing playing. The Kodi entity for this PC is
-  `media_player.home` (Kodi integration); `media_player.kodi_home*` are Music Assistant
-  players and do not reflect video playback — never use them for Kodi state.
+- **Kodi and Transmission live on the ODROID, not on the PC/laptop** (moved 2026-10-22).
+  Transmission: `transmission-daemon.service` (user `ultra`, RPC :9091, downloads
+  `/home/ultra/Downloads`). Kodi: on-demand `kodi.service` (GBM on HDMI, else headless
+  Xvfb), JSON-RPC/web :8080. The local `ha-host-actions` bridge (172.20.0.1:8787) starts and
+  stops it via `sudo` (`/etc/sudoers.d/ha-kodi`) and syncs finished torrents into
+  `~/KodiLibrary`. `script.vkliuchi_serialy` and projector power-on start Kodi;
+  `packages/kodi_lifecycle.yaml` quits it after 30 min with nothing playing. The Kodi entity
+  is `media_player.home` (Kodi integration); `media_player.kodi_home*` are Music Assistant
+  players and do not reflect video playback — never use them for Kodi state. Never install
+  Kodi or Transmission on the PC.
 - **gnome-shell leak guard** (root): `gnome-shell-leak-guard.timer` runs
   `/usr/local/sbin/gnome-shell-leak-guard` every 15 min, logs RSS to
   `/var/log/gnome-shell-rss.log`, and restarts gdm when gnome-shell > 3 GB and Kodi is not
