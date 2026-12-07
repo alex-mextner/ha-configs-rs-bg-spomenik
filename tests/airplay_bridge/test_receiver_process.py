@@ -327,6 +327,40 @@ class ReceiverProcessTests(unittest.TestCase):
         self.assertEqual(self.operations("stop"), [])
         self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
 
+    def test_realtime_playlist_is_current_nonce_metadata_without_media_effects(
+        self,
+    ) -> None:
+        self.start(await_subscriber=True)
+        wait_until(lambda: self._health()["state"] == "pending")
+        url = self.url + "/airplay/" + NONCE + ".m3u"
+        expected = (
+            "#EXTM3U\n"
+            "#KODIPROP:isrealtimestream=true\n"
+            "#KODIPROP:mimetype=video/mp2t\n"
+            "#EXTINF:-1,AirPlay\n" + self.url + "/airplay/" + NONCE + ".ts\n"
+        ).encode()
+        for method in ("HEAD", "GET", "GET"):
+            request = urllib.request.Request(url, method=method)  # noqa: S310 - fixed loopback fixture.
+            with urllib.request.urlopen(request, timeout=1) as response:  # noqa: S310 - fixed loopback fixture.
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["Content-Length"], str(len(expected)))
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(response.read(), b"" if method == "HEAD" else expected)
+        self.assertEqual(self.host.actions, [])
+        self.assertEqual(self.feedback(), b"")
+        self.assertEqual(self._health()["buffer_bytes"], 0)
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        with urllib.request.urlopen(url, timeout=1) as response:  # noqa: S310 - fixed loopback fixture.
+            self.assertEqual(response.read(), expected)
+        self.assertEqual(self.feedback(), b"")
+        self.send("end")
+        wait_until(lambda: self._health()["state"] == "idle")
+        with self.assertRaises(urllib.error.HTTPError) as retired:
+            urllib.request.urlopen(url, timeout=1)  # noqa: S310 - fixed loopback fixture.
+        self.assertEqual(retired.exception.code, 404)
+        retired.exception.close()
+
     def test_head_describes_stream_without_waiting_for_media_or_waking(self) -> None:
         """Kodi metadata probes cannot consume streaming slots or trigger playback."""
         self.start()

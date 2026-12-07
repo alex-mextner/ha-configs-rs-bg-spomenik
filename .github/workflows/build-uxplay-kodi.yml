@@ -10,6 +10,9 @@ on:
       - scripts/ci/airplay_ci_logging.py
       - scripts/ci/__init__.py
       - scripts/host/ha_airplay_*.py
+      - scripts/host/ha_host_airplay_intent.py
+      - scripts/host/ha_youtube_cast*.py
+      - scripts/host/ha_kodi_youtube_resolve.py
       - tests/airplay_bridge/**
       - docs/airplay-receiver-operations.md
       - .github/workflows/test-airplay-relay.yml

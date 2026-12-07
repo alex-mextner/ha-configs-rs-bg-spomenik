@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger("ha-airplay")
 _NONCE = re.compile(r"[0-9a-f]{16}")
-_STREAM_PATH = re.compile(r"/airplay/([0-9a-f]{16})\.ts")
+_MEDIA_PATH = re.compile(r"/airplay/([0-9a-f]{16})\.(ts|m3u)")
 _TS_SIZE = 188
 _TS_SYNC = 0x47
 _TS_NULL_PACKET = bytes.fromhex("471fff10") + b"\xff" * 184
@@ -916,12 +916,15 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/health":
             self._health(head_only=True)
             return
-        match = _STREAM_PATH.fullmatch(self.path)
+        match = _MEDIA_PATH.fullmatch(self.path)
         active = self.server.relay.session(match[1]) if match else None
         if active is None:
             self.send_error(404)
             return
-        self._stream_headers()
+        if match[2] == "m3u":
+            self._playlist(active, head_only=True)
+        else:
+            self._stream_headers()
 
     def do_GET(self) -> None:
         """Serve readiness diagnostics or an active transport stream."""
@@ -931,10 +934,13 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/health":
             self._health()
             return
-        match = _STREAM_PATH.fullmatch(self.path)
+        match = _MEDIA_PATH.fullmatch(self.path)
         active = self.server.relay.session(match[1]) if match else None
         if active is None:
             self.send_error(404)
+            return
+        if match[2] == "m3u":
+            self._playlist(active)
             return
         if not self.server.stream_slots.acquire(blocking=False):
             self.send_error(503)
@@ -953,6 +959,24 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(raw)
+
+    def _playlist(self, active: StreamSession, *, head_only: bool = False) -> None:
+        # Kodi applies these native CFileItem properties from M3U before opening
+        # the one TS item. Its underlying identity remains the same nonce URL.
+        raw = (
+            "#EXTM3U\n"
+            "#KODIPROP:isrealtimestream=true\n"
+            "#KODIPROP:mimetype=video/mp2t\n"
+            "#EXTINF:-1,AirPlay\n"
+            f"http://127.0.0.1:{self.server.server_port}/airplay/{active.nonce}.ts\n"
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/x-mpegurl; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         if not head_only:
             self.wfile.write(raw)

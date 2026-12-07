@@ -40,12 +40,22 @@ AVAHI_PATCH = "scripts/host/airplay/avahi-end0.conf.patch"
 
 REPOSITORY_FILES = {
     "ha_airplay_receiver.py": "scripts/host/ha_airplay_receiver.py",
+    "ha_host_airplay_intent.py": "scripts/host/ha_host_airplay_intent.py",
     "ha-airplay.service": "scripts/host/airplay/ha-airplay.service",
     AVAHI_PATCH: AVAHI_PATCH,
     "docs/airplay-receiver-operations.md": "docs/airplay-receiver-operations.md",
     "docs/uxplay-kodi-contract.md": "docs/uxplay-kodi-contract.md",
 }
 SOURCE_FILES = (
+    "scripts/host/ha_host_airplay_intent.py",
+    "scripts/host/ha_kodi_youtube_resolve.py",
+    "scripts/host/ha_youtube_cast.py",
+    "scripts/host/ha_youtube_cast_backend.py",
+    "scripts/host/ha_youtube_cast_power.py",
+    "scripts/host/ha_youtube_cast_prepare.py",
+    "scripts/host/ha_youtube_cast_runtime.py",
+    "scripts/host/ha_youtube_cast_upstream.py",
+    "scripts/host/ha_youtube_cast_websocket.py",
     "scripts/ci/airplay_ci_logging.py",
     "scripts/ci/package_airplay_artifact.py",
     "scripts/ci/prepare_airplay_eld_fixture.py",

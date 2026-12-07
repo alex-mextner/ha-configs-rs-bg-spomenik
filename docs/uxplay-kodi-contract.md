@@ -219,6 +219,19 @@ The separately owned relay serves only a nonce-bound loopback URL of the form
 `http://127.0.0.1:8798/airplay/<session>.ts`. That URL is an immutable media
 identity; it is not a general remote URL admission path.
 
+Kodi delivery opens the same nonce's finite `.m3u` endpoint. Its sole media
+entry remains the TS URL above, with Kodi's native `isrealtimestream=true` and
+`mimetype=video/mp2t` properties. The host request allowlist and all native-file
+ownership checks still accept only that exact TS identity. Playlist GET/HEAD
+are bounded metadata reads and do not subscribe, acknowledge readiness, or
+wake the projector. Retired nonces return 404 for both endpoints.
+
+The relay retains two streaming-reader slots. After an existing four-second
+idle wait, it may write one standard 188-byte null packet (PID 0x1fff) to the
+HTTP response. This detects a fully closed reader without treating a legal
+request-side TCP half-close as cancellation. Null stuffing is never added to
+the retained media buffer and carries no video, audio, PTS, or source EOF.
+
 ## Power and ownership
 
 Discovery, pairing, handshake and audio-only traffic make no power or

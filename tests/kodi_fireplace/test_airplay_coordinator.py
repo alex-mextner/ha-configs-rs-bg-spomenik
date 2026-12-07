@@ -19,6 +19,7 @@ CastRequest = cast.CastRequest
 
 SESSION = "0123456789abcdef"
 URL = "http://127.0.0.1:8798/airplay/" + SESSION + ".ts"
+PLAYLIST = URL.removesuffix(".ts") + ".m3u"
 
 
 class AirplayNative(Native):
@@ -26,6 +27,8 @@ class AirplayNative(Native):
 
     def rpc(self, method, params, deadline) -> Any:
         result = super().rpc(method, params, deadline)
+        if method == "Player.Open" and self.file.endswith(".m3u"):
+            self.file = self.file.removesuffix(".m3u") + ".ts"
         if method == "Player.Stop":
             self.file = None
         if method == "Player.GetProperties":
@@ -84,10 +87,30 @@ class AirplayCoordinatorTests(unittest.TestCase):
         self.assertEqual(self.cancelled, ["old-preparation"])
         self.assertEqual(
             self.native.actors(),
-            [("Player.Open", {"item": {"file": URL}, "options": {"repeat": "off"}})],
+            [
+                (
+                    "Player.Open",
+                    {"item": {"file": PLAYLIST}, "options": {"repeat": "off"}},
+                )
+            ],
         )
         self.assertEqual(self.coordinator.record["owner"], "airplay")
+        self.assertEqual(self.coordinator.record["request"]["url"], URL)
+        self.assertEqual(self.native.file, URL)
         self.assertEqual(self.coordinator.record["deliveries"][0]["lease"], lease)
+
+    def test_playlist_itself_cannot_be_claimed_as_a_playing_transport(self) -> None:
+        lease = self.coordinator.reserve_airplay(SESSION, URL)
+        self.coordinator.activate_airplay(SESSION, lease, self.deadline)
+        self.native.file = PLAYLIST
+        self.native.calls.clear()
+        self.assertEqual(
+            self.coordinator.observe_airplay(SESSION, lease, self.deadline), "cancelled"
+        )
+        self.assertEqual(
+            self.coordinator.settle_airplay(SESSION, lease, self.deadline), "pending"
+        )
+        self.assertEqual(self.native.actors(), [])
 
     def test_cancel_before_worker_prevents_all_power_and_native_work(self) -> None:
         lease = self.coordinator.reserve_airplay(SESSION, URL)
@@ -204,6 +227,7 @@ class AirplayCoordinatorTests(unittest.TestCase):
         for url in (
             "https://example.invalid/movie.ts",
             URL + "?secret=1",
+            PLAYLIST,
             URL.replace("127.0.0.1", "localhost"),
             URL.replace(SESSION, "0" * 16),
         ):

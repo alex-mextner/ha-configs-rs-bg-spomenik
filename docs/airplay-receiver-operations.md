@@ -4,7 +4,7 @@ The receiver advertises the projector through the pinned UxPlay implementation. 
 
 The Python service owns one receiver child and accepts its media only over a private Unix sequenced socket. Linux peer credentials must match that exact child PID and service UID. The socket directory is mode 0700 and the socket is mode 0600. Receiver JSON events use protocol 1 and a random 16-hex session identifier. TS packets carry the same identifier, consist of complete 188-byte packets, and are capped at 60160 bytes per message.
 
-Only the first validated TS packet permits an authenticated start at the matching local host-action adapter. The endpoint must return promptly with accepted or pending; projector readiness and Kodi delivery happen in its normal media-intent worker. The only playable URL is `http://127.0.0.1:8798/airplay/<session>.ts`.
+Only the first validated TS packet permits an authenticated start at the matching local host-action adapter. The endpoint must return promptly with accepted or pending; projector readiness and Kodi delivery happen in its normal media-intent worker. The admitted media identity is `http://127.0.0.1:8798/airplay/<session>.ts`. Kodi opens the matching local `.m3u` metadata endpoint, whose single entry sets `isrealtimestream=true` and `mimetype=video/mp2t` for that exact TS URL. These supported Kodi properties avoid initial file probing of a live source that may send one frame and then remain still. Playback proof, controls and cleanup continue to require the underlying `.ts` identity; the playlist cannot acquire ownership. Reading either metadata endpoint does not start media.
 
 ## Playback ownership
 

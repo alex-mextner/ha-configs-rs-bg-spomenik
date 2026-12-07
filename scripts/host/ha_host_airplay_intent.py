@@ -25,6 +25,15 @@ def airplay_request(session_id: str, url: str) -> dict[str, str]:
     return {"session_id": session_id, "url": url}
 
 
+def airplay_open_parameters(session_id: str, url: str) -> dict[str, Any]:
+    """Open the admitted TS through Kodi's supported realtime playlist properties."""
+    request = airplay_request(session_id, url)
+    return {
+        "item": {"file": request["url"].removesuffix(".ts") + ".m3u"},
+        "options": {"repeat": "off"},
+    }
+
+
 def _has_native_video(properties: Any) -> bool:
     """Require native video properties before reporting that mirroring is playing."""
     if not isinstance(properties, dict):
@@ -157,7 +166,7 @@ class AirplayIntent:
         )
         self.raw_rpc(
             "Player.Open",
-            {"item": {"file": request["url"]}, "options": {"repeat": "off"}},
+            airplay_open_parameters(session_id, request["url"]),
             deadline,
         )
 
