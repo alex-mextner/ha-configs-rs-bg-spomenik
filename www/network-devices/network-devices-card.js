@@ -4,8 +4,8 @@
  * textContent only.
  *
  * Router traffic: the auto-refresh only re-reads the LOCAL inventory (rest_command.network_inventory).
- * The router itself is polled hourly by a systemd timer, and by the "Обновить" button
- * (rest_command.network_update → router inventory update), which the bridge serializes.
+ * LAN discovery runs every 5 min. The "Обновить" button runs discovery and the budgeted router
+ * poll through the serialized bridge; the router's scheduled poll remains hourly.
  *
  * Performance: the periodic refresh asks for favicons=false; favicons are fetched separately when the
  * browser is idle (every 30 min), deduplicated into blob: URLs and lazy-loaded. Rows are keyed by MAC
@@ -107,7 +107,7 @@ class NetworkDevicesCard extends HTMLElement {
     this._shown = ND_PAGE;
     this._favicons = new Map(); this._faviconBlobs = new Map(); this._faviconsAt = 0;
     this._history = new Map(); this._histQueue = []; this._histActive = 0;
-    this._stats = null; this._statsAt = 0;
+    this._stats = null; this._statsAt = 0; this._statsError = '';
     this._missing = new Map();   // service → when the bridge said not_found
     this._drawerMac = null;
     this._perf = {};   // timings for debugging: hass handed over, inventory call, list render (ms)
@@ -256,8 +256,8 @@ class NetworkDevicesCard extends HTMLElement {
     this._scanBtn = this._button('Сканировать', 'mdi:radar', hb, '', () => this._scan(null));
     this._scanBtn.title = 'Проверить веб-интерфейсы всех онлайн-устройств';
     this._refreshBtn = this._button('Обновить', 'mdi:refresh', hb, '', () => this._poll());
-    this._refreshBtn.title = 'Опросить роутер сейчас (обычно раз в час)';
-    this._refreshBtn.setAttribute('aria-label', 'Обновить: опросить роутер');
+    this._refreshBtn.title = 'Найти устройства в сети сейчас (обычно каждые 5 минут)';
+    this._refreshBtn.setAttribute('aria-label', 'Обновить: найти устройства в сети');
     this._statsBox = this._node('details', null, card, 'stats');
     this._statsBox.hidden = true;
     this._statsBox.open = this._pref('stats') !== '0';
@@ -394,8 +394,13 @@ class NetworkDevicesCard extends HTMLElement {
     this._statsAt = Date.now();
     try {
       this._stats = await this._service('network_stats', {days: this._config.history_days});
+      this._statsError = '';
     } catch (e) {
-      this._stats = this._notFound('network_stats', e) ? null : {error: this._errText(e)};
+      const missing = this._notFound('network_stats', e);
+      this._statsError = this._errText(e);
+      // Keep the last successful graphs on an intermittent failure. Collapsing expanded
+      // statistics can shrink an empty-results page enough to clamp its scroll to zero.
+      if (!this._stats || this._stats.error) this._stats = missing ? null : {error: this._statsError};
     }
     this._renderStats();
   }
@@ -428,20 +433,32 @@ class NetworkDevicesCard extends HTMLElement {
     }
   }
 
-  // "Обновить": the ONLY way this card makes the router be polled (otherwise an hourly timer
-  // does it; the auto-refresh above only re-reads the local inventory DB). The bridge
-  // serializes polls and reuses one younger than a minute, so repeated clicks are harmless.
+  // "Обновить" refreshes LAN discovery and the budgeted router poll. The auto-refresh above
+  // only re-reads the local inventory DB; the bridge serializes updates and reuses fresh work.
   async _poll() {
     if (!this._hass || this._polling) return;
     this._polling = true; this._refreshBtn.disabled = true; this._refreshBtn.classList.add('spin');
     try {
       const r = await this._service('network_update', {});
-      this._toast(r.polled ? `Роутер опрошен: ${r.seen ?? '?'} устройств онлайн`
-        : r.reason === 'fresh' ? 'Данные уже свежие (опрос меньше минуты назад)' : 'Опрос уже идёт');
+      const errors = Object.entries(r.errors || {}).map(([source, error]) =>
+        `${source === 'router' ? 'роутер' : source === 'discovery' ? 'поиск устройств' : source}: ${this._errText(error)}`);
+      if (r.reason === 'failed' || r.partial || errors.length) {
+        this._toast(`${r.reason === 'failed' ? 'Не удалось обновить сеть' : 'Список обновлён частично'}${errors.length ? `: ${errors.join('; ')}` : ''}`);
+      } else if (r.reason === 'busy' || r.discovery?.reason === 'busy') {
+        this._toast('Обновление сети уже идёт');
+      } else if (r.discovered || r.discovery?.discovered || r.discovery?.reason === 'joined') {
+        const online = this._num(r.discovery?.online);
+        this._toast(online === null ? 'Сеть проверена, список обновлён' : `Сеть проверена: ${online} устройств онлайн`);
+      } else if (r.polled) {
+        this._toast(`Роутер опрошен: ${r.seen ?? '?'} устройств онлайн`);
+      } else {
+        this._toast(r.reason === 'fresh' || r.discovery?.reason === 'fresh'
+          ? 'Данные уже свежие (проверка меньше минуты назад)' : 'Обновление сети уже идёт');
+      }
       this._hass.callService('homeassistant', 'update_entity',
         {entity_id: ['sensor.network_devices_online', 'sensor.network_inventory_last_poll']}).catch(() => {});
     } catch (e) {
-      this._toast(`Не удалось опросить роутер: ${this._errText(e)}`);
+      this._toast(`Не удалось обновить сеть: ${this._errText(e)}`);
     } finally {
       this._polling = false; this._refreshBtn.disabled = false; this._refreshBtn.classList.remove('spin');
     }
@@ -654,7 +671,12 @@ class NetworkDevicesCard extends HTMLElement {
   }
   _selectionIn(el) {
     const s = this._selection();
-    return !!(s && el && s.anchorNode && el.contains(s.anchorNode));
+    if (!s || !el) return false;
+    if (s.anchorNode && el.contains(s.anchorNode)) return true;
+    // WebKit retargets document Selection endpoints outside the card's shadow root.
+    // Composed ranges expose the actual selected text so its row is retained too.
+    return (s.getComposedRanges?.({shadowRoots: [this.shadowRoot]}) || [])
+      .some(range => el.contains(range.startContainer) || el.contains(range.endContainer));
   }
   _randomMac(d) {
     if (d.random_mac) return true;
@@ -772,7 +794,26 @@ class NetworkDevicesCard extends HTMLElement {
   }
 
   /* ---------- rendering ---------- */
-  _render() {
+  // HA may scroll the document or an ancestor inside a shadow root. Capture at render time,
+  // after the request finishes, so scrolling while a request is in flight is respected.
+  _preserveScroll(render) {
+    if (this._preservingScroll) return render();
+    const positions = [];
+    for (let el = this; el; el = el.assignedSlot || el.parentElement || el.getRootNode()?.host) {
+      if (el.scrollTop || el.scrollLeft || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
+        positions.push([el, el.scrollTop, el.scrollLeft]);
+      }
+    }
+    this._preservingScroll = true;
+    try { return render(); }
+    finally {
+      for (const [el, top, left] of positions) { el.scrollTop = top; el.scrollLeft = left; }
+      this._preservingScroll = false;
+    }
+  }
+
+  _render() { return this._preserveScroll(() => this._renderContent()); }
+  _renderContent() {
     if (!this._built || !this._config) return;
     this._title.textContent = this._config.title || 'Устройства в сети';
     if (this._config.dry_run) this._node('span', 'тестовый режим', this._title, 'test').title = 'Закрепление/снятие IP вызывает router-cli с --dry-run';
@@ -784,10 +825,11 @@ class NetworkDevicesCard extends HTMLElement {
       parts.push(`${devices.length} устройств, ${online} онлайн`);
       const r = this._data.router || {};
       if (r.model || r.host) parts.push(`роутер ${[r.model, r.host].filter(Boolean).join(' · ')}`);
-      // last_poll = when the router was last asked (router-cli); generated_at = when the
-      // local DB was read (older router-cli without last_poll).
-      const polled = this._data.last_poll || this._data.generated_at;
-      if (polled) parts.push(`обновлено ${this._ago(polled)}`);
+      // Discovery and router polling refresh independent inventory sources. Older bridges
+      // only provide last_poll, or generated_at (the time the local DB was read).
+      const updated = [this._data.last_discover, this._data.last_poll].filter(t => this._ts(t))
+        .sort((a, b) => this._ts(b) - this._ts(a))[0] || this._data.generated_at;
+      if (updated) parts.push(`обновлено ${this._ago(updated)}`);
       if (this._data.scan?.running) parts.push(`идёт сканирование: ${this._data.scan.running}`);
     } else if (!this._error) parts.push('Загрузка…');
     this._summary.textContent = parts.join(' · ');
@@ -898,8 +940,17 @@ class NetworkDevicesCard extends HTMLElement {
     return out;
   }
 
-  _renderList() {
+  _renderList() { return this._preserveScroll(() => this._renderListContent()); }
+  _renderListContent() {
     if (!this._built) return;
+    const focus = this.shadowRoot.activeElement;
+    // Native input selection is separate from a DOM Range and survives retained nodes.
+    const selection = focus?.matches('input,textarea') ? null : this._selection();
+    const range = selection && ((selection.getComposedRanges?.({shadowRoots: [this.shadowRoot]}) || [])[0]
+      || (selection.rangeCount ? selection.getRangeAt(0) : null));
+    const selected = range && (this._list.contains(range.startContainer) || this._list.contains(range.endContainer))
+      ? {start: range.startContainer, startOffset: range.startOffset, end: range.endContainer, endOffset: range.endOffset,
+        backward: selection.direction === 'backward' || (selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset)} : null;
     const items = this._filtered();
     const layout = this._layout(items);
     const visible = layout.slice(0, this._shown);
@@ -929,16 +980,40 @@ class NetworkDevicesCard extends HTMLElement {
         console.error('network-devices-card: row render failed', it.key, e);
         el = this._node('div', `${it.device ? `${it.device.ip || ''} ${it.device.mac}` : it.key}: не удалось отрисовать`, null, 'row muted');
       }
-      this._rows.set(it.key, {sig, el, editing: this._editing === it.key});
+      el.dataset.key = it.key;
+      this._rows.set(it.key, {sig, el, editing: this._editing === it.key, confirm: this._confirm?.mac === it.key ? this._confirm : null});
       els.push(el);
     }
     for (const k of [...this._rows.keys()]) if (!keep.has(k)) this._rows.delete(k);
-    const cur = [...this._list.children];
-    if (cur.length !== els.length || cur.some((e, i) => e !== els[i])) this._list.replaceChildren(...els);
-    if (!items.length && this._data) this._list.replaceChildren(this._node('div', this._query ? 'Ничего не найдено' : 'Нет устройств для этого фильтра', null, 'empty'));
+    if (!items.length && this._data) {
+      const empty = this._list.querySelector('.empty') || this._node('div', '', null, 'empty');
+      const message = this._query ? 'Ничего не найдено' : 'Нет устройств для этого фильтра';
+      if (empty.textContent !== message) empty.textContent = message;
+      empty.dataset.key = '~empty'; els.push(empty);
+    }
+    // Reconcile in place: replaceChildren detaches even retained editors/selected rows,
+    // losing focus and the browser's scroll anchor whenever any other row changes.
+    const keys = new Set(els.map(el => el.dataset.key));
+    for (const el of [...this._list.children]) if (!keys.has(el.dataset.key)) el.remove();
+    let cursor = this._list.firstElementChild;
+    for (const el of els) {
+      if (el === cursor) { cursor = cursor.nextElementSibling; continue; }
+      if (cursor?.dataset.key === el.dataset.key) {
+        const next = cursor.nextElementSibling; cursor.replaceWith(el); cursor = next;
+      } else this._list.insertBefore(el, cursor);
+    }
+    while (cursor) { const next = cursor.nextElementSibling; cursor.remove(); cursor = next; }
+    if (focus?.isConnected && this.shadowRoot.activeElement !== focus) focus.focus({preventScroll: true});
+    // WebKit can collapse a shadow selection when a neighbouring row changes, even when
+    // the selected nodes never move. Restore its real endpoints only while they survive.
+    if (selected?.start.isConnected && selected.end.isConnected) {
+      const {start, startOffset, end, endOffset, backward} = selected;
+      selection.setBaseAndExtent(backward ? end : start, backward ? endOffset : startOffset,
+        backward ? start : end, backward ? startOffset : endOffset);
+    }
     this._more.hidden = layout.length <= this._shown;
     const total = this._data?.devices?.length || 0;
-    this._foot.textContent = this._data ? `Показано ${items.length} из ${total}. Роутер опрашивается раз в час или кнопкой «Обновить»; список перечитывается каждые ${Math.max(15, Number(this._config.refresh_interval) || 60)} с.` : '';
+    this._foot.textContent = this._data ? `Показано ${items.length} из ${total}. Устройства ищутся каждые 5 мин или кнопкой «Обновить»; список перечитывается каждые ${Math.max(15, Number(this._config.refresh_interval) || 60)} с.` : '';
   }
 
   _groupHeader(h) {
@@ -1159,6 +1234,21 @@ class NetworkDevicesCard extends HTMLElement {
     }
   }
 
+  _focusConfirmation(button, mac, busy) {
+    button.dataset.confirmFocus = '';
+    const previous = this._rows.get(mac);
+    const opened = previous?.confirm !== this._confirm;
+    const active = this.shadowRoot.activeElement;
+    const restore = !!active && previous?.el.querySelector('[data-confirm-focus]') === active;
+    if (busy || (!opened && !restore)) return;
+    requestAnimationFrame(() => {
+      const current = this.shadowRoot.activeElement;
+      // An automatic redraw may restore the old confirmation focus, but must neither
+      // scroll it into view nor override a newer choice to focus another control.
+      if (button.isConnected && (!current || current === active)) button.focus({preventScroll: !opened});
+    });
+  }
+
   _confirmPanel(d, row, busy) {
     if (this._confirm.action === 'replace') { this._replacePanel(d, row, busy); return; }
     const p = this._node('div', null, row, 'panel');
@@ -1171,7 +1261,7 @@ class NetworkDevicesCard extends HTMLElement {
       () => pin ? this._pin(d) : this._unpin(d));
     yes.disabled = busy;
     this._button('Отмена', null, p, '', () => { this._confirm = null; this._renderList(); });
-    if (!busy) requestAnimationFrame(() => yes.focus());
+    this._focusConfirmation(yes, d.mac, busy);
   }
 
   // Why a reservation is a good one to give up (higher score = better candidate).
@@ -1203,7 +1293,7 @@ class NetworkDevicesCard extends HTMLElement {
       yes.disabled = busy;
       this._button('Назад', 'mdi:arrow-left', p, '', () => { this._confirm = {...this._confirm, choice: null}; this._renderList(); });
       this._button('Отмена', null, p, '', () => { this._confirm = null; this._renderList(); });
-      if (!busy) requestAnimationFrame(() => yes.focus());
+      this._focusConfirmation(yes, d.mac, busy);
       return;
     }
     this._node('div', `Все ${cap} слотов статических адресов заняты — заменить:`, p, 'rtitle full');
@@ -1500,15 +1590,16 @@ class NetworkDevicesCard extends HTMLElement {
     return box;
   }
 
-  _renderStats() {
+  _renderStats() { return this._preserveScroll(() => this._renderStatsContent()); }
+  _renderStatsContent() {
     const box = this._statsBox;
     if (!box) return;
     const s = this._stats;
     // Appears only once the bridge has answered (no "loading" flash while the endpoint may not exist).
-    const show = this._has('network_stats') && !!s;
+    const show = !!s && (this._has('network_stats') || !s.error);
     box.hidden = !show;
     if (!show) return;
-    const sig = JSON.stringify([s, this._data?.devices?.length]);
+    const sig = JSON.stringify([s, this._statsError, this._data?.devices?.length]);
     if (sig === this._statsSig) return;
     this._statsSig = sig;
     box.replaceChildren();
@@ -1517,6 +1608,9 @@ class NetworkDevicesCard extends HTMLElement {
     this._node('span', `Активность за ${this._config.history_days} дней`, sum);
     if (!s) { this._node('div', 'Загрузка статистики…', box, 'muted pad'); return; }
     if (s.error) { this._node('div', `Статистика недоступна: ${s.error}`, box, 'muted pad'); return; }
+    if (this._statsError) {
+      this._node('div', `Статистика не обновилась: ${this._statsError}. Показаны предыдущие данные.`, box, 'muted pad').setAttribute('role', 'status');
+    }
     const kpis = this._node('div', null, box, 'kpis');
     const per = Array.isArray(s.per_hour) ? s.per_hour : [];
     const peak = per.reduce((m, p) => Math.max(m, Number(p.online) || 0), 0);
@@ -1862,7 +1956,8 @@ const ND_CSS = `
   .tb i.rx{border-radius:3px 0 0 3px}
   .tv{font-size:12px;color:var(--secondary-text-color);font-variant-numeric:tabular-nums;text-align:right;min-width:56px}
 
-  .list{display:flex;flex-direction:column}
+  /* Offscreen row layout can finish after rendering; scroll is preserved explicitly. */
+  .list{display:flex;flex-direction:column;overflow-anchor:none}
   .group{display:flex;align-items:center;gap:8px;padding:14px 4px 6px;font-size:13px;font-weight:600;color:var(--secondary-text-color);
     border-top:1px solid var(--divider-color)}
   .group ha-icon{--mdc-icon-size:18px}
