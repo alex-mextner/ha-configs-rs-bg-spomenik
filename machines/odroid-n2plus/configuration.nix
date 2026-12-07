@@ -24,7 +24,7 @@ in
     ./modules/media.nix
     ./modules/edge.nix
     ./modules/ultra-timers.nix
-    ./modules/anton.nix
+    # Anton storage and its owner tailnet now run on Banana Pi (2026-12-07).
     ./modules/cutover-gate.nix
     ../dotfiles/nixos.nix
   ];

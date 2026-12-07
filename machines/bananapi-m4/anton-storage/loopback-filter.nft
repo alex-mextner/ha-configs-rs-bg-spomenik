@@ -1,0 +1,11 @@
+# Managed by debian-tweaks (anton-storage)
+# Only this owned table is replaced, in one nft transaction. Docker and the main
+# Tailscale firewall and routes are left to their services.
+add table inet anton_egress
+flush table inet anton_egress
+add chain inet anton_egress output { type filter hook output priority filter; policy accept; }
+add rule inet anton_egress output oifname "lo" meta skuid 1002 ct state established,related accept
+add rule inet anton_egress output oifname "lo" meta skuid 1002 tcp dport { 53, 2224 } accept
+add rule inet anton_egress output oifname "lo" meta skuid 1002 udp dport 53 accept
+add rule inet anton_egress output oifname "lo" meta skuid 1002 meta l4proto tcp reject with tcp reset
+add rule inet anton_egress output oifname "lo" meta skuid 1002 reject

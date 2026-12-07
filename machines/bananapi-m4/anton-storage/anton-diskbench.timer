@@ -1,0 +1,11 @@
+# Managed by debian-tweaks (anton-storage)
+[Unit]
+Description=Anton network benchmark schedule
+
+[Timer]
+OnCalendar=*:0/20
+AccuracySec=30s
+Unit=anton-diskbench.service
+
+[Install]
+WantedBy=timers.target

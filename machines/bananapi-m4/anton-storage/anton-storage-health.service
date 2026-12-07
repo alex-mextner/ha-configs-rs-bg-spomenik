@@ -1,0 +1,10 @@
+# Managed by debian-tweaks (anton-storage)
+[Unit]
+Description=Check Anton storage SFTP admission
+ConditionPathExists=!/run/anton-storage-maintenance
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/libexec/anton-storage-preflight.py --watch
+Environment=PYTHONDONTWRITEBYTECODE=1
+TimeoutStartSec=15s

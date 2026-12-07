@@ -1,0 +1,16 @@
+# Managed by debian-tweaks (anton-storage)
+[Unit]
+Description=Anton network benchmark
+ConditionPathExists=/home/anton/diskbench/collect.sh
+ConditionPathExists=!/run/anton-storage-maintenance
+
+[Service]
+Type=oneshot
+User=anton
+Group=anton
+WorkingDirectory=/home/anton/diskbench
+ExecStart=/bin/bash /home/anton/diskbench/collect.sh
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Nice=10
+MemoryMax=128M
+TimeoutStartSec=15min

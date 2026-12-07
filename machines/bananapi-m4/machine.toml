@@ -64,7 +64,7 @@ install = [
   # ultra's login shell (installed before the login-shell module sets it; the dotfiles are a zsh setup)
   "zsh",
   # tailnet access (`ssh root@bananapi-m4`); the one-time login is in README.md
-  "tailscale",
+  "tailscale", "smartmontools", "nftables",
   # the bots: ExpenseSyncBot's origin web server; python3 runs the bots' deploy and retention scripts; sqlite3 for
   # consistent copies; unzip for the Bun release zips
   "caddy", "python3", "sqlite3", "unzip",
@@ -281,3 +281,6 @@ node = "banana"
 # Write /etc/netplan/20-home-lan-static.yaml (the board's address as a static one: a DHCP server must not hold a lease
 # from itself). The module never applies it; the operator does (../home-lan/README.md, Install).
 static_ip = true
+
+# Anton storage moved from Odroid; credentials are restored separately.
+[modules.anton-storage]
