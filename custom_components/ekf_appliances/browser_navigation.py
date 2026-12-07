@@ -223,7 +223,7 @@ class BrowserNavigation:
             # only connection status; never retain keyboard text or selection.
             status = (await api.keyboard.async_snapshot()).get("status")
         except Exception:
-            _LOGGER.warning("Android connection observation unavailable", exc_info=True)
+            _LOGGER.exception("Android connection observation unavailable")
             return
         if self._binding is binding and self._observation_revision == revision:
             self._connection_observed(binding, status)
@@ -309,9 +309,7 @@ class BrowserNavigation:
             self._failed_session = (held.target.api, held.generation)
             # Losing the connection prevents a delivery guarantee. Forget this
             # lease now so a future connection cannot replay its release.
-            _LOGGER.warning(
-                "Could not release the previous Android browser key", exc_info=True
-            )
+            _LOGGER.exception("Could not release the previous Android browser key")
 
     def cancelled(self, identity: tuple[str, str, str, bool] | None) -> None:
         """End only the cancelled generation, preserving a newly captured tap."""
