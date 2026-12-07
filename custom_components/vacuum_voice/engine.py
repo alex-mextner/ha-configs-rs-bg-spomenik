@@ -8,6 +8,7 @@ import asyncio
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, Protocol
+from uuid import uuid4
 
 from .core import MAX_STEPS, CleanTask, PlanError, Robot, fail
 
@@ -77,6 +78,8 @@ class Engine:
         self.status = "idle"
         self.message = "Очередь пуста."
         self.tasks: list[CleanTask] = []
+        self.queue_robot_entity_id: str | None = None
+        self.accepted_queue_id: str | None = None
         self.index = 0
         self.context: Any = None
         self.generation = 0
@@ -103,6 +106,8 @@ class Engine:
         """Expose queue progress without secrets or request bodies."""
         return {
             "queue_status": self.status,
+            "queue_robot_entity_id": self.queue_robot_entity_id,
+            "accepted_queue_id": self.accepted_queue_id,
             "queue": [task.as_dict() for task in self.tasks[self.index :]],
             "queue_message": self.message,
         }
@@ -124,30 +129,55 @@ class Engine:
             self._timer = asyncio.get_running_loop().call_later(timeout, expired)
         self.changed()
 
-    def halt(self, message: str) -> None:
-        """Invalidate dispatches and discard pending work without a robot command."""
+    def _discard(self, status: str, message: str) -> None:
         self.generation += 1
         self.tasks = []
         self.index = 0
         self.context = None
-        self._set_status("halted", message)
+        self._set_status(status, message)
 
-    def _cancellation_tasks(self, entity_id: str | None = None) -> list[CleanTask]:
-        tasks = self.tasks[self.index :] + [
-            task
-            for generation, pending in self._pending.values()
-            if generation == self.generation
-            for task in pending
-        ]
-        if entity_id and not any(task.robot_entity_id == entity_id for task in tasks):
+    def halt(self, message: str) -> None:
+        """Invalidate dispatches and discard pending work without a robot command."""
+        self._discard("halted", message)
+
+    def _check_queue_identity(self, accepted_queue_id: str | None) -> None:
+        if (
+            accepted_queue_id is not None
+            and accepted_queue_id != self.accepted_queue_id
+        ):
+            fail("queue_changed", "Очередь изменилась. Повторите отмену.")
+
+    def _cancellation_tasks(
+        self, entity_id: str | None = None, *, accepted_queue_id: str | None = None
+    ) -> list[CleanTask]:
+        tasks = self.tasks[self.index :]
+        if accepted_queue_id is None:
+            tasks += [
+                task
+                for generation, pending in self._pending.values()
+                if generation == self.generation
+                for task in pending
+            ]
+        # An accepted plan still belongs to its first robot after that step ends.
+        # New pending submissions do not belong to a previously accepted plan.
+        participants = self.tasks if accepted_queue_id is not None else tasks
+        if entity_id and not any(
+            task.robot_entity_id == entity_id for task in participants
+        ):
             return []
         return tasks
 
-    def cancel(self, entity_id: str | None = None) -> dict[str, Any]:
-        """Clear ownership before a separate physical stop/return service is called."""
-        tasks = self._cancellation_tasks(entity_id)
+    def cancel(
+        self, entity_id: str | None = None, *, accepted_queue_id: str | None = None
+    ) -> dict[str, Any]:
+        """Clear only matched ownership; never send a physical stop/return command."""
+        try:
+            self._check_queue_identity(accepted_queue_id)
+        except PlanError as error:
+            return rejected(error)
+        tasks = self._cancellation_tasks(entity_id, accepted_queue_id=accepted_queue_id)
         if not tasks:
-            if entity_id is None:
+            if entity_id is None and accepted_queue_id is None:
                 self.generation += 1
             return {
                 "ok": True,
@@ -157,24 +187,41 @@ class Engine:
                 else "Очередь пуста.",
                 "plan": [],
             }
-        self.halt("Очередь отменена. Текущая уборка физически не остановлена.")
-        return {"ok": True, "status": "cancelled", "message": self.message, "plan": []}
+        self.queue_robot_entity_id = tasks[0].robot_entity_id
+        self._discard(
+            "cancelled", "Очередь отменена. Текущая уборка физически не остановлена."
+        )
+        return {
+            "ok": True,
+            "status": "cancelled",
+            "message": self.message,
+            "plan": [],
+            "accepted_queue_id": self.accepted_queue_id,
+        }
 
     async def cancel_and_wait(
-        self, entity_id: str | None = None, *, context: Any = None
+        self,
+        entity_id: str | None = None,
+        *,
+        accepted_queue_id: str | None = None,
+        context: Any = None,
     ) -> dict[str, Any]:
-        """Authorize all affected work before cancelling and settling issued calls."""
+        """Authorize affected work, then atomically compare identity and cancel."""
         generation = self.generation
-        tasks = self._cancellation_tasks(entity_id)
         try:
+            self._check_queue_identity(accepted_queue_id)
+            tasks = self._cancellation_tasks(
+                entity_id, accepted_queue_id=accepted_queue_id
+            )
             await self.backend.authorize(tasks, context)
+            self._check_queue_identity(accepted_queue_id)
             if generation != self.generation or tasks != self._cancellation_tasks(
-                entity_id
+                entity_id, accepted_queue_id=accepted_queue_id
             ):
                 fail("queue_changed", "Очередь изменилась. Повторите отмену.")
         except PlanError as error:
             return rejected(error)
-        result = self.cancel(entity_id)
+        result = self.cancel(entity_id, accepted_queue_id=accepted_queue_id)
         for lock in tuple(self._robot_locks.values()):
             async with lock:
                 pass
@@ -188,6 +235,8 @@ class Engine:
         self.tasks = []
         self.context = None
         self.status = "idle"
+        self.queue_robot_entity_id = None
+        self.accepted_queue_id = None
 
     def _validate_plan(self, tasks: list[CleanTask]) -> None:
         if not 0 < len(tasks) <= MAX_STEPS:
@@ -260,6 +309,7 @@ class Engine:
                 if self.status in ACTIVE:
                     fail("busy", "Уже выполняется очередь. Сначала отмените ее.")
                 self.generation += 1
+                accepted_queue_id = self.accepted_queue_id = uuid4().hex
                 self.tasks, self.index = list(tasks), 0
                 self.context = context
                 self._used_history = set()
@@ -269,6 +319,7 @@ class Engine:
             return {
                 "ok": True,
                 "status": "started",
+                "accepted_queue_id": accepted_queue_id,
                 "message": "Пылесос принял команду. Выполнение отслеживается.",
                 "plan": [task.as_dict() for task in tasks],
             }
@@ -294,6 +345,7 @@ class Engine:
             self.generation,
             self.context,
         )
+        self.queue_robot_entity_id = task.robot_entity_id
         # No history event may observe the previous job's evidence after publication.
         self.started = self.finished = False
         self.started_at = time.time()
@@ -331,12 +383,20 @@ class Engine:
             async with self._robot_locks.setdefault(
                 task.robot_entity_id, asyncio.Lock()
             ):
-                self.backend.preflight(task)
-                await self.backend.dispatch(
-                    task,
-                    lambda: generation == self.generation and self.status in ACTIVE,
-                    context=context,
-                )
+
+                def valid() -> bool:
+                    return generation == self.generation and self.status in ACTIVE
+
+                accepted_dispatch = getattr(self.backend, "dispatch_accepted", None)
+                if (
+                    callable(accepted_dispatch)
+                    and self.accepted_queue_id is not None
+                    and self.current is task
+                ):
+                    await accepted_dispatch(task, valid, context=context)
+                else:
+                    self.backend.preflight(task)
+                    await self.backend.dispatch(task, valid, context=context)
             if generation != self.generation:
                 fail("cancelled", "Очередь уже отменена.")
         except (Exception, asyncio.CancelledError) as error:
