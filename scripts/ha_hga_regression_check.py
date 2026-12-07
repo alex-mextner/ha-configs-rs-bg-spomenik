@@ -98,8 +98,9 @@ def run_suite(
         result = subprocess.run(  # noqa: S603 - interpreter and repo paths, no shell
             [
                 sys.executable,
-                "-m",
-                "pytest",
+                "-c",
+                # HA installs its httpx2 alias before pytest loads respx/httpx plugins.
+                "import homeassistant; import pytest; raise SystemExit(pytest.main())",
                 "-q",
                 "--import-mode=importlib",
                 "--rootdir",
