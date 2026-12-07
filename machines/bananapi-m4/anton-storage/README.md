@@ -9,7 +9,8 @@ is `/mnt/storage`. The disk contains Anton's encrypted Nextcloud storage.
 - `mnt-storage.mount` follows the filesystem UUID and uses `errors=remount-ro`.
 - `anton-storage-sftp.service` runs the existing ARM64 rclone 1.75.1 as
   UID/GID 1002 and listens only on `127.0.0.1:2224`. Its existing authorized
-  client key and SSH host key are preserved under `/home/anton`.
+  client key and SSH host key are preserved under `/home/anton`. The ED25519
+  host-key fingerprint is `SHA256:9xxHiHOeKV54fmaq5lqG5gNZBdR4i4Kd4oyi7UGG0B0`.
 - `tailscaled-anton.service` runs the existing owner node in userspace mode.
   Its saved Serve rule still forwards the owner's tailnet port 22 to SFTP.
   The main host Tailscale service, routes, and identity are separate.
@@ -83,10 +84,16 @@ node. Move the physical disk before activating the old mount and service.
   locally, so authenticated client transfer is not claimed.
 - Guard rejected an absent UUID. Anton could connect to SFTP but not the bot's
   loopback port 3001; root could connect to that bot port as a control check.
-- No new USB resets, disconnects, or I/O errors appeared during the checks.
-- An extended non-captive SMART self-test started at 19:37 CET with an
-  estimated completion of 02:07 CET on December 8. Completion is not yet
-  established; inspect the result before declaring the disk healthy.
+- The host kernel recorded no new USB resets, disconnects, or I/O errors.
+  The disk nevertheless recorded two additional SATA hardware resets and
+  COMRESET events after the first snapshot; the power-cycle count stayed 823.
+- The first extended non-captive test started at 19:37 CET and was still in
+  progress at 20:24 CET. Before 20:56 CET it ended with `Interrupted (host
+  reset)`, 80% remaining. That result predates the local write check.
+- At 20:56 CET, UID/GID 1002 wrote a unique 65,536-byte random fixture on the
+  verified UUID mount, fsynced the file and directory, read identical bytes
+  and SHA256, then removed its own fixture and fsynced the deletion. Mount
+  identity, service PIDs, and zero media/CRC counters were preserved.
 
 Diagnostics on Banana are under `/var/lib/disk-diagnostics/20261207-anton`.
 The verified metadata/journal backups and copied evidence are on Ubuntu at
@@ -102,7 +109,38 @@ systemctl status anton-storage-sftp tailscaled-anton
 python3 /usr/local/libexec/anton-storage-preflight.py
 ```
 
-The stable tests on this host narrow the fault to the old connection path,
-power, or a protocol/host interaction, but do not distinguish those causes.
-The historical SMART counters include hardware resets and mechanical start
-failures. A new adapter alone does not eliminate a power or connection issue.
+The SATA reset on the new host means the original connection issue is not
+resolved. A bridge, power, cable, or protocol interaction remains possible;
+these observations do not identify which part is responsible. The bridge and
+block device have Linux runtime power control set to `on` with no recorded
+runtime suspension, APM was disabled in the initial snapshot, and no hd-idle,
+hdparm, TLP, powertop, or udisks service was present. A new adapter alone does
+not establish a healthy power or connection path.
+
+## Bounded idle comparison
+
+One additional non-captive long test started at 21:07:53 CET on December 7,
+with nominal completion near 03:37 CET on December 8. Its observation job is
+`anton-idle-test-20261207.service` with `Restart=no` and an eight-hour runtime
+limit. It performs one 4 KiB, offset-zero, aligned `O_DIRECT` read no more
+often than every 60 seconds and discards the bytes. This compares behavior
+with periodic disk reads; it does not establish the cause of the first reset.
+
+`toshiba-idle-comparison.py` is this single authorized diagnostic, separate
+from normal provisioning. Its fixed UUID/by-id/model/serial guards, live
+writable-mount checks, exclusive lock, and durable launch marker prevent an
+accidental second launch. It stops observation on identity changes, kernel
+or SMART errors, a failed/short read, test completion, operator stop, or its
+deadline. It does not issue a captive test, abort, reset, power-setting, or
+raw-device write command. Stopping observation does not abort the disk test.
+
+Evidence is kept under
+`/var/lib/disk-diagnostics/20261207-anton/controlled-repeat-1`: `baseline.json`,
+`requested.json`, `start-command.json`, `after-start.json`, `latest-smart.json`,
+`status.json`, and, when observation ends, `final-smart.json`. Retain the first
+failed test and the UID1002 fixture proof alongside these files. Check the
+new extended-test log and reset counters before drawing a health conclusion.
+
+The deployed script is `/usr/local/libexec/anton-idle-test-20261207.py`;
+`--preflight` reads identity and SMART without starting a test. Do not remove
+its recorded marker to retry automatically.
