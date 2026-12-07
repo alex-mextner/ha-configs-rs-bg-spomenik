@@ -33,6 +33,7 @@ from homeassistant.helpers.typing import ConfigType
 from .auth_state import TrackerAccessError, challenge_evidence, classify_session, search_failure
 from .credentials import CredentialStore
 from .const import (
+    DEFAULT_FLARESOLVERR_URL,
     DEFAULT_COOKIES_FILE,
     DEFAULT_CREDENTIALS_FILE,
     DEFAULT_FEED_URL,
@@ -58,6 +59,7 @@ _LOGGER = logging.getLogger(__name__)
 CONF_COOKIES_FILE = "cookies_file"
 CONF_CREDENTIALS_FILE = "credentials_file"
 CONF_RUTRACKER_URL = "rutracker_url"
+CONF_FLARESOLVERR_URL = "flaresolverr_url"
 CONF_FEED_URL = "feed_url"
 CONF_HOST_ACTIONS_TOKEN = "host_actions_token"
 CONF_HOST_LOGIN_URL = "host_login_url"
@@ -79,6 +81,9 @@ CONFIG_SCHEMA = vol.Schema(
     {
         DOMAIN: vol.Schema(
             {
+                vol.Optional(
+                    CONF_FLARESOLVERR_URL, default=DEFAULT_FLARESOLVERR_URL
+                ): cv.string,
                 vol.Optional(CONF_RUTRACKER_URL, default=DEFAULT_RUTRACKER_URL): cv.string,
                 vol.Optional(CONF_FEED_URL, default=DEFAULT_FEED_URL): cv.string,
                 vol.Optional(CONF_COOKIES_FILE, default=DEFAULT_COOKIES_FILE): cv.string,
@@ -768,6 +773,14 @@ async def _handle_login(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any
         attempts.append(_sanitize_login_attempt(http_result))
         if http_result.get("ok"):
             return {**await _store_login_cookies(hass, cfg, http_result, attempts), **saved_status}
+
+    if method in ("auto", "http") and cfg.get(CONF_FLARESOLVERR_URL, "").strip():
+        fs_result = await _attempt_login(
+            _login_flaresolverr(cfg, username, password), "flaresolverr"
+        )
+        attempts.append(_sanitize_login_attempt(fs_result))
+        if fs_result.get("ok"):
+            return {**await _store_login_cookies(hass, cfg, fs_result, attempts), **saved_status}
 
     if method == "browser":
         browser_result = await _attempt_login(
@@ -1610,7 +1623,7 @@ def _rpc_payload(data: dict[str, Any]) -> dict[str, Any]:
     return data.get("arguments") or {}
 
 
-async def _http_get_text(
+async def _http_get_text_direct(
     session: aiohttp.ClientSession,
     cfg: dict[str, Any],
     url: str,
@@ -1998,3 +2011,142 @@ def _score(item: Candidate, tokens: list[str]) -> float:
     if any(word in title for word in ["camrip", "ts", "telesync", "sample", "trailer"]):
         score -= 30
     return score
+
+
+import inspect as _inspect
+
+
+def _looks_like_cloudflare_challenge(html: str) -> bool:
+    lowered = html.lower()
+    return (
+        "just a moment..." in lowered
+        or "cf-browser-verification" in lowered
+        or "enable javascript and cookies to continue" in lowered
+        or "/cdn-cgi/challenge-platform/" in lowered
+    )
+
+
+def _parse_cookies_for_flaresolverr(cookie_header: str) -> list[dict[str, str]]:
+    cookies: list[dict[str, str]] = []
+    for part in cookie_header.split(";"):
+        item = part.strip()
+        if "=" not in item:
+            continue
+        name, value = item.split("=", 1)
+        if name.strip():
+            cookies.append({"name": name.strip(), "value": value.strip()})
+    return cookies
+
+
+def _cookie_header_from_flaresolverr(cookies: list[dict[str, Any]]) -> str:
+    pairs = [
+        f"{c['name']}={c['value']}"
+        for c in cookies
+        if c.get("name") and c.get("value") is not None
+    ]
+    return "; ".join(pairs)
+
+
+async def _flaresolverr_request(
+    session: aiohttp.ClientSession,
+    cfg: dict[str, Any],
+    url: str,
+    *,
+    post_data: str | None = None,
+    cookie_header: str = "",
+) -> dict[str, Any]:
+    endpoint = cfg.get(CONF_FLARESOLVERR_URL, "").strip()
+    if not endpoint:
+        raise RuntimeError("flaresolverr_url is not configured")
+
+    payload: dict[str, Any] = {
+        "cmd": "request.post" if post_data is not None else "request.get",
+        "url": url,
+        "maxTimeout": 60000,
+    }
+    if post_data is not None:
+        payload["postData"] = post_data
+    if cookie_header:
+        payload["cookies"] = _parse_cookies_for_flaresolverr(cookie_header)
+
+    timeout = aiohttp.ClientTimeout(total=65)
+    async with session.post(endpoint, json=payload, timeout=timeout) as resp:
+        data = await resp.json(content_type=None)
+        if resp.status >= HTTPStatus.BAD_REQUEST or data.get("status") != "ok":
+            raise RuntimeError(f"FlareSolverr error ({resp.status}): {data}")
+        return data["solution"]
+
+
+async def _login_flaresolverr(
+    cfg: dict[str, Any], username: str, password: str
+) -> dict[str, Any]:
+    base_url = cfg[CONF_RUTRACKER_URL].rstrip("/")
+    login_url = f"{base_url}/login.php"
+    timeout = aiohttp.ClientTimeout(total=70)
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        get_sol = await _flaresolverr_request(session, cfg, login_url)
+        login_html = get_sol.get("response", "")
+        initial_cookies = _cookie_header_from_flaresolverr(get_sol.get("cookies", []))
+
+        form_data = _form_inputs(login_html)
+        form_data.update({"login_username": username, "login_password": password})
+        form_data.setdefault("login", "1")
+        form_data.setdefault("redirect", "index.php")
+        action_url = _login_form_action(login_html, login_url)
+
+        post_sol = await _flaresolverr_request(
+            session,
+            cfg,
+            action_url,
+            post_data=urlencode(form_data),
+            cookie_header=initial_cookies,
+        )
+        response_text = post_sol.get("response", "")
+        final_url = post_sol.get("url", action_url)
+        cookie_header = _cookie_header_from_flaresolverr(post_sol.get("cookies", []))
+
+    if not cookie_header:
+        return {"ok": False, "method": "flaresolverr", "error": "no cookies returned"}
+    if _looks_like_login_page(response_text, final_url):
+        return {
+            "ok": False,
+            "method": "flaresolverr",
+            "error": "login form is still visible after submit",
+            "cookies_count": _count_cookies(cookie_header),
+        }
+    return {
+        "ok": True,
+        "method": "flaresolverr",
+        "cookie_header": cookie_header,
+        "cookies_count": _count_cookies(cookie_header),
+        "message": "FlareSolverr login saved RuTracker.org cookies",
+    }
+
+
+async def _http_get_text(*args: Any, **kwargs: Any) -> str:
+    bound = _inspect.signature(_http_get_text_direct).bind(*args, **kwargs)
+    bound.apply_defaults()
+    session = bound.arguments.get("session")
+    cfg = bound.arguments.get("cfg", {})
+    url = bound.arguments.get("url", "")
+    cookie_header = bound.arguments.get("cookie_header", "")
+    flaresolverr_url = cfg.get(CONF_FLARESOLVERR_URL, "").strip()
+
+    try:
+        text = await _http_get_text_direct(*args, **kwargs)
+    except RuntimeError as err:
+        if flaresolverr_url and session is not None and re.search(r"HTTP\s+(403|429|503)", str(err)):
+            solution = await _flaresolverr_request(
+                session, cfg, url, cookie_header=cookie_header
+            )
+            return solution.get("response", "")
+        raise
+
+    if flaresolverr_url and session is not None and _looks_like_cloudflare_challenge(text):
+        solution = await _flaresolverr_request(
+            session, cfg, url, cookie_header=cookie_header
+        )
+        return solution.get("response", "")
+    return text
+
