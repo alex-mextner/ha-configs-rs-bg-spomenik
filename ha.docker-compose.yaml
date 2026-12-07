@@ -421,6 +421,18 @@ services:
           memory: 64m
           cpus: "0.5"
 
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    environment:
+      - LOG_LEVEL=info
+      - TZ=Europe/Belgrade
+    ports:
+      - "127.0.0.1:8191:8191"
+    networks:
+      - ha-net
+    restart: unless-stopped
+
 networks:
   ha-net:
     driver: bridge
