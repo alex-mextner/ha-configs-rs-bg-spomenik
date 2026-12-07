@@ -1,26 +1,60 @@
-# Family photo catalogue
+# Family photographs
 
-Immich v3.4.2 runs on Ubuntu. PostgreSQL and generated content live on the local ext4 SSD under `/mnt/models/family-photos`, independently of Odroid and its USB disk. The initial server listens only on loopback until accounts have been created.
+Immich v3.4.2 runs on Ubuntu, where CPU and memory are available. PostgreSQL, previews and application data live on the local ext4 SSD at `/mnt/models/family-photos`. Odroid serves two existing photo folders through restricted, encrypted, read-only SMB shares. It does not run the Immich database or machine learning.
 
-## Initial setup
+## Access and sharing
 
-Create `/home/ultra/.config/family-photos/server.env` with mode 0600 and a generated alphanumeric `DB_PASSWORD`, plus `DB_USERNAME=postgres`, `DB_DATABASE_NAME=immich`, `DB_HOSTNAME=database`, `REDIS_HOSTNAME=redis`, `TZ=Europe/Belgrade`, and `IMMICH_MACHINE_LEARNING_ENABLED=false`. Never commit this file. Create the explicit bind directories before starting Compose.
+- Home LAN: <http://192.168.0.56:2283/>.
+- Private HTTPS with Tailscale: <https://odroidn2.tailbfe8ea.ts.net:8443/>. Odroid proxies to Ubuntu; its HTTPS 443 Home Assistant mapping is preserved. Funnel is not enabled.
+- Human accounts: `ultra@home.arpa` and `lena@home.arpa`. Generated credentials stay in `/home/ultra/.config/family-photos/accounts.json` (directory 0700, file 0600).
+- `Семья` is a shared album with Lena as editor. `Для дома` is the curated presentation album, visible to the restricted display account used by Home Assistant. Whole-library partner sharing is not enabled.
+- The Home Assistant core Immich integration was configured through its API and verified loaded. The companion configuration provides the protected photo-frame panel and test film.
 
-Run Compose with that private environment file, then run `configure.py` once. It creates Ultra, Lena and a presentation account through the supported API; generated credentials remain in the private configuration directory. The script puts all accounts in catalogue mode with quota zero, which blocks uploads in this pinned Immich release. Re-running it re-applies this protective mode.
+## Current storage gate
 
-## Storage gate
+All three accounts have quota zero. In this pinned release this rejects new uploads while allowing external-library indexing. The existing 1 TB NTFS disk has only 10.38 GB free. No 600 GB cloud backfill or phone upload has been enabled.
 
-The existing Seagate NTFS archive on Odroid currently has only about 10 GB free. Existing originals must remain read-only. No cloud backfill is enabled. Resolve capacity and verify the USB path before enabling phone uploads. The full 600 GB archive does not fit on the local 469 GiB SSD either.
+The main source folders contain 3,186 media files and 49,105,815,339 logical bytes: `фотографии` and `фотки`. Originals remain read-only at the filesystem, SMB and container layers. A separate copy is being made to `/mnt/models/family-photos-original-backup-20261207` on Ubuntu. Indexing alone does not make a backup.
 
-A first unsupported SMART command coincided with an IU CRC transport error; subsequent directory traversal and sampled file reads succeeded. Hardware health is not confirmed. Do not interpret an inaccessible SMART interface as a healthy disk.
+After a targeted UAS-to-BOT change, SMART identifies the Seagate ST1000LM035-1RK172 / WKP9VZBN. Current reallocations, pending and offline-uncorrectable sectors are zero, but history includes two uncorrectable read reports, seven CRC errors, four ATA error-log entries and a previous temperature of 64 C. A PASS flag does not clear this history. Copy existing photographs before its full self-test; the completion job records verification and test state.
 
-Automatic external scans, integrity sweeps, ML and video transcoding start disabled. Use one worker for deliberate catalogue import. The originals are never relocated or modified by external-library indexing.
+The complete additional 600 GB archive does not fit on the local 469 GiB SSD either. Do not enable uploads until a sufficiently large target has been approved, verified and backed up. Do not remove old directories, format or remount NTFS writable during a routine deployment. A future upload target needs an explicit missing-mount guard and separate read-only views of the preserved archive.
 
-## Upstream references
+## Private configuration and deployment
 
-- https://docs.immich.app/install/requirements/
-- https://docs.immich.app/install/docker-compose/
-- https://docs.immich.app/features/mobile-backup/
-- https://docs.immich.app/guides/external-library/
+Keep these mode-0600 files outside git, under `/home/ultra/.config/family-photos` (0700):
 
-The database image and Valkey digest match the v3.4.2 release Compose. Images are updated deliberately with a database backup, not by an automatic latest-tag updater.
+- `server.env`: generated alphanumeric `DB_PASSWORD`, `DB_USERNAME=postgres`, `DB_DATABASE_NAME=immich`, `DB_HOSTNAME=database`, `REDIS_HOSTNAME=redis`, `TZ=Europe/Belgrade`, `IMMICH_MACHINE_LEARNING_ENABLED=false`.
+- `compose.env`: the same values plus `SMB_USERNAME` and `SMB_PASSWORD`. Compose needs this file for interpolation; the server container receives only `server.env`.
+
+Verify the exact SSD mount and create the explicit runtime bind directories before deployment. `create_host_path: false` prevents silent directory creation. The startup service also checks the SSD identity and the Odroid source guard.
+
+Validate without printing expanded credentials:
+
+```sh
+docker compose --env-file /home/ultra/.config/family-photos/compose.env -f /mnt/models/family-photos/compose.yaml config --quiet
+```
+
+Use the installed user startup service for normal boot/retry ownership; Docker restart policies alone do not retry an initial remote-volume failure. Stop that service deliberately for storage maintenance.
+
+Run `configure.py` once to create accounts through the supported API. Re-running bootstrap deliberately re-applies quota zero, disables automatic library sweeps, ML and transcoding, and reduces concurrency. It does not activate uploads.
+
+The Docker local CIFS driver receives the restricted read-only SMB credential through volume options. Docker administrators can inspect it. Do not print expanded Compose or volume-inspect output into public logs. The raw kernel mount path does not support the `credentials=/file` syntax implemented by mount.cifs.
+
+## Backups and operations
+
+- `backup/`: daily database-copy service and receiver. At 03:00 Europe/Belgrade the owned timer creates a fresh pg_dump and copies it to the Odroid system disk. Built-in Immich backup rotation is disabled so no backup is automatically deleted. Both ends verify gzip, SQL structure and SHA-256. Existing copies are retained. These are database copies; no live database restore was performed.
+- `copy_existing_archive.py`: resumable original-file copy, with no deletion or source writes.
+- `odroid/`: exact UUID mount, restricted SMB shares, source guard, actual SMART evidence and persistent Seagate BOT setting.
+- `DIAGNOSTICS-2026-12-07.md`: observed disk results and remaining tests.
+
+ML and video transcoding start disabled. Metadata and thumbnails use one worker. Automatic external scans and integrity sweeps remain disabled until the storage decision is settled. Images are updated deliberately with a database backup, not by an unattended latest-tag updater.
+
+## Primary references
+
+- <https://docs.immich.app/install/requirements/>
+- <https://docs.immich.app/install/docker-compose/>
+- <https://docs.immich.app/features/mobile-backup/>
+- <https://docs.immich.app/guides/external-library/>
+- <https://docs.immich.app/administration/backup-and-restore/>
+- <https://www.home-assistant.io/integrations/immich/>

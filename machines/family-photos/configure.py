@@ -56,6 +56,8 @@ def main():
             account["id"] = created["id"]
         save_private(ACCOUNTS, accounts)
     config = api("GET", "/admin/config", token=token)
+    # Owned backup timer retains every verified copy; no automatic retention deletion.
+    config["backup"]["database"]["enabled"] = False
     config["library"]["scan"]["enabled"] = False
     config["library"]["watch"]["enabled"] = False
     config["machineLearning"]["enabled"] = False
