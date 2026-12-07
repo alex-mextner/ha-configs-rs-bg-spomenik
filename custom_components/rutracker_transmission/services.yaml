@@ -6,14 +6,14 @@ login:
       selector:
         text:
       name: Username
-      description: RuTracker.org username. If empty, RUTRACKER_USERNAME is read from /config/.env.
+      description: Username to save on the server. Empty reuses saved credentials, then RUTRACKER_USERNAME from /config/.env.
     password:
       required: false
       selector:
         text:
           type: password
       name: Password
-      description: RuTracker.org password. If empty, RUTRACKER_PASSWORD is read from /config/.env.
+      description: Password is saved privately before login and retained after login failure. Empty reuses the saved password, then RUTRACKER_PASSWORD from /config/.env.
     method:
       default: auto
       selector:
@@ -23,7 +23,7 @@ login:
             - http
             - browser
       name: Login method
-      description: Auto tries HTTP first, then host agent-browser fallback.
+      description: Auto uses normal HTTP login only. Browser login is used only when explicitly selected.
 
 search:
   target:
@@ -123,3 +123,90 @@ add:
       selector:
         boolean:
       name: Add paused
+
+status:
+  name: Check session
+  description: Check saved password and live session separately, without revealing credentials.
+  fields:
+    local_only:
+      default: false
+      name: Local status only
+      description: Inspect saved credentials and cookies without contacting RuTracker.
+      selector:
+        boolean:
+
+results:
+  name: Read search results
+  description: Read the same cached results and selection used by the dashboard.
+
+select_result:
+  name: Select search result
+  description: Select an available cached result and update the dashboard selector.
+  fields:
+    result_id:
+      required: true
+      example: rt-123
+      selector:
+        text:
+
+forget_password:
+  name: Forget saved password
+  description: Explicitly remove the saved password. Existing session cookies are preserved.
+
+save_credentials:
+  name: Save credentials
+  description: Save the password privately on the server without contacting RuTracker. Empty fields reuse the saved credentials.
+  fields:
+    username:
+      required: false
+      name: Username
+      selector:
+        text:
+    password:
+      required: false
+      name: Password
+      selector:
+        text:
+          type: password
+
+files:
+  name: List torrent files
+  description: Read file metadata and zero-based file indices from Transmission.
+  fields:
+    torrent_id:
+      required: true
+      selector:
+        number:
+          min: 0
+          mode: box
+
+select_files:
+  name: Select torrent files
+  description: Pause the torrent, select exactly these files, verify the selection, and optionally start.
+  fields:
+    torrent_id:
+      required: true
+      selector:
+        number:
+          min: 0
+          mode: box
+    wanted:
+      required: true
+      description: List of zero-based indices from the files action, for example [0, 2, 3].
+      selector:
+        object:
+    start:
+      default: false
+      selector:
+        boolean:
+
+verify:
+  name: Verify torrent data
+  description: Ask Transmission to verify the existing data for one torrent.
+  fields:
+    torrent_id:
+      required: true
+      selector:
+        number:
+          min: 0
+          mode: box

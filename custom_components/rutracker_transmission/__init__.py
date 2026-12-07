@@ -30,8 +30,11 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.typing import ConfigType
 
+from .auth_state import TrackerAccessError, challenge_evidence, classify_session, search_failure
+from .credentials import CredentialStore
 from .const import (
     DEFAULT_COOKIES_FILE,
+    DEFAULT_CREDENTIALS_FILE,
     DEFAULT_FEED_URL,
     DEFAULT_RUTRACKER_URL,
     DEFAULT_TEST_DOWNLOAD_DIR,
@@ -53,6 +56,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 CONF_COOKIES_FILE = "cookies_file"
+CONF_CREDENTIALS_FILE = "credentials_file"
 CONF_RUTRACKER_URL = "rutracker_url"
 CONF_FEED_URL = "feed_url"
 CONF_HOST_ACTIONS_TOKEN = "host_actions_token"
@@ -78,6 +82,7 @@ CONFIG_SCHEMA = vol.Schema(
                 vol.Optional(CONF_RUTRACKER_URL, default=DEFAULT_RUTRACKER_URL): cv.string,
                 vol.Optional(CONF_FEED_URL, default=DEFAULT_FEED_URL): cv.string,
                 vol.Optional(CONF_COOKIES_FILE, default=DEFAULT_COOKIES_FILE): cv.string,
+                vol.Optional(CONF_CREDENTIALS_FILE, default=DEFAULT_CREDENTIALS_FILE): cv.string,
                 vol.Optional(CONF_USER_AGENT, default=DEFAULT_USER_AGENT): cv.string,
                 vol.Optional(CONF_ENV_FILE, default="/config/.env"): cv.string,
                 vol.Optional(CONF_HOST_LOGIN_URL, default=""): cv.string,
@@ -129,6 +134,14 @@ LOGIN_SCHEMA = vol.Schema(
         vol.Optional("method", default="auto"): vol.In(["auto", "http", "browser"]),
     }
 )
+
+STATUS_SCHEMA = vol.Schema({vol.Optional("local_only", default=False): cv.boolean})
+RESULT_SELECTION_SCHEMA = vol.Schema({vol.Required("result_id"): cv.string})
+TORRENT_SCHEMA = vol.Schema({vol.Required("torrent_id"): vol.All(vol.Coerce(int), vol.Range(min=0))})
+FILE_SELECTION_SCHEMA = TORRENT_SCHEMA.extend({
+    vol.Required("wanted"): [vol.All(vol.Coerce(int), vol.Range(min=0))],
+    vol.Optional("start", default=False): cv.boolean,
+})
 
 
 @dataclass(slots=True)
@@ -228,7 +241,62 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         return await _handle_add(hass, call)
 
     async def handle_login(call: ServiceCall) -> dict[str, Any]:
-        return await _handle_login(hass, call)
+        result = await _handle_login(hass, call)
+        # A rejected login must not probe another route or validate an older cookie.
+        status = await _session_status(hass, check_remote=bool(result.get("ok")))
+        if not result.get("ok"):
+            if not result.get("password_save_ok"):
+                message = "Новый пароль не сохранён: " + str(result.get("error") or "ошибка записи.")
+            else:
+                message = "Пароль сохранён. Вход не выполнен: " + str(result.get("error") or "причина неизвестна.")
+            status.update({"ok": False, "status": result.get("status", "login_failed"), "message": message,
+                           "requires_user_verification": bool(result.get("requires_user_verification")),
+                           **{key: result[key] for key in ("http_status", "access_stage", "challenge_evidence", "password_submitted", "checked_at") if key in result}})
+        return {
+            **status,
+            "password_save_ok": bool(result.get("password_save_ok")),
+            "login_ok": bool(result.get("ok")),
+            "cookies_count": result.get("cookies_count", 0),
+            "error": "" if status["ok"] else status["message"],
+            "method": result.get("method", call.data.get("method", "auto")),
+            "login_message": "Пароль сохранён. Вход подтверждён." if result.get("ok") and status["ok"] else status["message"],
+        }
+
+    async def handle_status(call: ServiceCall) -> dict[str, Any]:
+        return await _session_status(hass, check_remote=not call.data.get("local_only", False))
+
+    async def handle_save_credentials(call: ServiceCall) -> dict[str, Any]:
+        result = await _save_credentials(hass, call)
+        status = await _session_status(hass, check_remote=False)
+        return {**status, **result, "status": "saved" if result["ok"] else "save_failed",
+                "message": result.get("message") or result.get("error", "Ошибка сохранения.")}
+
+    async def handle_forget_password(call: ServiceCall) -> dict[str, Any]:
+        await hass.async_add_executor_job(_credential_store(domain_config).forget)
+        return {"ok": True, "password_saved": False, "message": "Сохранённый пароль удалён. Текущая сессия сохранена."}
+
+    async def handle_files(call: ServiceCall) -> dict[str, Any]:
+        return await _handle_files(hass, call)
+
+    async def handle_select_files(call: ServiceCall) -> dict[str, Any]:
+        return await _handle_select_files(hass, call)
+
+    async def handle_verify(call: ServiceCall) -> dict[str, Any]:
+        return await _handle_verify(hass, call)
+
+    async def handle_results(call: ServiceCall) -> dict[str, Any]:
+        return {**runtime["last_response"], "selected_result_id": runtime.get("selected_result_id", "")}
+
+    async def handle_select_result(call: ServiceCall) -> dict[str, Any]:
+        result_id = call.data["result_id"]
+        item = runtime.get("cache", {}).get(result_id)
+        if not item or item.get("downloadable") is False:
+            return {"ok": False, "error": "The selected search result is absent or disabled"}
+        runtime["selected_result_id"] = result_id
+        runtime["last_response"]["selected_result_id"] = result_id
+        async_dispatcher_send(hass, SIGNAL_RESULTS_UPDATED)
+        async_dispatcher_send(hass, SIGNAL_SELECTION_UPDATED)
+        return {"ok": True, "selected_result_id": result_id}
 
     hass.services.async_register(
         DOMAIN,
@@ -245,6 +313,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
+        DOMAIN, "status", handle_status,
+        schema=STATUS_SCHEMA,
+        supports_response=SupportsResponse.ONLY
+    )
+    hass.services.async_register(
+        DOMAIN, "forget_password", handle_forget_password, supports_response=SupportsResponse.ONLY
+    )
+    hass.services.async_register(
+        DOMAIN, "save_credentials", handle_save_credentials,
+        schema=LOGIN_SCHEMA, supports_response=SupportsResponse.ONLY
+    )
+    for name, handler, schema in (
+        ("results", handle_results, vol.Schema({})),
+        ("select_result", handle_select_result, RESULT_SELECTION_SCHEMA),
+        ("files", handle_files, TORRENT_SCHEMA),
+        ("select_files", handle_select_files, FILE_SELECTION_SCHEMA),
+        ("verify", handle_verify, TORRENT_SCHEMA),
+    ):
+        hass.services.async_register(DOMAIN, name, handler, schema=schema, supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(
         DOMAIN,
         SERVICE_LOGIN,
         handle_login,
@@ -252,6 +340,118 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         supports_response=SupportsResponse.ONLY,
     )
     return True
+
+
+async def _torrent_files(hass: HomeAssistant, torrent_id: int) -> list[dict[str, Any]]:
+    payload = _rpc_payload(await _transmission_rpc(hass, async_get_clientsession(hass), "torrent_get", {"ids": [torrent_id], "fields": ["id", "files", "fileStats"]}))
+    rows = payload.get("torrents", [])
+    if len(rows) != 1:
+        raise ValueError(f"Torrent {torrent_id} not found")
+    files = rows[0].get("files", [])
+    stats = rows[0].get("fileStats", rows[0].get("file_stats", []))
+    if len(files) != len(stats):
+        raise ValueError("Inconsistent torrent file metadata")
+    return [{**item, **info, "index": index} for index, (item, info) in enumerate(zip(files, stats))]
+
+
+async def _handle_files(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    torrent_id = call.data["torrent_id"]
+    try:
+        return {"ok": True, "torrent_id": torrent_id, "files": await _torrent_files(hass, torrent_id)}
+    except (ValueError, RuntimeError, aiohttp.ClientError, TimeoutError) as err:
+        return {"ok": False, "torrent_id": torrent_id, "error": str(err)}
+
+
+async def _handle_select_files(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    torrent_id = call.data["torrent_id"]
+    session = async_get_clientsession(hass)
+    try:
+        files = await _torrent_files(hass, torrent_id)
+        wanted = call.data["wanted"]
+        if not files:
+            raise ValueError("Torrent metadata is not available yet")
+        if not wanted or any(type(index) is not int or index < 0 or index >= len(files) for index in wanted):
+            raise ValueError("Choose valid zero-based torrent file indices")
+        selected = sorted(set(wanted))
+        unwanted = [index for index in range(len(files)) if index not in selected]
+        await _transmission_rpc(hass, session, "torrent_stop", {"ids": [torrent_id]})
+        await _transmission_rpc(hass, session, "torrent_set", {"ids": [torrent_id], "files_wanted": selected, "files_unwanted": unwanted})
+        confirmed = await _torrent_files(hass, torrent_id)
+        if sorted(item["index"] for item in confirmed if item.get("wanted")) != selected:
+            raise ValueError("Transmission did not confirm file selection; torrent remains paused")
+        start = bool(call.data.get("start", False))
+        if start:
+            await _transmission_rpc(hass, session, "torrent_start", {"ids": [torrent_id]})
+        return {"ok": True, "torrent_id": torrent_id, "wanted": selected, "started": start, "files": confirmed}
+    except (ValueError, RuntimeError, aiohttp.ClientError, TimeoutError) as err:
+        return {"ok": False, "torrent_id": torrent_id, "error": str(err)}
+
+
+async def _handle_verify(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    torrent_id = call.data["torrent_id"]
+    try:
+        await _torrent_files(hass, torrent_id)
+        await _transmission_rpc(hass, async_get_clientsession(hass), "torrent_verify", {"ids": [torrent_id]})
+        return {"ok": True, "torrent_id": torrent_id}
+    except (ValueError, RuntimeError, aiohttp.ClientError, TimeoutError) as err:
+        return {"ok": False, "torrent_id": torrent_id, "error": str(err)}
+
+
+def _credential_store(cfg: dict[str, Any]) -> CredentialStore:
+    return CredentialStore(cfg.get(CONF_CREDENTIALS_FILE, DEFAULT_CREDENTIALS_FILE))
+
+
+async def _session_status(hass: HomeAssistant, check_remote: bool = True) -> dict[str, Any]:
+    """Inspect session without revealing credentials or claiming cookies prove login."""
+    cfg = hass.data[DOMAIN]["config"]
+    cookie = await _async_read_cookie_header(hass, cfg)
+    env = await hass.async_add_executor_job(_read_env_values, cfg.get(CONF_ENV_FILE, "/config/.env"))
+    try:
+        credential_status = await hass.async_add_executor_job(_credential_store(cfg).status)
+    except (OSError, ValueError):
+        credential_status = {"password_saved": False, "password_saved_at": None, "username": "", "credential_error": "Не удалось прочитать сохранённые данные входа."}
+    path = Path(cfg.get(CONF_COOKIES_FILE, DEFAULT_COOKIES_FILE))
+    def cookie_timestamp() -> str | None:
+        try:
+            return datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat()
+        except OSError:
+            return None
+    saved_at = await hass.async_add_executor_job(cookie_timestamp)
+    status, message = "missing", "Сессия не сохранена. Введите данные входа."
+    http_status = None
+    evidence = None
+    if cookie and not check_remote:
+        status, message = "unverified", "Сессия сохранена; вход сейчас не проверялся."
+    if cookie and check_remote:
+        session = async_get_clientsession(hass)
+        url = cfg[CONF_RUTRACKER_URL].rstrip("/") + "/index.php"
+        try:
+            async with session.get(
+                url, headers={"User-Agent": cfg.get(CONF_USER_AGENT, DEFAULT_USER_AGENT), "Cookie": cookie},
+                timeout=aiohttp.ClientTimeout(total=12), allow_redirects=False,
+            ) as response:
+                http_status = response.status
+                body = await response.read()
+                text = _decode_http_body(body, response.headers.get("Content-Type", ""))
+                status, message = classify_session(http_status, text, response.headers)
+                evidence = challenge_evidence(text, response.headers)
+        except (aiohttp.ClientError, TimeoutError):
+            status, message = classify_session(None)
+    return {
+        **credential_status,
+        "ok": status == "authenticated",
+        "status": status,
+        "message": message,
+        "http_status": http_status,
+        "access_stage": "session" if check_remote and cookie else None,
+        "challenge_evidence": evidence,
+        "cookie_saved": bool(cookie),
+        "cookie_saved_at": saved_at,
+        "password_configured": bool(credential_status["password_saved"] or env.get("RUTRACKER_PASSWORD")),
+        "username_configured": bool(credential_status.get("username") or env.get("RUTRACKER_USERNAME")),
+        "requires_user_verification": status == "requires_user_verification",
+        "checked_at": datetime.now(UTC).isoformat() if check_remote and cookie else None,
+    }
 
 
 async def _handle_search(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
@@ -296,6 +496,8 @@ async def _handle_search(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
                         seen.add(item.topic_id)
                         candidates.append(item)
             except Exception as err:  # noqa: BLE001 - service should degrade gracefully.
+                if isinstance(err, TrackerAccessError):
+                    return _search_access_failure(query, err)
                 tracker_errors.append(f"forum {forum_id}: {err}")
     else:
         notes.append(
@@ -329,6 +531,8 @@ async def _handle_search(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
                     f"Global RuTracker.org search added {added} fallback candidate(s).",
                 )
         except Exception as err:  # noqa: BLE001
+            if isinstance(err, TrackerAccessError):
+                return _search_access_failure(query, err)
             notes.append(f"global tracker.php fallback: {err}")
 
     searched_feed = False
@@ -351,6 +555,8 @@ async def _handle_search(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
                         seen.add(item.topic_id)
                         candidates.append(item)
             except Exception as err:  # noqa: BLE001
+                if isinstance(err, TrackerAccessError):
+                    return _search_access_failure(query, err)
                 notes.append(f"feed forum {forum_id}: {err}")
 
     sources = {item.source for item in candidates if item.source}
@@ -386,14 +592,10 @@ async def _handle_search(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
         progress_current=0,
         progress_total=len(candidates),
     )
-    await _fetch_topic_details(
-        session,
-        cfg,
-        candidates,
-        int(call.data["min_seeders"]),
-        notes,
-        cookie_header,
-    )
+    try:
+        await _fetch_topic_details(session, cfg, candidates, int(call.data["min_seeders"]), notes, cookie_header)
+    except TrackerAccessError as err:
+        return _search_access_failure(query, err)
 
     verify_mode = call.data["verify_mode"]
     if verify_mode == VERIFY_TRANSMISSION:
@@ -422,14 +624,22 @@ async def _handle_search(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
         _quick_verify(candidates, int(call.data["min_seeders"]))
 
     results = [item.as_dict() for item in candidates]
+    final_status, final_message = search_failure(tracker_errors, bool(cookie_header), len(results))
     return _response(
         query,
         source,
         results,
         notes,
-        message=f"Found {len(results)} candidates.",
+        status=final_status,
+        message=final_message,
         selected_result_id=_first_downloadable_id(results),
     )
+
+
+def _search_access_failure(query: str, error: TrackerAccessError) -> dict[str, Any]:
+    return {**_response(query, "tracker", [], [], status="error", message=str(error)),
+            "access_status": error.access_status,
+            "requires_user_verification": error.access_status == "requires_user_verification"}
 
 
 async def _handle_add(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
@@ -472,14 +682,11 @@ async def _handle_add(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
             title=title or f"RuTracker.org topic {topic_id}",
             url=f"{cfg[CONF_RUTRACKER_URL].rstrip('/')}/viewtopic.php?t={topic_id}",
         )
-        await _fetch_topic_details(
-            session,
-            cfg,
-            [candidate],
-            min_seeders=0,
-            notes=[],
-            cookie_header=cookie_header,
-        )
+        try:
+            await _fetch_topic_details(session, cfg, [candidate], min_seeders=0, notes=[], cookie_header=cookie_header)
+        except TrackerAccessError as err:
+            return {"ok": False, "error": str(err), "access_status": err.access_status,
+                    "requires_user_verification": err.access_status == "requires_user_verification"}
         magnet = candidate.magnet
         title = candidate.title
 
@@ -508,61 +715,85 @@ async def _handle_add(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
     if labels:
         params["labels"] = labels
 
-    rpc = await _transmission_rpc(hass, session, "torrent_add", params)
+    try:
+        rpc = await _transmission_rpc(hass, session, "torrent_add", params)
+    except (RuntimeError, aiohttp.ClientError, TimeoutError) as err:
+        return {"ok": False, "error": f"Transmission add failed: {err}", "result_id": result_id, "topic_id": topic_id}
+    payload = _rpc_payload(rpc)
+    torrent = payload.get("torrent-added") or payload.get("torrent-duplicate") or payload.get("torrent_added") or payload.get("torrent_duplicate")
+    if not isinstance(torrent, dict) or type(torrent.get("id")) is not int or torrent["id"] < 0 or not isinstance(torrent.get("hashString", torrent.get("hash_string")), str) or not torrent.get("hashString", torrent.get("hash_string")):
+        return {"ok": False, "error": "Transmission did not acknowledge an added or duplicate torrent with id and hash", "result_id": result_id, "topic_id": topic_id}
     return {
         "ok": True,
+        "torrent_id": torrent["id"],
         "result_id": result_id,
         "topic_id": topic_id,
         "title": title,
-        "transmission": _rpc_payload(rpc),
+        "transmission": payload,
     }
+
+
+async def _resolve_login_credentials(hass: HomeAssistant, cfg: dict[str, Any], data: dict[str, Any]) -> Any:
+    env_values = await hass.async_add_executor_job(
+        _read_env_values, cfg.get(CONF_ENV_FILE, "/config/.env")
+    )
+    store = _credential_store(cfg)
+    credentials = await hass.async_add_executor_job(
+        store.resolve, data.get("username", ""), data.get("password", ""), env_values
+    )
+    return credentials, {**await hass.async_add_executor_job(store.status), "password_save_ok": True}
+
+
+async def _save_credentials(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
+    """Save locally without attempting login or contacting the tracker."""
+    try:
+        _credentials, saved_status = await _resolve_login_credentials(hass, hass.data[DOMAIN]["config"], call.data)
+    except (ValueError, OSError) as err:
+        return {"ok": False, "password_save_ok": False, "error": str(err)}
+    return {"ok": True, **saved_status, "message": "Пароль сохранён на сервере."}
 
 
 async def _handle_login(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
     cfg = hass.data[DOMAIN]["config"]
-    username = call.data["username"].strip()
-    password = call.data["password"]
-    if not username or not password:
-        env_values = await hass.async_add_executor_job(
-            _read_env_values, cfg.get(CONF_ENV_FILE, "/config/.env")
-        )
-        username = username or env_values.get("RUTRACKER_USERNAME", "")
-        password = password or env_values.get("RUTRACKER_PASSWORD", "")
-    if not username or not password:
-        return {
-            "ok": False,
-            "error": "RuTracker.org username/password are missing. Set RUTRACKER_USERNAME and RUTRACKER_PASSWORD in /config/.env or fill the login form.",
-        }
-    method = call.data["method"]
+    try:
+        credentials, saved_status = await _resolve_login_credentials(hass, cfg, call.data)
+    except (ValueError, OSError) as err:
+        return {"ok": False, "password_save_ok": False, "error": str(err)}
+    username, password = credentials.username, credentials.password
+    method = call.data.get("method", "http")
     attempts: list[dict[str, Any]] = []
 
     if method in ("auto", "http"):
         http_result = await _attempt_login(_login_http(cfg, username, password), "http")
         attempts.append(_sanitize_login_attempt(http_result))
         if http_result.get("ok"):
-            return await _store_login_cookies(hass, cfg, http_result, attempts)
+            return {**await _store_login_cookies(hass, cfg, http_result, attempts), **saved_status}
 
-    if method in ("auto", "browser"):
+    if method == "browser":
         browser_result = await _attempt_login(
             _login_with_host_browser(hass, cfg, username, password), "browser"
         )
         attempts.append(_sanitize_login_attempt(browser_result))
         if browser_result.get("ok"):
-            return await _store_login_cookies(hass, cfg, browser_result, attempts)
+            return {**await _store_login_cookies(hass, cfg, browser_result, attempts), **saved_status}
 
     return {
         "ok": False,
         "method": method,
-        "error": "RuTracker.org login failed",
+        "error": attempts[-1].get("error", "RuTracker.org login failed") if attempts else "Unknown login method",
+        "status": attempts[-1].get("status", "login_failed") if attempts else "login_failed",
         "attempts": attempts,
+        "requires_user_verification": any(attempt.get("requires_user_verification") for attempt in attempts),
+        **{key: attempts[-1][key] for key in ("http_status", "access_stage", "challenge_evidence", "password_submitted", "checked_at") if attempts and key in attempts[-1]},
+        **saved_status,
     }
 
 
 async def _attempt_login(coro: Any, method: str) -> dict[str, Any]:
     try:
         return await coro
-    except Exception as err:  # noqa: BLE001 - service response should explain failures.
-        return {"ok": False, "method": method, "error": str(err)}
+    except Exception as err:  # noqa: BLE001 - do not expose credential-bearing request data.
+        return {"ok": False, "method": method, "status": "network_error", "error": f"{type(err).__name__} while contacting the login server"}
 
 
 async def _store_login_cookies(
@@ -616,13 +847,16 @@ async def _login_http(
     ) as login_session:
         async with login_session.get(login_url) as resp:
             body = await resp.read()
-            if resp.status >= 400:
-                return {
-                    "ok": False,
-                    "method": "http",
-                    "error": f"login page HTTP {resp.status}",
-                }
             login_html = _decode_http_body(body, resp.headers.get("Content-Type", ""))
+            state, message = classify_session(resp.status, login_html, resp.headers)
+            diagnostics = {
+                "http_status": resp.status, "access_stage": "login_page", "password_submitted": False,
+                "challenge_evidence": challenge_evidence(login_html, resp.headers),
+                "checked_at": datetime.now(UTC).isoformat(),
+            }
+            if state == "requires_user_verification" or resp.status >= 400:
+                return {"ok": False, "method": "http", "status": state, "error": message,
+                        "requires_user_verification": state == "requires_user_verification", **diagnostics}
 
         form_data = _form_inputs(login_html)
         form_data.update(
@@ -634,6 +868,9 @@ async def _login_http(
         form_data.setdefault("login", "1")
         form_data.setdefault("redirect", "index.php")
         action_url = _login_form_action(login_html, login_url)
+        if _origin(action_url) != _origin(login_url):
+            return {"ok": False, "method": "http", "status": "login_failed",
+                    "error": "Форма входа указывает на другой сайт; данные не отправлены.", **diagnostics}
         async with login_session.post(
             action_url,
             data=form_data,
@@ -643,21 +880,31 @@ async def _login_http(
             final_url = str(resp.url)
             status = resp.status
             content_type = resp.headers.get("Content-Type", "")
+            response_text = _decode_http_body(body, content_type)
+            state, message = classify_session(status, response_text, resp.headers)
+            diagnostics = {
+                "http_status": status, "access_stage": "login_submit", "password_submitted": True,
+                "challenge_evidence": challenge_evidence(response_text, resp.headers),
+                "checked_at": datetime.now(UTC).isoformat(),
+            }
 
-    response_text = _decode_http_body(body, content_type)
-    if status >= 400:
-        return {"ok": False, "method": "http", "error": f"login submit HTTP {status}"}
+    if state == "requires_user_verification" or status >= 400:
+        return {"ok": False, "method": "http", "status": state, "error": message,
+                "requires_user_verification": state == "requires_user_verification", **diagnostics}
 
     cookie_header = _cookie_header_from_jar(cookie_jar, base_url)
-    if not cookie_header:
-        return {"ok": False, "method": "http", "error": "no cookies returned"}
     if _looks_like_login_page(response_text, final_url):
         return {
             "ok": False,
             "method": "http",
-            "error": "login form is still visible after submit",
+            "status": "login_failed",
+            "error": "RuTracker снова показал форму входа. Вход не подтверждён.",
             "cookies_count": _count_cookies(cookie_header),
+            **diagnostics,
         }
+    if not cookie_header:
+        return {"ok": False, "method": "http", "status": "login_failed",
+                "error": "RuTracker не вернул cookies сессии. Вход не подтверждён.", **diagnostics}
 
     return {
         "ok": True,
@@ -665,6 +912,7 @@ async def _login_http(
         "cookie_header": cookie_header,
         "cookies_count": _count_cookies(cookie_header),
         "message": "HTTP login saved RuTracker.org cookies",
+        **diagnostics,
     }
 
 
@@ -811,8 +1059,9 @@ async def _search_tracker_page(
     params = urlencode(params_data)
     url = f"{cfg[CONF_RUTRACKER_URL].rstrip('/')}/tracker.php?{params}"
     text = await _http_get_text(session, cfg, url, cookie_header=cookie_header)
-    if "login.php" in text and "password" in text.lower():
-        raise RuntimeError("search requires RuTracker.org login cookies")
+    state, message = classify_session(200, text)
+    if state == "expired":
+        raise TrackerAccessError(state, message)
     return _parse_topic_rows(text, forum_id, source="tracker")
 
 
@@ -876,11 +1125,15 @@ async def _fetch_topic_details(
                     session, cfg, item.url, cookie_header=cookie_header
                 )
             except RuntimeError as err:
+                if isinstance(err, TrackerAccessError):
+                    raise
                 if not cookie_header or not _should_retry_without_cookies(err):
                     raise
                 text = await _http_get_text_clean(cfg, item.url)
                 retried_without_cookies = True
         except Exception as err:  # noqa: BLE001
+            if isinstance(err, TrackerAccessError):
+                raise
             item.downloadable = False
             item.disabled_reason = f"Topic page unavailable: {err}"
             continue
@@ -1306,13 +1559,20 @@ async def _transmission_rpc(
 ) -> dict[str, Any]:
     cfg = hass.data[DOMAIN]["config"]
     url = f"http://{cfg[CONF_HOST]}:{cfg[CONF_PORT]}{cfg[CONF_PATH]}"
-    payload: dict[str, Any] = {
-        "jsonrpc": "2.0",
-        "id": f"ha-{method}",
-        "method": method,
+    # The deployed 4.1 beta exposes RPC 18 with the legacy envelope. Keep field
+    # names such as fileStats/downloadDir intact; only known argument keys differ.
+    method_names = {
+        "torrent_get": "torrent-get", "torrent_set": "torrent-set",
+        "torrent_add": "torrent-add", "torrent_remove": "torrent-remove",
+        "torrent_start": "torrent-start", "torrent_stop": "torrent-stop",
+        "torrent_verify": "torrent-verify", "session_get": "session-get",
     }
-    if params is not None:
-        payload["params"] = params
+    argument_names = {
+        "download_dir": "download-dir", "delete_local_data": "delete-local-data",
+        "files_wanted": "files-wanted", "files_unwanted": "files-unwanted",
+    }
+    payload = {"method": method_names.get(method, method),
+               "arguments": {argument_names.get(key, key): value for key, value in (params or {}).items()}}
 
     headers = {"Content-Type": "application/json"}
     if sid := hass.data[DOMAIN].get("transmission_session_id"):
@@ -1330,10 +1590,13 @@ async def _transmission_rpc(
                 continue
             text = await resp.text()
             if resp.status >= 400:
-                raise RuntimeError(f"Transmission RPC HTTP {resp.status}: {text[:200]}")
+                raise RuntimeError(f"Transmission RPC HTTP {resp.status}")
             data = json.loads(text)
-            if "error" in data:
-                raise RuntimeError(data["error"])
+            if not isinstance(data, dict) or data.get("result") != "success":
+                reason = data.get("result", "invalid response") if isinstance(data, dict) else "invalid response"
+                raise RuntimeError(f"Transmission RPC {payload['method']}: {reason}")
+            if not isinstance(data.get("arguments"), dict):
+                raise RuntimeError("Transmission RPC returned invalid arguments")
             return data
     raise RuntimeError("Transmission RPC session negotiation failed")
 
@@ -1359,9 +1622,15 @@ async def _http_get_text(
     timeout = aiohttp.ClientTimeout(total=25)
     async with session.get(url, headers=headers, timeout=timeout) as resp:
         body = await resp.read()
+        text = _decode_http_body(body, resp.headers.get("Content-Type", ""))
+        state, message = classify_session(resp.status, text, resp.headers)
+        if state == "requires_user_verification" or resp.status in {401, 403}:
+            raise TrackerAccessError(state, message)
+        if resp.status == 429:
+            raise TrackerAccessError("rate_limited", "RuTracker ограничил частоту запросов. Повторите позже.")
         if resp.status >= 400:
             raise RuntimeError(f"HTTP {resp.status}")
-        return _decode_http_body(body, resp.headers.get("Content-Type", ""))
+        return text
 
 
 async def _http_get_text_clean(cfg: dict[str, Any], url: str) -> str:
@@ -1498,7 +1767,7 @@ async def _async_read_cookie_header(hass: HomeAssistant, cfg: dict[str, Any]) ->
 
 def _read_cookie_header(path: str) -> str:
     try:
-        content = open(path, encoding="utf-8").read().strip()
+        content = Path(path).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
     if not content:
@@ -1536,7 +1805,7 @@ def _read_env_values(path: str) -> dict[str, str]:
 
 def _should_retry_without_cookies(err: RuntimeError) -> bool:
     message = str(err)
-    retryable_statuses = {403, 429, 500, 502, 503, 520, 521, 522, 523, 524, 525, 526, 530}
+    retryable_statuses = {500, 502, 503, 520, 521, 522, 523, 524, 525, 526, 530}
     match = re.search(r"HTTP\s+(\d+)", message)
     return bool(match and int(match.group(1)) in retryable_statuses)
 
