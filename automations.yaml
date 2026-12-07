@@ -137,6 +137,38 @@
     data:
       entry_id: 01M5DEQG2KDNKV342Z1R863QHX
   mode: single
+- id: '1794667787118'
+  alias: Алекс таблетки и зарядка
+  description: ''
+  triggers:
+  - trigger: light.turned_off
+    target:
+      entity_id: light.girlianda
+    options:
+      behavior: each
+      for: 00:00:00
+  conditions:
+  - condition: time
+    after: '22:00:00'
+    before: 06:00:00
+    weekday:
+    - sun
+    - sat
+    - fri
+    - thu
+    - wed
+    - tue
+    - mon
+  actions:
+  - action: media_player.play_media
+    data:
+      media:
+        media_content_id: 'Алекс: таблетки, капли, зарядка, вода'
+        media_content_type: text
+        metadata: {}
+    target:
+      entity_id: media_player.yandex_station_m10dst310hxnpk
+  mode: single
 - id: '1795314013659'
   alias: 'Согреть спальню утром '
   description: В 10:15 включить грелку, если в гостиной холоднее 20 °C и Ultra или
