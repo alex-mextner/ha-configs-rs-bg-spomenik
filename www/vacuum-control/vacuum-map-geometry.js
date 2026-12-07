@@ -191,8 +191,7 @@ function takeEdge(options, direction) {
   return options.splice(index, 1)[0];
 }
 
-function traceRing(edges) {
-  const start = edges.keys().next().value;
+function traceRing(edges, start) {
   let current = start;
   let direction = null;
   const ring = [];
@@ -210,9 +209,13 @@ function traceRing(edges) {
 export function cellRings(cells) {
   const edges = boundaryEdges(cells);
   const rings = [];
-  while (edges.size) {
-    const ring = traceRing(edges);
-    if (ring.length >= 4) rings.push(ring);
+  for (const start of edges.keys()) {
+    // A diagonal contact can leave another edge at this same vertex. Consume
+    // it before advancing; one iterator avoids rescanning deleted prefixes.
+    while (edges.has(start)) {
+      const ring = traceRing(edges, start);
+      if (ring.length >= 4) rings.push(ring);
+    }
   }
   return rings;
 }

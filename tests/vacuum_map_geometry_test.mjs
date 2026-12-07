@@ -71,6 +71,35 @@ test("exact masks keep concave rooms, holes and diagonal components separate at 
   }
 });
 
+test("fragmented exact boundaries advance through edge starts once and retain every component", (t) => {
+  const cells = [];
+  for (let y = 0; y < 8; y += 1) {
+    for (let x = 0; x < 16; x += 1) if ((x + y) % 2 === 0) cells.push([x, y]);
+  }
+  const nativeKeys = Map.prototype.keys;
+  let traversals = 0;
+  const keys = t.mock.method(Map.prototype, "keys", function () {
+    traversals += 1;
+    return nativeKeys.call(this);
+  });
+  let rings;
+  try { rings = map.cellRings(cells); } finally { keys.mock.restore(); }
+  assert.equal(rings.length, cells.length, "Diagonal neighbours remain separate contours");
+  assert.equal(rings.reduce((area, ring) => area + Math.abs(signedArea(ring)), 0), cells.length);
+  const bounds = rings.map((ring) => {
+    assert.equal(ring.length, 4);
+    const x = Math.min(...ring.map((point) => point[0]));
+    const y = Math.min(...ring.map((point) => point[1]));
+    assert.deepEqual(new Set(ring.map((point) => point.join(","))),
+      new Set([[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]].map((point) => point.join(","))));
+    return `${x},${y}`;
+  });
+  assert.deepEqual(new Set(bounds), new Set(cells.map((point) => point.join(","))));
+  // A fresh iterator for each ring repeatedly scans the deleted Map prefix.
+  // Count traversal creation instead of relying on a machine-dependent timer.
+  assert.equal(traversals, 1);
+});
+
 test("walls are drawn separately and never become a clickable room", () => {
   const {robot,data} = fixture();
   data.data[101] = [3,0,1];
