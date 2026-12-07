@@ -217,7 +217,9 @@ export class KeyboardSession {
       this._notify();
       return;
     }
-    if (this._uncertain && this._dirty) {
+    // An erased draft may equal the old base while an unacknowledged edit
+    // has already changed the screen. Reconcile every uncertain request explicitly.
+    if (this._uncertain) {
       this._conflict = true;
     } else if (!this._conflict && !this._blocked) {
       if (!this._dirty) this._adopt(snapshot);

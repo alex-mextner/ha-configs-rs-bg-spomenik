@@ -288,3 +288,36 @@ test("automatic destination may switch TV to Kodi and return to the same valid T
   assert.equal(f.view.draft,"TV");
   assert.equal(f.view.canEdit,true);
 });
+
+for (const reconnect of ["connection-event", "replacement-connection"]) {
+  test("an empty draft after an uncertain edit survives " + reconnect, async () => {
+    const f = fixture();
+    f.session.updateDraft("a", {start: 1, end: 1});
+    f.session.updateDraft("", {start: 0, end: 0});
+    assert.equal(f.view.dirty, false, "deletion equals the last acknowledged base");
+    let connection = f.connection;
+    if (reconnect === "connection-event") {
+      connection.event("disconnected");
+      connection.event("ready");
+    } else {
+      f.session.disconnect();
+      connection = new FakeConnection();
+      f.session.connect(connection, "tv");
+    }
+    const accepted = snapshot({revision: "rev-accepted", text: "a", selection: {start: 1, end: 1}});
+    connection.emit(accepted);
+    assert.equal(f.view.draft, "");
+    assert.equal(f.view.conflict, true);
+    assert.equal(f.view.canCommit, false);
+    assert.equal(connection.calls.length, connection === f.connection ? 1 : 0);
+    f.connection.calls[0].resolve(accepted);
+    await tick();
+    assert.equal(f.view.draft, "");
+    assert.equal(f.view.conflict, true);
+    f.session.resolveConflict("draft");
+    const deletion = connection.calls.at(-1).message;
+    assert.equal(deletion.type, "ekf_appliances/keyboard/edit");
+    assert.equal(deletion.text, "");
+    assert.equal(deletion.expected_revision, "rev-accepted");
+  });
+}
