@@ -38,7 +38,7 @@ jobs:
           python3 -m pip install 'ruff==0.15.13' 'homeassistant==2026.9.3'
           ruff check custom_components/vacuum_voice tests/test_vacuum_voice*.py
           ruff format --check custom_components/vacuum_voice tests/test_vacuum_voice*.py
-          node --test tests/vacuum_control_card_test.mjs
+          node --test tests/vacuum_control_card_test.mjs tests/vacuum_map_geometry_test.mjs
           python3 tests/test_vacuum_frontend_setup.py
           PYTHONPATH="$PWD" python3 -m unittest discover -s tests -p 'test_vacuum_voice*.py' -v
       - uses: actions/upload-artifact@v4
@@ -46,4 +46,44 @@ jobs:
         with:
           name: vacuum-voice-${{ github.run_id }}-${{ github.run_attempt }}
           path: /tmp/vacuum-voice-*.log
+          retention-days: 14
+
+  compact-vacuum-ui:
+    name: Compact vacuum UI, touch gestures and screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install the browser in the native CI runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          task_log="/tmp/vacuum-control-browser-install-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          exec > >(tee -a "$task_log") 2>&1
+          task_started=$SECONDS
+          trap 'rc=$?; printf "%s completed rc=%s elapsed=%ss log=%s\n" "$(date -Is)" "$rc" "$((SECONDS-task_started))" "$task_log"; exit "$rc"' EXIT
+          printf '%s installing browser log=%s\n' "$(date -Is)" "$task_log"
+          npm install --prefix "$RUNNER_TEMP/vacuum-card-browser" --no-save --package-lock=false --ignore-scripts playwright@1.65.1
+          "$RUNNER_TEMP/vacuum-card-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify real touch gestures against the synthetic map
+        env:
+          NODE_PATH: ${{ runner.temp }}/vacuum-card-browser/node_modules
+          VACUUM_BROWSER_OUTPUT: ${{ runner.temp }}/vacuum-control-browser-evidence
+        run: node tests/vacuum_control_browser.cjs
+      - name: Save synthetic screenshots and exact source provenance
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: vacuum-control-browser-evidence
+          path: |
+            ${{ runner.temp }}/vacuum-control-browser-evidence/
+            /tmp/vacuum-control-browser-install-*.log
+          if-no-files-found: error
           retention-days: 14

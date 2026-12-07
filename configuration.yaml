@@ -203,7 +203,7 @@ lovelace:
       type: module
     - url: /local/community/lovelace-xiaomi-vacuum-map-card/xiaomi-vacuum-map-card.js?v=2.4.1
       type: module
-    - url: /local/vacuum-control/vacuum-control-card.js?v=20261203.1
+    - url: /local/vacuum-control/vacuum-control-card.js?v=20261205.1
       type: module
   dashboards:
     3d-printers:
@@ -224,9 +224,3 @@ lovelace:
       icon: mdi:download-network
       show_in_sidebar: true
       filename: ui-transmission.yaml
-    vacuum-cleaning:
-      mode: yaml
-      title: Уборка
-      icon: mdi:robot-vacuum
-      show_in_sidebar: true
-      filename: ui-vacuum.yaml
