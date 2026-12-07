@@ -116,9 +116,9 @@ class RpcContracts(unittest.TestCase):
             patch("urllib.request.urlopen") as opened,
             redirect_stdout(output),
         ):
-            opened.return_value.__enter__.return_value.read.return_value = (
-                json.dumps(data).encode()
-            )
+            opened.return_value.__enter__.return_value.read.return_value = json.dumps(
+                data
+            ).encode()
             self.assertEqual(self.rpc.main(), 0)
         record = json.loads(output.getvalue())
         self.assertTrue(record["ok"])

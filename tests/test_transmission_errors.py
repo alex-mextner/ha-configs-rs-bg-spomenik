@@ -5,9 +5,9 @@ from __future__ import annotations
 import io
 import json
 import os
-from pathlib import Path
 import sys
 from contextlib import redirect_stdout
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -18,10 +18,15 @@ from transmission_lib import TransmissionError
 
 
 class TransmissionSensorTests(TestCase):
+    """Verify transmission sensor behavior."""
+
     def test_invalid_authority_is_rejected_before_client_creation(self) -> None:
         urls = (
-            "file:///etc/hosts", "ftp://host/rpc", "http:///rpc",
-            "https://host:bad/rpc", "http://bad host/rpc",
+            "file:///etc/hosts",
+            "ftp://host/rpc",
+            "http:///rpc",
+            "https://host:bad/rpc",
+            "http://bad host/rpc",
             "https://host:65536/rpc",
         )
         for url in urls:
@@ -60,18 +65,28 @@ class TransmissionSensorTests(TestCase):
             patch.object(sensor, "TransmissionClient") as client,
             redirect_stdout(io.StringIO()) as output,
         ):
-            client.return_value.torrents.side_effect = TransmissionError("fixture failure")
+            client.return_value.torrents.side_effect = TransmissionError(
+                "fixture failure"
+            )
             self.assertEqual(sensor.main(), 0)
         self.assertEqual(
             json.loads(output.getvalue()),
             {
-                "ok": False, "count": 0, "errors": [], "torrents": [],
+                "ok": False,
+                "count": 0,
+                "errors": [],
+                "torrents": [],
                 "probe_error": "fixture failure",
             },
         )
 
     def test_torrent_errors_use_the_shared_normalized_fields(self) -> None:
-        torrent = {"id": 4, "error": 2, "error_string": "fixture error", "percent_done": 12.5}
+        torrent = {
+            "id": 4,
+            "error": 2,
+            "error_string": "fixture error",
+            "percent_done": 12.5,
+        }
         with (
             patch.dict(os.environ, {"TRANSMISSION_RPC_URL": "http://127.0.0.1/rpc"}),
             patch.object(sensor, "TransmissionClient") as client,
@@ -81,5 +96,11 @@ class TransmissionSensorTests(TestCase):
             self.assertEqual(sensor.main(), 0)
         self.assertEqual(
             json.loads(output.getvalue()),
-            {"ok": True, "count": 1, "errors": [torrent], "torrents": [torrent], "probe_error": None},
+            {
+                "ok": True,
+                "count": 1,
+                "errors": [torrent],
+                "torrents": [torrent],
+                "probe_error": None,
+            },
         )

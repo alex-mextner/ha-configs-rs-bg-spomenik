@@ -195,7 +195,9 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 self.hass,
                 object(),
                 candidates,
-                limit=2, timeout=2, query="Example",
+                limit=2,
+                timeout=2,
+                query="Example",
             )
         self.assertEqual(
             [method for method, _ in calls],
@@ -226,7 +228,8 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 self.hass,
                 object(),
                 [candidate],
-                limit=1, timeout=0,
+                limit=1,
+                timeout=0,
             )
         self.assertFalse(candidate.downloadable)
         self.assertEqual(
@@ -298,7 +301,11 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
         )
-        rpc = AsyncMock(return_value={"result": {"torrent_added": {"id": 8, "hashString": "fixture-hash"}}})
+        rpc = AsyncMock(
+            return_value={
+                "result": {"torrent_added": {"id": 8, "hashString": "fixture-hash"}}
+            }
+        )
         with (
             patch.object(rt, "async_get_clientsession", return_value=object()),
             patch.object(rt, "_transmission_rpc", rpc),
@@ -327,7 +334,9 @@ class RuTrackerCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 "result_id": "rt-1",
                 "topic_id": "1",
                 "title": "Fixture",
-                "transmission": {"torrent_added": {"id": 8, "hashString": "fixture-hash"}},
+                "transmission": {
+                    "torrent_added": {"id": 8, "hashString": "fixture-hash"}
+                },
             },
         )
         rpc.assert_awaited_once()

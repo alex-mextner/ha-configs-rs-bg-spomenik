@@ -53,6 +53,7 @@ MIN_LICENSE_BYTES = 100
 HOST_MODULES = (
     "ha-host-actions.py",
     "ha_host_bundle.py",
+    "ha_host_ambient_media.py",
     "ha_host_dnsmasq.py",
     "ha_host_audit.py",
     "ha_host_media.py",

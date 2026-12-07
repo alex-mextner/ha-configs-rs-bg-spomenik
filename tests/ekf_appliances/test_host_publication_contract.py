@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import runpy
 import shutil
 import subprocess
 import sys
@@ -217,37 +218,10 @@ class HostPublicationContracts(unittest.TestCase):
     def test_copied_bridge_bundle_loads_all_registered_remote_routes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             installed = Path(directory)
-            for name in (
-                "ha-host-actions.py",
-                "ha_host_media.py",
-                "ha_host_dnsmasq.py",
-                "ha_host_audit.py",
-                "ha_host_fireplace.py",
-                "ha_kodi_fireplace.py",
-                "ha_kodi_fireplace_rotation.py",
-                "ha_kodi_fireplace_policy.py",
-                "ha_kodi_fireplace_events.py",
-                "ha_kodi_youtube_manifest.py",
-                "ha_kodi_youtube_resolve.py",
-                "kodi_fireplaces.json",
-                "ha_host_bundle.py",
-                "ha_host_http.py",
-                "ha_host_media_intent.py",
-                "ha_host_airplay_intent.py",
-                "ha_host_airplay.py",
-                "ha_youtube_cast.py",
-                "ha_youtube_cast_backend.py",
-                "ha_youtube_cast_bridge.py",
-                "ha_youtube_cast_host.py",
-                "ha_youtube_cast_installation.py",
-                "ha_youtube_cast_installation.json",
-                "ha_youtube_cast_power.py",
-                "ha_youtube_cast_websocket.py",
-                "ha_youtube_cast_prepare.py",
-                "ha_youtube_cast_runtime.py",
-                "ha_youtube_cast_upstream.py",
-                "ha_youtube_cast_upstream.json",
-            ):
+            bundle_files = runpy.run_path(
+                str(ROOT / "scripts/ci/phone_runtime_artifact.py")
+            )["HOST_MODULES"]
+            for name in bundle_files:
                 shutil.copyfile(ROOT / "scripts/host" / name, installed / name)
             probe = (
                 "import json, runpy; "

@@ -32,7 +32,10 @@ def main() -> int:
         report = error_report(TransmissionClient(_rpc_url()))
     except ValueError as exc:
         report = {
-            "ok": False, "count": 0, "errors": [], "torrents": [],
+            "ok": False,
+            "count": 0,
+            "errors": [],
+            "torrents": [],
             "probe_error": str(exc),
         }
     print(json.dumps(report, ensure_ascii=False))  # noqa: T201 - HA sensor contract.

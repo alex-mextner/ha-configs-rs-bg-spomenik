@@ -18,6 +18,7 @@ from homeassistant.components.climate import (
     async_service_temperature_set,
 )
 from homeassistant.components.climate.const import ClimateEntityFeature
+from homeassistant.config_entries import ConfigEntries
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import (
     Context,
@@ -26,6 +27,8 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.script import Script, script_stack_cv
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
@@ -628,6 +631,59 @@ class UniversalRemoteDispatchTests(fixture.UniversalRemoteFixture):
             self.assertEqual(
                 reasons, ["tv_off" if state == "off" else "tv_power_unknown"]
             )
+
+    async def test_voice_app_wrappers_switch_native_activity_on_running_tv(
+        self,
+    ) -> None:
+        config = yaml.safe_load((PACKAGE.parent / "living_room_apps.yaml").read_text())
+        self.set_power_pair("on", "on")
+        self.controller.mode.select("projector")
+        for name, activity in (
+            ("living_room_netflix", "netflix://"),
+            ("living_room_youtube", "https://www.youtube.com"),
+        ):
+            with self.subTest(script=name):
+                self.calls.clear()
+                script = Script(
+                    self.hass,
+                    cv.SCRIPT_SCHEMA(config["script"][name]["sequence"]),
+                    name,
+                    "script",
+                )
+                await script.async_run({}, context=Context())
+                self.assertEqual(
+                    self.appliance_calls(),
+                    [
+                        (
+                            "remote.turn_on",
+                            {"entity_id": ["remote.televizor"], "activity": activity},
+                        )
+                    ],
+                )
+                self.assertEqual(self.controller.mode.pair, "tv")
+
+    async def test_app_launch_preserves_package_and_deep_link_activity(self) -> None:
+        self.set_power_pair("on", "off")
+        for activity in (
+            "com.disney.disneyplus",
+            "https://www.youtube.com/watch?v=example&list=literal",
+            "netflix://title/80057281",
+            "intent://literal#Intent;scheme=custom;end",
+        ):
+            with self.subTest(activity=activity):
+                self.calls.clear()
+                await self.scripts["app_launch_on_chromecast"].async_run(
+                    {"activity": activity}, context=Context()
+                )
+                self.assertEqual(
+                    self.appliance_calls(),
+                    [
+                        (
+                            "remote.turn_on",
+                            {"entity_id": ["remote.televizor"], "activity": activity},
+                        )
+                    ],
+                )
 
     async def test_remote_off_with_activity_remains_a_power_lifecycle(self) -> None:
         self.set_power_pair("on", "off")
@@ -1249,6 +1305,10 @@ class UniversalRemoteDispatchTests(fixture.UniversalRemoteFixture):
         )
 
     async def test_transmission_playback_requires_confirmed_projector(self) -> None:
+        self.hass.config_entries = ConfigEntries(self.hass, {})
+        dr.async_setup(self.hass)
+        await dr.async_load(self.hass, load_empty=True)
+        await er.async_load(self.hass, load_empty=True)
         config = yaml.safe_load((PACKAGE.parent / "transmission.yaml").read_text())
         script = Script(
             self.hass,
