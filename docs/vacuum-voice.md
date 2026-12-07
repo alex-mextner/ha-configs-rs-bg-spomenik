@@ -89,7 +89,11 @@ first step, including a bare «сначала», never becomes a cleaning reques
 or mismatched wording receives a spoken clarification without execution;
 malformed protocol data remains
 refused. The full selected target participates in request deduplication. Queue
-status and queue cancellation retain their existing household-wide meaning.
+status describes the household queue. Cancellation naming a robot is scoped to
+that robot. After a session starts a plan, a bare cancellation targets that exact
+accepted plan even after it advances to another robot; it cannot cancel a newer
+replacement plan. A bare cancellation with only a pending robot selection keeps
+that entity scope. An explicit unscoped invocation retains global cancellation.
 
 «Отправь Коляна …» and «запусти пылесос …» are supported inside the skill or
 through the Home Assistant service. The handler cannot intercept ordinary Alice
@@ -101,7 +105,7 @@ normal dry cleaning as the default. A generic launch retains no invented robot;
 rooms shared by multiple robots still require clarification. An explicit robot
 in the follow-up overrides the pending selection. Unknown or removed rooms,
 conflicting floors and changed catalogs remain subject to the same planner checks.
-Cancellation and session restart discard the pending selection; it is never
+Successful cancellation and session restart discard the pending selection; it is never
 shared between users or sessions.
 
 To verify actual Alice routing without starting cleaning, say «Попроси Коляна
@@ -144,9 +148,9 @@ visible in the queue state. Refusals contain `ok: false`, `code` and `message`.
 | `vacuum_voice.plan` | `text`; always a dry run. |
 | `vacuum_voice.execute` | `text`; checks the whole plan before dispatch. |
 | `vacuum_voice.catalog` | Current robots, room IDs, zones, map identity and readiness. |
-| `vacuum_voice.clean` | `robot_entity_id`, `cleaning_mode`, `target_type`; optional `segments` or `zone`, `expected_map_id`, `suction_level`, `dry_run`. |
+| `vacuum_voice.clean` | `robot_entity_id`, `cleaning_mode`, `target_type`; optional `segments` or `zone`, `expected_map_id`, `suction_level`, paired `zone_id`/`zone_name`, `dry_run`. |
 | `vacuum_voice.start_queue` | `tasks`, each using the structured clean fields; `dry_run` defaults to `true`. All tasks are validated together. |
-| `vacuum_voice.cancel` | Optional `robot_entity_id`; cancels the owned queue and waits for already-issued service calls to settle. |
+| `vacuum_voice.cancel` | Optional `robot_entity_id` and `accepted_queue_id`; cancels the matching accepted queue after authorization and waits for already-issued service calls to settle. Omitting both retains explicit global cancellation. |
 
 `cleaning_mode` is `vacuum_only` or `vacuum_and_mop`. `target_type` is `all`,
 `segments` or `zone`. Segment IDs are integers from the catalog. Zones are lists
@@ -156,8 +160,25 @@ same field is recommended for room selections. A changed map fingerprint rejects
 a stale selection before mutation. `enqueue: true` is refused: callers must submit
 the complete ordered plan through `start_queue`.
 
+Zone tasks may include `zone_id` and `zone_name` together. These preserve the
+card's zone identity and label through acceptance and step advancement; geometry
+and the validated map fingerprint remain authoritative. The ID uses 1–128 ASCII
+letters, digits, `_`, `.`, `:` or `-`; the name is printable, trimmed and 1–80
+characters. Other target types cannot carry this metadata.
+
+A successful start returns a server-issued `accepted_queue_id`. It stays the same
+through all steps and robot handoffs and is retained in terminal snapshots. A
+replacement plan receives a new ID; restarting Home Assistant clears ownership.
+Cards send the displayed ID with their fixed robot entity when cancelling. The
+engine checks that ID again after authorizing every remaining target, immediately
+before mutation. A stale ID cannot invalidate a newer accepted or pending plan.
+Cancellation publishes `queue_status: cancelled`; interrupted or unconfirmed
+cleaning remains distinct.
+
 `sensor.vacuum_voice` exposes `robots`, `configured`, `dialogs_configured`, `queue`,
-`queue_status` and `queue_message`. Each robot includes its name, aliases, floor,
+`queue_status`, `queue_message`, `queue_robot_entity_id` and `accepted_queue_id`.
+The current robot owner may change while the accepted plan ID stays fixed. Each
+robot includes its name, aliases, floor,
 rooms, `named_zones`, `map_entity_id`, `map_id` fingerprint, underlying
 `source_map_id`, mode/history entities, `ready` and a human-readable `reason`.
 With no connected robot, the catalog is empty. No pretend robot or map is created.

@@ -33,7 +33,7 @@ There is no additional map-selection or plan-validation button. A launch first v
 
 The backend remains authoritative. It validates every task again, preserves serial execution and advances only after a matching successful cleaning-history record. Returning to the dock or receiving a generic completion event is insufficient. Changed map geometry, missing proof or a conflicting external command halts progression. The voice API retains its support for mixed-mode plans.
 
-**Отменить оставшиеся шаги** cancels pending queue work while the current physical cleaning continues. It is shown only on a card whose vacuum belongs to the active queue.
+**Отменить всю очередь** cancels all remaining steps of the displayed accepted plan, including steps for other robots, while the current physical cleaning continues. The popup shows that full scope before cancellation. The request carries the card's fixed robot entity and the displayed `accepted_queue_id`, so an old card cannot cancel a replacement plan. A cancelled plan is shown as **План отменён**; an interrupted or unconfirmed result remains distinct.
 
 ## Exact room geometry and Home Assistant names
 
