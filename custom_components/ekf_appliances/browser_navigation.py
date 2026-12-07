@@ -130,6 +130,7 @@ class BrowserNavigation:
         self._held: BrowserPress | None = None
         self._closed = False
         self._failed_session: tuple[Any, int] | None = None
+        self._dispatches: dict[object, frozenset[str]] = {}
 
     def _unbind(self) -> None:
         if self._snapshot_task is not None:
@@ -144,6 +145,12 @@ class BrowserNavigation:
             api.remove_is_available_updated_callback(self._callbacks[1])
         self._callbacks = None
         self._binding = None
+
+    def _cancel_owned(self) -> None:
+        if self._press is not None or self._held is not None:
+            self.cancel_navigation()
+            self.release()
+            self._press = None
 
     def refresh(self) -> BrowserTarget | None:
         """Require the current protocol's app, not HA's cached app_id."""
@@ -160,8 +167,7 @@ class BrowserNavigation:
         ):
             self._unbind()
             self._generation += 1
-            self.cancel_navigation()
-            self._press = None
+            self._cancel_owned()
             self._target = target
             self._connected = None
             if target is not None:
@@ -199,9 +205,7 @@ class BrowserNavigation:
             )
         ):
             return target
-        if self._press is not None or self._held is not None:
-            self._press = None
-            self.cancel_navigation()
+        self._cancel_owned()
         return None
 
     def _connection_observed(self, binding: object, status: str | None) -> None:
@@ -212,8 +216,7 @@ class BrowserNavigation:
         if self._connected != connected:
             self._connected = connected
             self._generation += 1
-            self._press = None
-            self.cancel_navigation()
+            self._cancel_owned()
 
     async def _initial_connection(
         self, api: Any, binding: object, revision: int
@@ -285,7 +288,11 @@ class BrowserNavigation:
 
     def start(self, press: BrowserPress) -> bool:
         """Check and write START_LONG without yielding between them."""
-        if self.for_press(press.press_id) is not press or not press.short_sent:
+        if (
+            self.for_press(press.press_id) is not press
+            or not press.short_sent
+            or self.dispatch_pending(press)
+        ):
             return False
         self._held = press
         try:
@@ -321,14 +328,24 @@ class BrowserNavigation:
         if self._press is not None and self._press.press_id == press_id:
             self._press = None
 
-    def before_dispatch(self, entities: list[str]) -> None:
-        """Release the previous key before a different Android command."""
-        held = self._held
-        if held is not None and any(
-            entity in {held.target.remote_id, held.target.media_id}
-            for entity in entities
-        ):
+    def dispatch_pending(self, press: BrowserPress) -> bool:
+        """Keep START out of a service's entire batch, including delayed writes."""
+        entities = {press.target.remote_id, press.target.media_id}
+        return any(
+            entities.intersection(targets) for targets in self._dispatches.values()
+        )
+
+    def before_dispatch(self, entities: list[str]) -> object:
+        """Release an overlapping key and retain ownership until the service ends."""
+        token = object()
+        self._dispatches[token] = frozenset(entities)
+        if self._held is not None and self.dispatch_pending(self._held):
             self.cancel_navigation()
+        return token
+
+    def after_dispatch(self, token: object) -> None:
+        """Remove only this completed, failed or cancelled service's ownership."""
+        self._dispatches.pop(token, None)
 
     def close(self) -> None:
         """Detach observations and make a bounded final release attempt."""

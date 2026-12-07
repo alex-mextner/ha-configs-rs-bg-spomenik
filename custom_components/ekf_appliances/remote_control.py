@@ -560,6 +560,8 @@ class RemoteController:
         self.refresh()
         if not current() or self._ordinary_command_blocked(pair):
             return False
+        if self.browser_navigation.dispatch_pending(press):
+            return current()
         try:
             if not self.browser_navigation.start(press):
                 return False
@@ -1002,6 +1004,37 @@ class RemoteController:
             projector_action=False,
         )
 
+    def _browser_dispatch_entities(self, domain: str, payload: dict) -> list[str]:
+        """Use HA target expansion for the native hold's dispatch ownership."""
+        entities = payload.get("entity_id", [])
+        entities = [entities] if isinstance(entities, str) else entities
+        indirect = any(
+            payload.get(key) for key in ("device_id", "area_id", "floor_id", "label_id")
+        )
+        if not indirect and not any(
+            entity == "all" or entity.startswith("group.") for entity in entities
+        ):
+            return entities
+        from homeassistant.helpers import target as target_helper  # noqa: PLC0415
+
+        entity_domain = "remote" if domain == "androidtv_remote" else domain
+        selected = target_helper.async_extract_referenced_entity_ids(
+            self.hass, target_helper.TargetSelection(payload)
+        )
+        resolved = selected.referenced | selected.indirectly_referenced
+        if "all" in entities:
+            resolved.discard("all")
+            resolved.update(
+                self.hass.states.async_entity_ids(
+                    None if entity_domain == "homeassistant" else entity_domain
+                )
+            )
+        if entity_domain in {"remote", "media_player"}:
+            resolved = {
+                entity for entity in resolved if entity.startswith(entity_domain + ".")
+            }
+        return sorted(resolved)
+
     async def async_dispatch(self, data: Mapping[str, Any]) -> dict[str, Any]:
         """Forward a native service with caller context and final shutdown checks."""
         domain, service = data["domain"], data["service"]
@@ -1036,46 +1069,53 @@ class RemoteController:
         repeat = _NAVIGATION_REPEAT.get()
         if repeat is not None and not repeat[0]():
             return {"sent": False}
-        self.browser_navigation.before_dispatch(entities)
-        if repeat is not None and not repeat[0]():
-            return {"sent": False}
-        # Android TV accepts an app activity through remote.turn_on. It is an
-        # ordinary app command and may run only while the display is confirmed on.
-        power_action = (
-            pair is not None
-            and domain in {"media_player", "remote"}
-            and service in {"turn_on", "turn_off", "toggle"}
-            and not (
-                domain == "remote" and service == "turn_on" and "activity" in payload
-            )
+        dispatch = self.browser_navigation.before_dispatch(
+            self._browser_dispatch_entities(domain, payload)
         )
-        if pair is not None:
-            reason = (
-                self._pair_transition(pair)
-                if power_action
-                else self._ordinary_command_blocked(pair)
+        try:
+            if repeat is not None and not repeat[0]():
+                return {"sent": False}
+            # Android TV accepts an app activity through remote.turn_on. It is an
+            # ordinary app command and may run only while the display is confirmed on.
+            power_action = (
+                pair is not None
+                and domain in {"media_player", "remote"}
+                and service in {"turn_on", "turn_off", "toggle"}
+                and not (
+                    domain == "remote"
+                    and service == "turn_on"
+                    and "activity" in payload
+                )
             )
-            if reason:
-                return await self.async_reject(reason)
-        operation = self._async_service(
-            data,
-            projector_action=projector_action
-            and not (power_action and service == "turn_off"),
-            power_lifecycle=power_action,
-        )
-        if power_action:
-            return await self._async_owned_power(
-                pair,
-                operation,
-                owns_shutdown=pair == "projector" and service == "turn_off",
+            if pair is not None:
+                reason = (
+                    self._pair_transition(pair)
+                    if power_action
+                    else self._ordinary_command_blocked(pair)
+                )
+                if reason:
+                    return await self.async_reject(reason)
+            operation = self._async_service(
+                data,
+                projector_action=projector_action
+                and not (power_action and service == "turn_off"),
+                power_lifecycle=power_action,
             )
-        result = await operation
-        if result.get("sent", True):
-            context_id = getattr(_SERVICE_CONTEXT.get(), "id", None)
-            self.browser_navigation.note_short_sent(
-                self._context_press_ids.get(context_id), domain, service, payload
-            )
-        return result
+            if power_action:
+                return await self._async_owned_power(
+                    pair,
+                    operation,
+                    owns_shutdown=pair == "projector" and service == "turn_off",
+                )
+            result = await operation
+            if result.get("sent", True):
+                context_id = getattr(_SERVICE_CONTEXT.get(), "id", None)
+                self.browser_navigation.note_short_sent(
+                    self._context_press_ids.get(context_id), domain, service, payload
+                )
+            return result
+        finally:
+            self.browser_navigation.after_dispatch(dispatch)
 
     async def _async_service(
         self,

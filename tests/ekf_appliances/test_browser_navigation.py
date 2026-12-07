@@ -309,13 +309,40 @@ class BrowserNavigationTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         await self.start()
-        self.browser.before_dispatch(["media_player.android"])
+        dispatch = self.browser.before_dispatch(["media_player.android"])
         self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_DOWN", "END_LONG"))
+        self.browser.after_dispatch(dispatch)
         await self.start("after-command")
         self.browser.close()
         self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_DOWN", "END_LONG"))
         self.assertEqual(self.api.app_callbacks, [])
         self.assertEqual(self.api.available_callbacks, [])
+
+    async def test_android_observation_does_not_cancel_projector_navigation(
+        self,
+    ) -> None:
+        self.browser.capture("down", "projector", ("projector", False))
+        self.hold.capture("down", "projector", self.clock.now, ("projector", False))
+        await self.clock.advance(0.216)
+        self.hold.capture("down", "projector", self.clock.now, ("projector", False))
+        await asyncio.sleep(0)
+        identity = self.hold.identity
+        self.api.available(value=False)
+        self.assertTrue(self.hold.active)
+        self.assertEqual(self.hold.identity, identity)
+        self.api.available(value=True)
+        replacement = NativeApi()
+        self.target = BrowserTarget(
+            replacement, "remote.android", "media_player.android", available=True
+        )
+        self.browser.refresh()
+        await asyncio.sleep(0)
+        self.assertTrue(self.hold.active)
+        self.assertEqual(self.hold.identity, identity)
+        await self.clock.advance(0.108)
+        self.assertTrue(
+            self.hold.capture("down", "projector", self.clock.now, ("projector", False))
+        )
 
     async def test_unconfigured_android_target_is_optional(self) -> None:
         self.assertIsNone(MODULE.AndroidBrowserTarget(None, None)())

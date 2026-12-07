@@ -8,10 +8,15 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from homeassistant.config_entries import ConfigEntries, ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.script import Script
 from test_browser_navigation import BrowserTarget, NativeApi
 from test_navigation_hold import Clock, NavigationHold
@@ -474,6 +479,178 @@ class BrowserNavigationScriptTests(UniversalRemoteFixture):
         self.controller.refresh()
         self.assertEqual(self.api.calls[-1], ("KEYCODE_DPAD_DOWN", "END_LONG"))
         self.assertFalse(self.hold.active)
+
+    async def test_native_hold_waits_for_an_earlier_android_batch(self) -> None:
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_batch(call) -> None:
+            if isinstance(call.data["command"], list):
+                self.api.send_key_command(call.data["command"][0])
+                entered.set()
+                await release.wait()
+                self.api.send_key_command(call.data["command"][1])
+            else:
+                await self.native_short(call)
+
+        self.hass.services.async_register("remote", "send_command", delayed_batch)
+        batch = self.hass.async_create_task(
+            self.controller.async_dispatch(
+                {
+                    "domain": "remote",
+                    "service": "send_command",
+                    "service_data": {
+                        "entity_id": "remote.televizor",
+                        "command": ["KEYCODE_DPAD_LEFT", "KEYCODE_DPAD_RIGHT"],
+                        "delay_secs": 0.4,
+                    },
+                }
+            )
+        )
+        try:
+            async with asyncio.timeout(3):
+                await entered.wait()
+                await self.first()
+                await self.repeat()
+                for _ in range(3):
+                    await self.clock.advance(0.108)
+                    self.physical()
+                self.assertTrue(self.hold.active)
+                self.assertEqual(
+                    self.api.calls,
+                    [("KEYCODE_DPAD_LEFT", "SHORT"), ("KEYCODE_DPAD_DOWN", "SHORT")],
+                )
+                release.set()
+                await batch
+                await self.clock.advance(0.108)
+                self.physical()
+                await self.native_started()
+                self.assertEqual(
+                    self.api.calls[-2:],
+                    [
+                        ("KEYCODE_DPAD_RIGHT", "SHORT"),
+                        ("KEYCODE_DPAD_DOWN", "START_LONG"),
+                    ],
+                )
+        finally:
+            release.set()
+            await asyncio.gather(batch, return_exceptions=True)
+
+    async def test_failed_or_cancelled_batch_cannot_block_a_new_press(self) -> None:
+        for outcome in ("failed", "cancelled"):
+            with self.subTest(outcome=outcome):
+                entered, release = asyncio.Event(), asyncio.Event()
+
+                async def blocked(call, entered=entered, release=release) -> None:
+                    if isinstance(call.data["command"], list):
+                        entered.set()
+                        await release.wait()
+                        raise HomeAssistantError
+                    await self.native_short(call)
+
+                self.hass.services.async_register("remote", "send_command", blocked)
+                batch = self.hass.async_create_task(
+                    self.controller.async_dispatch(
+                        {
+                            "domain": "remote",
+                            "service": "send_command",
+                            "service_data": {
+                                "entity_id": "remote.televizor",
+                                "command": ["KEYCODE_DPAD_LEFT", "KEYCODE_DPAD_RIGHT"],
+                            },
+                        }
+                    )
+                )
+                try:
+                    async with asyncio.timeout(3):
+                        await entered.wait()
+                        await self.first(press_id=f"waiting-{outcome}")
+                        await self.repeat(press_id=f"waiting-{outcome}")
+                        await self.clock.advance(0.231)
+                        self.assertFalse(self.hold.active)
+                        if outcome == "cancelled":
+                            batch.cancel()
+                        else:
+                            release.set()
+                        await asyncio.gather(batch, return_exceptions=True)
+                        self.assertNotIn("START_LONG", [d for _, d in self.api.calls])
+                        await self.first(press_id=f"new-{outcome}")
+                        await self.repeat(press_id=f"new-{outcome}")
+                        await self.native_started()
+                        await self.clock.advance(0.231)
+                        self.assertEqual(self.api.calls[-1][1], "END_LONG")
+                        self.api.calls.clear()
+                finally:
+                    release.set()
+                    await asyncio.gather(batch, return_exceptions=True)
+
+    async def test_indirect_android_targets_release_before_the_next_key(self) -> None:
+        self.hass.config_entries = ConfigEntries(self.hass, {})
+        self.hass.data[dr.DATA_REGISTRY] = dr.DeviceRegistry(self.hass)
+        await dr.async_load(self.hass, load_empty=True)
+        await ar.async_load(self.hass, load_empty=True)
+        await er.async_load(self.hass, load_empty=True)
+        entry = ConfigEntry(
+            domain="androidtv_remote",
+            title="Inert Android",
+            data={},
+            options={},
+            version=1,
+            minor_version=1,
+            source="user",
+            unique_id="browser",
+            discovery_keys={},
+            subentries_data=None,
+        )
+        with patch.object(self.hass.config_entries, "async_setup", return_value=True):
+            await self.hass.config_entries.async_add(entry)
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={("androidtv_remote", "browser")},
+        )
+        area = ar.async_get(self.hass).async_create("Browser room")
+        dr.async_get(self.hass).async_update_device(device.id, area_id=area.id)
+        entity = er.async_get(self.hass).async_get_or_create(
+            "remote",
+            "androidtv_remote",
+            "browser",
+            config_entry=entry,
+            device_id=device.id,
+            suggested_object_id="televizor",
+        )
+        self.assertEqual(entity.entity_id, "remote.televizor")
+        self.hass.states.async_set(entity.entity_id, "on")
+        self.hass.states.async_set(
+            "group.browser", "on", {"entity_id": [entity.entity_id]}
+        )
+        for number, target in enumerate(
+            (
+                {"entity_id": "all"},
+                {"device_id": device.id},
+                {"area_id": area.id},
+                {"entity_id": "group.browser"},
+            )
+        ):
+            with self.subTest(target=target):
+                press_id = f"target-{number}"
+                await self.first(press_id=press_id)
+                await self.repeat(press_id=press_id)
+                await self.native_started()
+                await self.controller.async_dispatch(
+                    {
+                        "domain": "remote",
+                        "service": "send_command",
+                        "service_data": {**target, "command": "KEYCODE_DPAD_CENTER"},
+                    }
+                )
+                self.assertEqual(
+                    self.api.calls[-2:],
+                    [
+                        ("KEYCODE_DPAD_DOWN", "END_LONG"),
+                        ("KEYCODE_DPAD_CENTER", "SHORT"),
+                    ],
+                )
+                self.assertFalse(self.hold.active)
+                self.api.calls.clear()
 
     async def test_app_change_during_permission_check_prevents_native_start(
         self,
