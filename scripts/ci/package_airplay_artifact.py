@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -35,6 +36,8 @@ REQUIRED = (
     "kodi-native-diagnostics.json",
     "mirror-timestamps-proof.json",
     "hls-timestamps-proof.json",
+    "airplay-inputstream-build.json",
+    "airplay-inputstream-source.tar.gz",
 )
 
 
@@ -61,6 +64,11 @@ SOURCE_FILES = (
     "scripts/host/ha_youtube_cast_upstream.py",
     "scripts/host/ha_youtube_cast_websocket.py",
     "scripts/ci/airplay_ci_logging.py",
+    "scripts/ci/airplay-inputstream-source.json",
+    "scripts/ci/build_airplay_inputstream.py",
+    "scripts/host/airplay/kodi-inputstream.patch",
+    "scripts/host/airplay/kodi-inputstream-addon.xml.in",
+    "scripts/host/airplay/kodi-inputstream-settings.xml",
     "scripts/ci/package_airplay_artifact.py",
     "scripts/ci/prepare_airplay_eld_fixture.py",
     "scripts/ci/record_airplay_runtime.py",
@@ -104,6 +112,55 @@ def retain_failure_snapshots(output: Path, bundle: Path) -> None:
             shutil.copy2(snapshot, bundle / snapshot.name)
 
 
+def retain_inputstream(output: Path, bundle: Path, missing: list[str]) -> dict:
+    """Seal the private addon files and their explicit fixed installation paths."""
+    root = "kodi-addon/inputstream.ha-airplay"
+    receipt_path = output / "airplay-inputstream-build.json"
+    if not receipt_path.is_file():
+        missing.append(root)
+        return {}
+    receipt = json.loads(receipt_path.read_text())
+    if (
+        receipt.get("addon_id") != "inputstream.ha-airplay"
+        or receipt.get("repository_commit") != os.environ["GITHUB_SHA"]
+    ):
+        message = "Inputstream build identity mismatch"
+        raise ValueError(message)
+    files = receipt["files"]
+    libraries = [
+        name
+        for name in files
+        if re.fullmatch(r"inputstream\.ha-airplay\.so(?:\.[0-9]+)*", name)
+    ]
+    if len(libraries) != 1 or set(files) != {
+        "addon.xml",
+        "resources/settings.xml",
+        "LICENSE.md",
+        *libraries,
+    }:
+        message = "Unexpected private addon file set"
+        raise ValueError(message)
+    installs = {}
+    for name, identity in files.items():
+        relative = root + "/" + name
+        source = output / relative
+        if (
+            source.is_symlink()
+            or not source.is_file()
+            or hashlib.sha256(source.read_bytes()).hexdigest() != identity["sha256"]
+        ):
+            message = "Inputstream file identity mismatch"
+            raise ValueError(message)
+        target = bundle / relative
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        installs[relative] = {
+            "path": "/home/ultra/.kodi/addons/inputstream.ha-airplay/" + name,
+            "mode": "0644",
+        }
+    return installs
+
+
 def package() -> None:
     """Fail a successful build if any reviewed source or proof is missing."""
     output = Path(os.environ["UXPLAY_OUTPUT"])
@@ -128,6 +185,7 @@ def package() -> None:
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         shutil.copy2(source, target)
     retain_failure_snapshots(output, bundle)
+    inputstream_installs = retain_inputstream(output, bundle, missing)
     run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     log = Path(tempfile.gettempdir()) / f"uxplay-native-{run_id}-{attempt}.log"
     if log.is_file():
@@ -162,6 +220,7 @@ def package() -> None:
         "hls_source_timestamps_verified": receipt.get(
             "hls_source_timestamps_verified", False
         ),
+        "kodi_inputstream_verified": receipt.get("kodi_inputstream_verified", False),
         "deployment_approved": False,
         "install_files": {
             "uxplay": {"path": "/opt/ha-airplay/uxplay", "mode": "0755"},
@@ -192,6 +251,7 @@ def package() -> None:
         "missing": missing,
         "files": files,
     }
+    manifest["install_files"].update(inputstream_installs)
     (bundle / "artifact-manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n"
     )
@@ -209,7 +269,12 @@ def seal() -> None:
         return
     logs = bundle / "script-logs"
     logs.mkdir(mode=0o700, exist_ok=True)
-    for name in ("airplay-eld-source", "airplay-runtime-closure", "airplay-package"):
+    for name in (
+        "airplay-eld-source",
+        "airplay-inputstream-build",
+        "airplay-runtime-closure",
+        "airplay-package",
+    ):
         source = output / "script-logs" / (name + ".log")
         if source.is_file():
             shutil.copy2(source, logs / source.name)

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon id="inputstream.ha-airplay" version="21.3.7.1"
+       name="Home Assistant AirPlay inputstream" provider-name="alex-mextner; based on Team Kodi FFmpegDirect">
+  <requires>@ADDON_DEPENDS@</requires>
+  <extension point="kodi.inputstream" name="ha-airplay" extension=""
+             tags="true" listitemprops="" library_@PLATFORM@="@LIBRARY_FILENAME@" />
+  <extension point="xbmc.addon.metadata">
+    <platform>@PLATFORM@</platform>
+    <license>GPL-2.0-or-later</license>
+    <source>https://github.com/alex-mextner/ha-configs-rs-bg-spomenik</source>
+    <summary lang="en_GB">Scoped inputstream for the local AirPlay receiver</summary>
+    <description lang="en_GB">Uses the original FFmpegDirect demux path for the exact local AirPlay session. Preserves original audio/video timestamps, skips interactive frame-rate estimation, and yields receiver-clock metadata without a selectable media track or a disk buffer. Derived from xbmc/inputstream.ffmpegdirect 21.3.7 and Debian 21.3.7+ds-2.</description>
+  </extension>
+</addon>

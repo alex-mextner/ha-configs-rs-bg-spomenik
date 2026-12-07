@@ -232,6 +232,7 @@ class FlvHttpTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         playlist = response.read().decode()
         self.assertIn("#KODIPROP:mimetype=video/x-flv\n", playlist)
+        self.assertIn("#KODIPROP:inputstream=inputstream.ha-airplay\n", playlist)
         self.assertIn(f"/airplay/{NONCE}.flv\n", playlist)
         _, response = self.request("HEAD", "ts")
         self.assertEqual(response.status, 404)

@@ -295,3 +295,37 @@ H264 B-frames plus AAC, a direct MP4 and HTTP master playlist, longer-than-clip
 subscriber delay, complete decoded frame hashes, pause/resume, seek to a fresh
 nonce, explicit stop, audio-leading bootstrap, and late mirror teardown. These
 new checks are CI gates; the earlier run above is not evidence that they passed.
+
+
+### Private Kodi inputstream for sparse AirPlay media
+
+Framed sessions select `inputstream.ha-airplay` version `21.3.7.1` through the
+session M3U. This separate addon derives from the pinned Debian
+`kodi-inputstream-ffmpegdirect` `21.3.7+ds-2` source and compatibility patches.
+It accepts only `http://127.0.0.1:8798/airplay/<16-lowercase-hex>.flv` with the
+FLV MIME type. Ordinary Kodi playback and the stock FFmpegDirect addon are
+unchanged. The private addon has no background service, proxy, catchup mode,
+or timeshift/disk buffer.
+
+The consumer disables video frame-rate estimation for this interactive stream.
+A still screen may contain only one real picture, so additional video samples
+cannot be required during startup. Genuine receiver-clock DATA packets remain
+readable and return an empty demux packet before media-position accounting.
+They neither become selectable tracks nor alter original audio/video PTS.
+This addresses both the initial FLV probe and the synchronous player read loop;
+it does not fabricate pictures, audio, source timestamps or source EOF.
+
+The hosted ARM64 workflow builds the addon against the same Kodi 21.2 SDK and
+system FFmpeg ABI, publishes complete source/build receipts and loader closure,
+and requires the exact compiled library to be absent before Player.Open and
+mapped in the dedicated Kodi process during the unchanged one-picture,
+20-second RGB proof. `kodi_inputstream_verified` is set only after that actual
+proof and the full native/relay gates pass. Failed prototypes remain
+non-deployable; phone acceptance is recorded separately.
+
+Activation additionally installs the sealed addon directory under
+`/home/ultra/.kodi/addons/inputstream.ha-airplay`. The previous four-file helper
+is insufficient for this expanded scope. The reviewed rollout must preserve
+all other addons and database/settings files, require a fresh OFF/idle state,
+and validate the actual addon discovery/enabling contract without starting
+Kodi solely for installation. No addon or service is installed by these docs.

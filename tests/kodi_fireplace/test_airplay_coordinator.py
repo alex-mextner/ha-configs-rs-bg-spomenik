@@ -6,6 +6,7 @@ from __future__ import annotations
 import tempfile
 import time
 import unittest
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -27,8 +28,56 @@ class AirplayNative(Native):
 
     media_extension = "ts"
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.allow_enable = True
+        self.on_addon_read = None
+        versions = {
+            "kodi.binary.global.main": ("2.0.0", "2.0.2"),
+            "kodi.binary.global.general": ("1.0.4", "1.0.5"),
+            "kodi.binary.global.filesystem": ("1.1.7", "1.1.8"),
+            "kodi.binary.global.network": ("1.0.0", "1.0.4"),
+            "kodi.binary.global.tools": ("1.0.0", "1.0.4"),
+            "kodi.binary.instance.inputstream": ("3.3.0", "3.3.0"),
+        }
+        self.addon = {
+            "addonid": "inputstream.ha-airplay",
+            "version": "21.3.7.1",
+            "path": "/home/ultra/.kodi/addons/inputstream.ha-airplay/",
+            "broken": "",
+            "enabled": True,
+            "dependencies": [
+                {
+                    "addonid": key,
+                    "minversion": value[0],
+                    "version": value[1],
+                    "optional": False,
+                }
+                for key, value in versions.items()
+            ],
+        }
+
+    def addon_rpc(self, method, params) -> Any:
+        if method == "Addons.GetAddonDetails":
+            result = deepcopy(self.addon)
+            if self.on_addon_read:
+                self.on_addon_read()
+            return {"addon": result}
+        if method == "Addons.SetAddonEnabled" and self.allow_enable:
+            self.addon["enabled"] = params["enabled"]
+        return "OK"
+
+    def actors(self) -> list[tuple[str, dict[str, Any]]]:
+        return [
+            (method, params)
+            for method, params in super().actors()
+            if not method.startswith("Addons.Get")
+        ]
+
     def rpc(self, method, params, deadline) -> Any:
         result = super().rpc(method, params, deadline)
+        if method.startswith("Addons."):
+            return self.addon_rpc(method, params)
         if method == "Player.Open" and self.file.endswith(".m3u"):
             self.file = self.file.removesuffix(".m3u") + "." + self.media_extension
         if method == "Player.Stop":
@@ -118,6 +167,86 @@ class AirplayCoordinatorTests(unittest.TestCase):
             self.coordinator.observe_airplay(SESSION, lease, self.deadline), "cancelled"
         )
         self.coordinator.settle_airplay(SESSION, lease, self.deadline)
+        self.assertEqual(self.native.actors(), [])
+
+    def activate_framed(self) -> None:
+        self.native.media_extension = "flv"
+        url = URL.removesuffix(".ts") + ".flv"
+        lease = self.coordinator.reserve_airplay(SESSION, url)
+        self.coordinator.activate_airplay(SESSION, lease, self.deadline)
+
+    def test_disabled_private_consumer_is_enabled_and_read_back_before_open(
+        self,
+    ) -> None:
+        self.native.addon["enabled"] = False
+        self.activate_framed()
+        calls = [
+            method
+            for method, _ in self.native.calls
+            if method.startswith("Addons.") or method == "Player.Open"
+        ]
+        self.assertEqual(
+            calls,
+            [
+                "Addons.GetAddonDetails",
+                "Addons.SetAddonEnabled",
+                "Addons.GetAddonDetails",
+                "Player.Open",
+            ],
+        )
+        self.assertEqual(
+            self.native.actors()[0],
+            (
+                "Addons.SetAddonEnabled",
+                {"addonid": "inputstream.ha-airplay", "enabled": True},
+            ),
+        )
+        self.assertEqual(self.native.file, URL.removesuffix(".ts") + ".flv")
+
+    def test_enable_ack_without_enabled_readback_cannot_open(self) -> None:
+        self.native.addon["enabled"] = False
+        self.native.allow_enable = False
+        with self.assertRaises(CastRejected):
+            self.activate_framed()
+        self.assertEqual(
+            [method for method, _ in self.native.actors()], ["Addons.SetAddonEnabled"]
+        )
+        self.assertIsNone(self.native.file)
+
+    def test_unexpected_consumer_identity_or_dependency_cannot_enable(self) -> None:
+        for changes in (
+            {"version": "21.3.7.2"},
+            {"path": "/unrelated/inputstream.ha-airplay/"},
+            {"dependencies": [{"addonid": "unrelated.service", "optional": False}]},
+        ):
+            with self.subTest(changes=changes):
+                original = deepcopy(self.native.addon)
+                self.native.addon.update(changes, enabled=False)
+                with self.assertRaises(CastRejected):
+                    self.activate_framed()
+                self.assertEqual(self.native.actors(), [])
+                self.native.addon = original
+                self.path = self.path.with_name(self.path.stem + "-next.json")
+                self.coordinator = self.make()
+
+    def test_new_off_during_consumer_read_prevents_enable_and_open(self) -> None:
+        self.on()
+        self.native.addon["enabled"] = False
+        self.native.on_addon_read = lambda: setattr(
+            self.power,
+            "value",
+            replace(self.power.value, revision="new-off", target=False),
+        )
+        with self.assertRaises(CastRejected):
+            self.activate_framed()
+        self.assertEqual(self.native.actors(), [])
+
+    def test_cancel_during_consumer_read_prevents_enable_and_open(self) -> None:
+        self.on()
+        self.native.addon["enabled"] = False
+        self.native.on_addon_read = self.coordinator.cancel_media_intent
+        with self.assertRaises(CastRejected):
+            self.activate_framed()
         self.assertEqual(self.native.actors(), [])
 
     def test_playlist_itself_cannot_be_claimed_as_a_playing_transport(self) -> None:

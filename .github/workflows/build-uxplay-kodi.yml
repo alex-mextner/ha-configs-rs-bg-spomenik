@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - scripts/ci/uxplay-kodi-source.json
+      - scripts/ci/airplay-inputstream-source.json
+      - scripts/ci/build_airplay_inputstream.py
       - scripts/ci/prepare_airplay_eld_fixture.py
       - scripts/ci/record_airplay_runtime.py
       - scripts/ci/package_airplay_artifact.py
@@ -80,7 +82,9 @@ jobs:
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-tools \
             kodi=2:21.2+dfsg-4 kodi-bin=2:21.2+dfsg-4 xvfb xauth libgl1-mesa-dri \
-            pulseaudio pulseaudio-utils
+            pulseaudio pulseaudio-utils kodi-addons-dev=2:21.2+dfsg-4 \
+            libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libbz2-dev \
+            libpostproc-dev libswresample-dev libswscale-dev libz3-dev zlib1g-dev
           useradd --create-home --home-dir /home/kodi-airplay-ci --shell /bin/sh kodi-airplay-ci
           python3 - <<'PY_AVAHI'
           import configparser
@@ -234,6 +238,7 @@ jobs:
           print("Native upstream reference built; not a deployable receiver.", flush=True)
           print("Binary SHA256:", receipt["binary"]["sha256"], flush=True)
           PY
+          python3 scripts/ci/build_airplay_inputstream.py
           python3 scripts/ci/record_airplay_runtime.py
       - name: Exercise the actual isolated receiver entrypoint
         shell: bash
@@ -279,6 +284,21 @@ jobs:
                   and proof.get("observation", {}).get("native_video") is True
                   and proof.get("observation", {}).get("file_matches") is True):
               raise ValueError("Actual Kodi rendered-frame proof is incomplete")
+          addon = proof.get("inputstream", {})
+          built = json.loads((receipt.parent / "airplay-inputstream-build.json").read_text())
+          library = addon.get("library_filename", "")
+          identity = built.get("files", {}).get(library, {})
+          if not (addon.get("id") == built.get("addon_id") == "inputstream.ha-airplay"
+                  and addon.get("version") == built.get("addon_version") == "21.3.7.1"
+                  and built.get("repository_commit") == os.environ["GITHUB_SHA"]
+                  and addon.get("enabled") is True and addon.get("copied_from_build") is True
+                  and addon.get("global_fps_override") is False
+                  and addon.get("before_play", {}).get("mapped") is False
+                  and addon.get("during_play", {}).get("mapped") is True
+                  and addon.get("library_sha256") == identity.get("sha256")
+                  and addon.get("during_play", {}).get("library_sha256") == identity.get("sha256")
+                  and addon.get("manifest_sha256") == built.get("files", {}).get("addon.xml", {}).get("sha256")):
+              raise ValueError("Actual private Kodi inputstream proof is incomplete")
           mirror = json.loads((receipt.parent / "mirror-timestamps-proof.json").read_text())
           if not (mirror.get("schema") == 1
                   and mirror.get("scenario") == "two_original_aus_irregular_pts"

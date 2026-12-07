@@ -1251,9 +1251,13 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
     def _playlist(self, active: StreamSession, *, head_only: bool = False) -> None:
         # Kodi applies these native CFileItem properties from M3U before opening
         # the one media item. Its underlying identity remains the same nonce URL.
+        inputstream = (
+            "#KODIPROP:inputstream=inputstream.ha-airplay\n"
+            if active.container == "flv"
+            else ""
+        )
         raw = (
-            "#EXTM3U\n"
-            "#KODIPROP:isrealtimestream=true\n"
+            "#EXTM3U\n" + inputstream + "#KODIPROP:isrealtimestream=true\n"
             f"#KODIPROP:mimetype={active.mime_type}\n"
             "#EXTINF:-1,AirPlay\n"
             f"http://127.0.0.1:{self.server.server_port}/airplay/{active.nonce}.{active.extension}\n"
