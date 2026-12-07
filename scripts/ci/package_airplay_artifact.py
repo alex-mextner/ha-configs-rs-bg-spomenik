@@ -101,6 +101,11 @@ def package() -> None:
         target = bundle / relative
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         shutil.copy2(source, target)
+    # This synthetic TS snapshot exists only after a failed live-render proof.
+    # Seal it when present without making a successful run require a failure.
+    snapshot = output / "kodi-failure-retained.ts"
+    if snapshot.is_file():
+        shutil.copy2(snapshot, bundle / snapshot.name)
     run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     log = Path(tempfile.gettempdir()) / f"uxplay-native-{run_id}-{attempt}.log"
     if log.is_file():
