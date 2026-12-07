@@ -1,0 +1,7 @@
+# No initial value: Home Assistant restores the previous cutoff after a restart.
+input_datetime:
+  bedroom_heater_off_deadline:
+    name: Грелка — время выключения
+    has_date: true
+    has_time: true
+    icon: mdi:radiator-off
