@@ -91,6 +91,9 @@ class IpcBackpressureTests(unittest.TestCase):
         cls.reference = cls.folder / "reference.h264"
         cls.reference.write_bytes(video)
         cls.expected_frames = frame_hashes(cls.reference)
+        if len(cls.expected_frames) != 60:
+            message = "The independent full-HD reference must decode all 60 frames"
+            raise AssertionError(message)
         cls.fixture = cls.folder / "media.packets"
         with cls.fixture.open("wb") as output:
             for index, unit in enumerate(units):

@@ -74,12 +74,16 @@ receiver's first packet forever. There is no video decoder, display sink,
 ALSA/Pulse output or global volume control in this pipeline.
 
 Input buffers are limited to two MiB, cached parameter sets to 64 KiB each,
-and appsrc queue admission is bounded. A slow or disconnected IPC consumer
-closes the native transport; it cannot accumulate an unbounded output queue.
-The owning supervisor is responsible for a controlled receiver restart after
-an IPC failure. An ordinary session end does not require a receiver restart.
+and appsrc queue admission is bounded. Each current TS sample, including all
+its datagrams, has one two-second delivery deadline. A temporarily unwritable
+private socket is polled in intervals of at most 100 milliseconds without
+dropping TS or adding another output queue. Disconnects and expired deadlines
+close the transport. The owning supervisor then controls receiver restart;
+an ordinary session end does not require a restart. Cancelling an output
+interrupts its data wait within one poll interval; the final END control
+message can separately use its own bounded two-second delivery window.
 
-Repeated H.264 negotiation preserves the live video state. The bounded audio branch is prepared only after accepted video, with inactive mux pads ignored; an initial AAC-LC or AAC-ELD format arriving later therefore keeps the same video session and source clock. Replacing an already known audio format may still require a new session. Video-only and audio-only behavior are tested separately.
+Repeated H.264 negotiation preserves the live video state. The bounded audio branch is prepared only after accepted video, with the standard mux clock timeout retained; an initial AAC-LC or AAC-ELD format arriving later therefore keeps the same video session and source clock. Replacing an already known audio format may still require a new session. Video-only and audio-only behavior are tested separately.
 
 A native pipeline ERROR ends its output once. The next upstream video callback tears down the failed pipeline outside the streaming thread, retains negotiated parameter sets and waits for the next real IDR before creating a new session. Recovery permits at most two replacement pipelines per physical connection. A third failure closes the private transport and leaves restart/backoff to the supervisor; no later IDR creates a pipeline on that closed transport. The counter resets only at connection end or a new authenticated transport initialization. Recovery does not pretend that a previously failed output continued uninterrupted. The CI-only failure entry posts an actual GStreamer bus ERROR and is absent from the production receiver target.
 
@@ -131,12 +135,11 @@ The isolated guard fixture uses only its own generated file to verify all file
 scheme case variants, resource/custom schemes, repeated initialization and
 ordinary path reads; it sends no malformed network requests.
 
-The retained startup prefix has a single two-second IPC backpressure budget.
-A briefly descheduled healthy reader can resume without losing that prefix;
-a stalled reader cannot hold the sender indefinitely. Cancellation is checked
-within 100 milliseconds while waiting for a writable socket. Normal live mirror
-packets still use nonblocking delivery. Consecutive physical mirror connections
-receive independent finite pipeline-recovery budgets.
+The retained startup prefix shares the bounded IPC delivery policy used for
+ordinary live mirror output. A briefly descheduled healthy reader can resume
+without losing media; a stalled reader cannot hold the sender indefinitely.
+Consecutive physical mirror connections receive independent finite
+pipeline-recovery budgets.
 
 A URI output starts PAUSED. Its bootstrap retains at most two MiB until PAT,
 PMT and an H.264 random-access PES are present and the H.264 parser has

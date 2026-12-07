@@ -31,6 +31,7 @@ REQUIRED = (
     "native-tests.log",
     "relay-process-tests.log",
     "avahi-config-check.json",
+    "kodi-render-proof.json",
 )
 
 
@@ -60,6 +61,7 @@ SOURCE_FILES = (
     "tests/airplay/test_hls_auth.py",
     "tests/airplay/test_hls_fcup.py",
     "tests/airplay/test_mirror_live.py",
+    "tests/airplay/test_kodi_native.py",
     "tests/airplay/test_ipc_backpressure.py",
     "tests/airplay/test_native_guards.py",
     "tests/airplay/test_upstream_guards.py",
@@ -117,6 +119,9 @@ def package() -> None:
         ),
         "mirror_live_first_frame_verified": receipt.get(
             "mirror_live_first_frame_verified", False
+        ),
+        "kodi_rendered_first_frame_verified": receipt.get(
+            "kodi_rendered_first_frame_verified", False
         ),
         "hls_lifecycle_verified": receipt.get("hls_lifecycle_verified", False),
         "hls_native_to_http_verified": receipt.get(
