@@ -41,6 +41,7 @@ _NONCE = re.compile(r"[0-9a-f]{16}")
 _STREAM_PATH = re.compile(r"/airplay/([0-9a-f]{16})\.ts")
 _TS_SIZE = 188
 _TS_SYNC = 0x47
+_TS_NULL_PACKET = bytes.fromhex("471fff10") + b"\xff" * 184
 _PSI_MIN_SECTION = 12
 _PMT_MIN_SECTION = 16
 _H264_STREAM_TYPE = 0x1B
@@ -970,6 +971,7 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
         _LOG.info("stage=stream_joined")
         started = time.monotonic()
         transferred = 0
+        padding_packets = 0
         try:
             cursor, initial_payload = initial
             self.wfile.write(initial_payload)
@@ -978,17 +980,23 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
             self.server.relay.subscribed(active)
             while (chunk := active.read(cursor)) is not None:
                 cursor, payload = chunk
-                if payload:
-                    self.wfile.write(payload)
-                    self.wfile.flush()
-                    transferred += len(payload)
+                if not payload:
+                    # An idle TS null packet elicits a reset from a closed reader.
+                    # A request-side FIN alone is valid (RFC 9112 section 9.6).
+                    # This stuffing has no media/PTS and never enters the buffer.
+                    payload = _TS_NULL_PACKET
+                    padding_packets += 1
+                self.wfile.write(payload)
+                self.wfile.flush()
+                transferred += len(payload)
         except (OSError, TimeoutError):
             return
         finally:
             _LOG.info(
-                "stage=stream_finished bytes=%d elapsed=%.3fs",
+                "stage=stream_finished bytes=%d elapsed=%.3fs padding_packets=%d",
                 transferred,
                 time.monotonic() - started,
+                padding_packets,
             )
 
 

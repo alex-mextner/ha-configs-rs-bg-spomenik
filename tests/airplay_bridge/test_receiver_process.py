@@ -2,6 +2,7 @@
 """Exercise the isolated relay process, private IPC, actual HTTP and intent boundary."""
 
 import contextlib
+import http.client
 import http.server
 import json
 import signal
@@ -39,6 +40,7 @@ TS_PACKET = bytes.fromhex(
     "47010111ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 )
 TS = PAT_PACKET + PMT_PACKET + RAP_PACKET + TS_PACKET * 4
+NULL_PACKET = bytes.fromhex("471fff10") + b"\xff" * 184
 
 
 def wait_until[T](predicate: Callable[[], T], timeout: float = 6) -> T:
@@ -258,6 +260,72 @@ class ReceiverProcessTests(unittest.TestCase):
 
     def operations(self, operation: str) -> list[dict[str, object]]:
         return [a for a in self.host.actions if a["operation"] == operation]
+
+    def test_closed_probe_releases_its_slot_without_new_ts_or_owner_changes(
+        self,
+    ) -> None:
+        """A fully closed reader cannot reserve a live slot indefinitely."""
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        url = self.url + "/airplay/" + NONCE + ".ts"
+        first = urllib.request.urlopen(url, timeout=2)  # noqa: S310 - fixed loopback fixture.
+        self.addCleanup(first.close)
+        self.assertEqual(first.read(len(TS)), TS)
+        with urllib.request.urlopen(url, timeout=2) as probe:  # noqa: S310 - fixed loopback fixture.
+            self.assertEqual(probe.read(len(TS)), TS)
+
+        def probe_retired() -> bool:
+            self.log.seek(0)
+            return "stage=stream_finished" in self.log.read()
+
+        # Two existing four-second idle cycles permit a write and its TCP reset.
+        # No subsequent source data or EOF is supplied to expose the closed peer.
+        wait_until(probe_retired, timeout=10)
+        self.assertEqual(self._health()["buffer_bytes"], len(TS))
+        with urllib.request.urlopen(url, timeout=2) as rejoined:  # noqa: S310 - fixed loopback fixture.
+            self.assertEqual(rejoined.read(len(TS)), TS)
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                urllib.request.urlopen(url, timeout=2)  # noqa: S310 - fixed loopback fixture.
+            self.assertEqual(rejected.exception.code, 503)
+            rejected.exception.close()
+            self.data(TS_PACKET)
+            for _ in range(4):
+                packet = first.read(188)
+                if packet != NULL_PACKET:
+                    break
+            self.assertEqual(packet, TS_PACKET)
+            self.assertEqual(rejoined.read(len(TS_PACKET)), TS_PACKET)
+        self.assertEqual(len(self.operations("start")), 1)
+        self.assertEqual(self.operations("stop"), [])
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
+        self.assertEqual(self._health()["state"], "streaming")
+
+    def test_half_closed_request_keeps_receiving_idle_and_source_transport(
+        self,
+    ) -> None:
+        """RFC 9112 section 9.6 permits a reader to half-close its request side."""
+        self.start()
+        self.data()
+        wait_until(lambda: self.operations("start"))
+        port = int(self.url.rsplit(":", 1)[1])
+        with socket.create_connection(("127.0.0.1", port), timeout=6) as client:
+            client.sendall(
+                f"GET /airplay/{NONCE}.ts HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode()
+            )
+            client.shutdown(socket.SHUT_WR)
+            with http.client.HTTPResponse(client) as response:
+                response.begin()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read(len(TS)), TS)
+                self.assertEqual(response.read(188), NULL_PACKET)
+                self.assertEqual(self._health()["buffer_bytes"], len(TS))
+                self.data(TS_PACKET)
+                self.assertEqual(response.read(188), TS_PACKET)
+        self.assertEqual(len(self.operations("start")), 1)
+        self.assertEqual(self.operations("stop"), [])
+        self.assertTrue(Path(f"/proc/{self.child_pid}").exists())
 
     def test_head_describes_stream_without_waiting_for_media_or_waking(self) -> None:
         """Kodi metadata probes cannot consume streaming slots or trigger playback."""
