@@ -22,7 +22,9 @@ rest_command:
     headers:
       X-HA-Host-Token: !secret 'host_actions_token'
     content_type: application/json
-    payload: '{{ {''action'': gallery_action, ''request_id'': gallery_request_id} | to_json }}'
+    payload: >-
+      {{ dict(action=gallery_action, request_id=gallery_request_id,
+              **({'power_revision': gallery_power_revision} if gallery_action == 'open' else {})) | to_json }}
     timeout: 25
 input_text:
   projector_gallery_request:
@@ -65,6 +67,8 @@ script:
         gallery_request_id: '{{ gallery_request_id }}'
       response_variable: gallery_admission
       continue_on_error: true
+    - condition: template
+      value_template: '{{ states(''input_text.projector_gallery_request'') == gallery_request_id }}'
     - if: >-
         {{ gallery_admission.status | default(0) != 200 or gallery_admission.content is not mapping
            or gallery_admission.content.get('ok') is not true
@@ -203,6 +207,21 @@ script:
       response_variable: gallery_dispatch
     - condition: template
       value_template: '{{ gallery_dispatch is mapping and gallery_dispatch.get(''attempted'') is true }}'
+    - if: '{{ gallery_dispatch.get(''not_dispatched'') is true }}'
+      then:
+      - if: |-
+          {{ states('input_text.projector_gallery_request') != gallery_request_id
+             or state_attr('media_player.projector', 'power_intent_revision') != power_revision }}
+        then:
+        - stop: Запуск фотографий отменён.
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: Не удалось запустить фотографии. Проверьте доступность Kodi и повторите запуск.
+            Предыдущий показ можно остановить кнопкой «Остановить».
+      - stop: Команда показа фотографий не выполнена.
+        error: true
     - variables:
         confirmation_deadline: '{{ as_timestamp(now()) + 15 }}'
     - repeat:
@@ -340,8 +359,9 @@ script:
         data:
           notification_id: projector_photo_gallery
           title: Фотографии на проекторе
-          message: Не удалось подтвердить остановку всех запросов фотографий. Отмена запрошена для каждого показа;
-            проверьте связь с Kodi и повторите команду.
+          message: Не удалось подтвердить остановку всех запросов фотографий. Отмена запрошена для каждого показа.
+            Проверьте связь с Kodi. Если сообщение остаётся после восстановления связи, выключите проектор в
+            Home Assistant и запустите фотографии снова.
       - stop: Не все остановки фотогалереи подтверждены.
         error: true
     max: 10
@@ -379,8 +399,8 @@ script:
             data:
               notification_id: projector_photo_gallery
               title: Фотографии на проекторе
-              message: Не удалось проверить предыдущий показ фотографий. Повторите запуск после восстановления связи
-                с Kodi.
+              message: Не удалось проверить предыдущий показ фотографий. Проверьте связь с Kodi. Если сообщение
+                остаётся после восстановления связи, выключите проектор в Home Assistant и запустите фотографии снова.
           - stop: Сохраняем неподтверждённый предыдущий показ.
         - if: '{{ gallery_status.content.get(''active'') is true }}'
           then:
@@ -406,6 +426,7 @@ script:
       data:
         gallery_action: '{{ gallery_control }}'
         gallery_request_id: '{{ gallery_request_id }}'
+        gallery_power_revision: '{{ gallery_power_revision | default(none) }}'
       response_variable: mutation_response
       continue_on_error: true
     - if: |-
@@ -421,7 +442,8 @@ script:
           title: Фотографии на проекторе
           message: >-
             {% if gallery_control == 'stop' %}
-              Не удалось подтвердить остановку фотографий. Проверьте связь с Kodi и повторите команду.
+              Не удалось подтвердить остановку фотографий. Проверьте связь с Kodi. Если сообщение остаётся
+              после восстановления связи, выключите проектор в Home Assistant и запустите фотографии снова.
             {% else %}
               Не удалось подтвердить переключение фотографии. Проверьте связь с Kodi и повторите команду.
             {% endif %}
@@ -448,7 +470,15 @@ script:
     - variables:
         result:
           attempted: true
-          ok: true
+          ok: >-
+            {{ mutation_response.status | default(0) == 200 and mutation_response.content is mapping
+               and mutation_response.content.get('ok') is true
+               and mutation_response.content.get('request_id') == gallery_request_id }}
+          not_dispatched: >-
+            {{ mutation_response.status | default(0) == 200 and mutation_response.content is mapping
+               and mutation_response.content.get('ok') is false
+               and mutation_response.content.get('not_dispatched') is true
+               and mutation_response.content.get('request_id') == gallery_request_id }}
     - stop: Return the attempted gallery operation
       response_variable: result
 automation:

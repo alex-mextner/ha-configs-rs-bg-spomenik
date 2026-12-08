@@ -110,6 +110,9 @@ _UNICODE_BMP_MAX = 0xFFFF
 _UDP_PORT_LIMIT = 65536
 _KODI_PHONE_MAX_UTF16_UNITS = 16384
 _HTTP_CONFLICT = 409
+_HTTP_OK = 200
+_KODI_RPC_ID = "ha-host-actions"
+_KODI_OPEN_REJECTIONS = frozenset({-32700, -32600, -32601, -32602})
 _IPV4_VERSION = 4
 _HISTORY_MAX_DAYS = 90
 _HISTORY_MIN_BUCKET_SECONDS = 300
@@ -357,13 +360,30 @@ def start_kodi() -> dict[str, Any]:
     return {"kodi": "starting", "unit": KODI_UNIT}
 
 
+def kodi_open_not_dispatched(method: str, status: int, body: Any) -> bool:
+    """Recognize only correlated Kodi 21.2 pre-dispatch JSON-RPC rejection."""
+    error = body.get("error") if isinstance(body, dict) else None
+    return (
+        method == "Player.Open"
+        and type(status) is int
+        and status == _HTTP_OK
+        and isinstance(body, dict)
+        and body.get("jsonrpc") == "2.0"
+        and body.get("id") == _KODI_RPC_ID
+        and "result" not in body
+        and isinstance(error, dict)
+        and type(error.get("code")) is int
+        and error["code"] in _KODI_OPEN_REJECTIONS
+    )
+
+
 def kodi_jsonrpc(
     method: str, params: dict[str, Any] | None = None, timeout: float = 5.0
 ) -> dict[str, Any]:
     """Call the configured Kodi HTTP endpoint and retain its response body."""
     payload: dict[str, Any] = {
         "jsonrpc": "2.0",
-        "id": "ha-host-actions",
+        "id": _KODI_RPC_ID,
         "method": method,
     }
     if params is not None:
@@ -387,7 +407,10 @@ def kodi_jsonrpc(
         decoded: Any = json.loads(body)
     except json.JSONDecodeError:
         decoded = body
-    return {"ok": True, "status": response.status, "body": decoded}
+    result = {"ok": True, "status": response.status, "body": decoded}
+    if kodi_open_not_dispatched(method, response.status, decoded):
+        result["not_dispatched"] = True
+    return result
 
 
 # Kodi's JSON-RPC Input.SendText is a whole-field replacement, and the v21.2
@@ -2280,8 +2303,12 @@ _photo_gallery_endpoints.coordinate = _PHONE.gallery_actor
 _photo_gallery_endpoints.coordinate_begin = _PHONE.gallery_begin
 _PHONE.bind_gallery(
     owns_picture_file=_photo_gallery_endpoints.owns_picture_file,
-    fence_pending_video=_photo_gallery_endpoints.fence_pending_video,
-    yield_to_video=_photo_gallery_endpoints.yield_to_video,
+    fence_pending_video=_photo_gallery.media_guard(
+        _photo_gallery_endpoints.fence_pending_video, _phone_bridge.CastRejected
+    ),
+    yield_to_video=_photo_gallery.media_guard(
+        _photo_gallery_endpoints.yield_to_video, _phone_bridge.CastRejected
+    ),
 )
 Handler = _http.make_handler(globals())
 

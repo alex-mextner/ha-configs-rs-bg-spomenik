@@ -78,6 +78,10 @@ class ConfiguredPower:
         """Read current power only with the configured credential."""
         return self._current().snapshot(deadline)
 
+    def gallery_request(self, deadline: float) -> str:
+        """Read the latest HA gallery request with the current private credential."""
+        return self._current().gallery_request(deadline)
+
     def refresh(self, deadline: float) -> Any:
         """Refresh unavailable power through the established authority."""
         return self._current().refresh(deadline)
@@ -214,6 +218,8 @@ class PhoneBridge:
     def _native_rpc(self, method: str, params: dict[str, Any], deadline: float) -> Any:
         try:
             return self.raw_rpc(method, params, deadline)
+        except self.not_dispatched as error:
+            raise MediaNotDispatched(str(error)) from error
         except self.transport_errors as error:
             if str(error) != "rpc_unavailable":
                 raise
@@ -249,9 +255,13 @@ class PhoneBridge:
             if self.coordinator is not None:
                 self.coordinator.bind_gallery(**callbacks)
 
-    def gallery_begin(self, invoke: Callable[[], Any]) -> Any:
+    def gallery_begin(
+        self, invoke: Callable[[], Any], *, request_id: str, deadline: float
+    ) -> Any:
         """Accept gallery preparation under the same durable media authority."""
-        return self.media().gallery_begin(invoke)
+        return self.media().gallery_begin(
+            invoke, request_id=request_id, deadline=deadline
+        )
 
     def gallery_actor(
         self,
@@ -260,10 +270,15 @@ class PhoneBridge:
         *,
         opening: bool,
         deadline: float,
+        expected_power_revision: str | None = None,
     ) -> Any:
         """Route every managed picture mutation through the shared video authority."""
         return self.media().gallery_actor(
-            validate, invoke, opening=opening, deadline=deadline
+            validate,
+            invoke,
+            opening=opening,
+            deadline=deadline,
+            expected_power_revision=expected_power_revision,
         )
 
     def cancel_media_intent(self) -> tuple[str, tuple[str, ...]] | None:

@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from homeassistant import loader
@@ -15,9 +18,14 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import frame
 from homeassistant.helpers.script import Script, script_stack_cv
+from homeassistant.helpers.template import Template
 from test_living_room_fireplace import load_package, short_timeouts
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/host"))
+from ha_host_media_intent import MediaIntentCoordinator  # noqa: E402
+from ha_host_photo_gallery import GalleryError, PhotoGallery  # noqa: E402
+
 REQUEST = "input_text.projector_gallery_request"
 ACTIVE = "input_text.projector_gallery_active_request"
 PROJECTOR = "media_player.projector"
@@ -32,6 +40,10 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         loader.async_setup(self.hass)
         frame.async_setup(self.hass)
         self.calls, self.scripts = [], {}
+        self.begin_entered, self.begin_release = asyncio.Event(), asyncio.Event()
+        self.begin_release.set()
+        self.block_first_begin = False
+        self.configure_host_admission()
         self.preparing, self.release = asyncio.Event(), asyncio.Event()
         self.intent_written = asyncio.Event()
         self.stop_intent_written = asyncio.Event()
@@ -55,6 +67,7 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.open_is_owned = True
         self.open_response_error = False
         self.open_rejected = False
+        self.open_definitely_rejected = False
         self.delayed_open = False
         self.pending_open = None
         self.playing_request = None
@@ -90,6 +103,23 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         package = load_package(ROOT / "packages/projector_photo_gallery.yaml")
         for name, config in package["script"].items():
             self.register_script(name, config)
+
+    def configure_host_admission(self) -> None:
+        self.host_gallery = PhotoGallery(
+            Path(self.temp.name), lambda *_args, **_kwargs: None
+        )
+        self.host_media = MediaIntentCoordinator(
+            Path(self.temp.name) / "media-intent.json",
+            SimpleNamespace(
+                ready=lambda: True,
+                gallery_request=lambda _deadline: self.hass.states.get(REQUEST).state,
+            ),
+            lambda *_args: [],
+            cancel_fireplace=lambda _identity: None,
+            fireplace_identity=lambda: "",
+        )
+        self.host_gallery.coordinate_begin = self.host_media.gallery_begin
+        self.prepared_epochs = {}
 
     def register_script(self, name: str, config: dict) -> None:
         sequence = short_timeouts(config["sequence"])
@@ -177,12 +207,39 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
     async def photo_actor(self, data: dict) -> dict:
         request, action = data["gallery_request_id"], data["gallery_action"]
         if action == "begin":
-            return {"status": 200, "content": {"ok": True, "request_id": request}}
+            if self.block_first_begin:
+                self.block_first_begin = False
+                self.begin_entered.set()
+                await self.begin_release.wait()
+            return {
+                "status": 200,
+                "content": self.host_gallery.command(
+                    {"action": "begin", "request_id": request}
+                ),
+            }
         if action != "open":
             return await self.photo_control(request, action)
+        try:
+            self.host_gallery.require_epoch(self.prepared_epochs[request])
+        except GalleryError as error:
+            return {
+                "status": 200,
+                "content": {"ok": False, "request_id": request, "error": str(error)},
+            }
         command = {"method": "Player.Open", "request_id": request}
         self.calls.append(("kodi.call_method", command))
         await self.kodi_command(command)
+        if self.open_definitely_rejected:
+            self.status_cancelled = True
+            return {
+                "status": 200,
+                "content": {
+                    "ok": False,
+                    "not_dispatched": True,
+                    "error": "kodi_open_rejected",
+                    "request_id": request,
+                },
+            }
         return {
             "status": 200,
             "content": {"ok": True, "dispatched": True, "request_id": request},
@@ -218,24 +275,38 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
             raise HomeAssistantError(error_message)
         return await self.photo_request({"gallery_request_id": request})
 
-    async def photo_request(self, data: dict) -> dict:
-        request = data["gallery_request_id"]
-        if data.get("gallery_action", "status") == "prepare":
-            self.preparing.set()
-            await self.release.wait()
-            if self.prepare_error:
-                error_message = "Bridge unavailable"
-                raise HomeAssistantError(error_message)
+    async def prepare_request(self, request: str) -> dict:
+        self.preparing.set()
+        await self.release.wait()
+        try:
+            self.prepared_epochs[request] = self.host_gallery.accepted_epoch(request)
+        except GalleryError as error:
             return {
                 "status": 200,
                 "content": {
-                    "ok": self.available,
+                    "ok": False,
                     "request_id": request,
-                    "count": 1 if self.available else 0,
-                    "directory": "/private/verified-session",
-                    "error": self.prepare_reason if not self.available else None,
+                    "error": str(error),
                 },
             }
+        if self.prepare_error:
+            error_message = "Bridge unavailable"
+            raise HomeAssistantError(error_message)
+        return {
+            "status": 200,
+            "content": {
+                "ok": self.available,
+                "request_id": request,
+                "count": 1 if self.available else 0,
+                "directory": "/private/verified-session",
+                "error": self.prepare_reason if not self.available else None,
+            },
+        }
+
+    async def photo_request(self, data: dict) -> dict:
+        request = data["gallery_request_id"]
+        if data.get("gallery_action", "status") == "prepare":
+            return await self.prepare_request(request)
         if self.pending_open == request:
             return {
                 "status": 200,
@@ -282,6 +353,8 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
             if self.open_rejected:
                 error_message = "Open rejected before playback"
                 raise HomeAssistantError(error_message)
+            if self.open_definitely_rejected:
+                return
             if self.delayed_open:
                 self.pending_open = request
                 return
@@ -294,6 +367,7 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
             self.active = False
 
     async def asyncTearDown(self) -> None:
+        self.begin_release.set()
         self.release.set()
         self.open_release.set()
         self.status_release.set()
@@ -317,6 +391,62 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
 
     def kodi_calls(self) -> list:
         return [data for action, data in self.calls if action == "kodi.call_method"]
+
+    async def test_reversed_host_admission_keeps_the_newest_published_request(
+        self,
+    ) -> None:
+        self.block_first_begin = True
+        self.begin_release.clear()
+        older = asyncio.create_task(self.call("family_photos_projector"))
+        await self.begin_entered.wait()
+        older_id = self.hass.states.get(REQUEST).state
+        await self.call("family_photos_projector")
+        newest_id = self.hass.states.get(REQUEST).state
+        self.assertNotEqual(older_id, newest_id)
+        self.begin_release.set()
+        await older
+        self.assertEqual(self.playing_request, newest_id)
+        self.assertEqual(self.hass.states.get(ACTIVE).state, newest_id)
+        self.assertEqual(len(self.power_calls()), 1)
+        self.assertEqual(
+            [call["request_id"] for call in self.kodi_calls()], [newest_id]
+        )
+        self.assertNotIn(older_id, self.host_gallery.accepted)
+        self.assertFalse(
+            any(action == "persistent_notification.create" for action, _ in self.calls)
+        )
+
+    async def test_stop_rejects_an_admission_delivered_after_cancellation(self) -> None:
+        self.block_first_begin = True
+        self.begin_release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.begin_entered.wait()
+        cancelled_id = self.hass.states.get(REQUEST).state
+        await self.call("projector_gallery_stop")
+        self.begin_release.set()
+        await launch
+        self.assertEqual(self.hass.states.get(REQUEST).state, "")
+        self.assertNotIn(cancelled_id, self.host_gallery.accepted)
+        self.assertFalse(self.power_calls())
+        self.assertFalse(self.kodi_calls())
+
+    async def test_host_actor_template_carries_power_only_for_open(self) -> None:
+        package = load_package(ROOT / "packages/projector_photo_gallery.yaml")
+        template = Template(
+            package["rest_command"]["host_projector_photo_gallery_actor"]["payload"],
+            self.hass,
+        )
+        for action in ("begin", "open", "stop", "next", "previous"):
+            with self.subTest(action=action):
+                variables = {"gallery_action": action, "gallery_request_id": "verified"}
+                expected = {"action": action, "request_id": "verified"}
+                if action == "open":
+                    variables["gallery_power_revision"] = "opaque:accepted"
+                    expected["power_revision"] = "opaque:accepted"
+                self.assertEqual(
+                    json.loads(template.async_render(variables, parse_result=False)),
+                    expected,
+                )
 
     async def test_empty_selection_never_powers_devices(self) -> None:
         self.available = False
@@ -370,6 +500,13 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepared_gallery_reaches_native_open(self) -> None:
         await self.call("family_photos_projector")
+        actor = next(
+            data
+            for action, data in self.calls
+            if action == "rest_command.host_projector_photo_gallery_actor"
+            and data["gallery_action"] == "open"
+        )
+        self.assertEqual(actor["gallery_power_revision"], "epoch:1")
         self.assertEqual(len(self.power_calls()), 1)
         self.assertEqual(
             [call["method"] for call in self.kodi_calls()], ["Player.Open"]
@@ -385,6 +522,58 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.hass.states.get(ACTIVE).state, self.hass.states.get(REQUEST).state
         )
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()], ["Player.Open"]
+        )
+
+    async def test_definitive_open_rejection_notifies_and_keeps_previous_controls(
+        self,
+    ) -> None:
+        self.hass.states.async_set(ACTIVE, "previous-gallery")
+        self.active, self.playing_request = True, "previous-gallery"
+        self.open_definitely_rejected = True
+        await self.call("family_photos_projector")
+        notifications = [
+            data
+            for action, data in self.calls
+            if action == "persistent_notification.create"
+        ]
+        self.assertEqual(len(notifications), 1)
+        self.assertIn("Не удалось запустить фотографии", notifications[0]["message"])  # noqa: RUF001 - exact localized message
+        self.assertEqual(notifications[0]["notification_id"], "projector_photo_gallery")
+        self.assertFalse(
+            any(action == "persistent_notification.dismiss" for action, _ in self.calls)
+        )
+        self.assertEqual(self.hass.states.get(ACTIVE).state, "previous-gallery")
+        self.assertTrue(self.active)
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()], ["Player.Open"]
+        )
+        await self.call("projector_gallery_stop")
+        self.assertFalse(self.active)
+        self.assertEqual(
+            [data["method"] for data in self.kodi_calls()],
+            ["Player.Open", "Player.Stop"],
+        )
+
+    async def test_cancelled_launch_does_not_notify_a_late_definitive_rejection(
+        self,
+    ) -> None:
+        self.open_definitely_rejected = True
+        self.open_release.clear()
+        launch = asyncio.create_task(self.call("family_photos_projector"))
+        await self.open_entered.wait()
+        stop = asyncio.create_task(self.call("projector_gallery_stop"))
+        await self.stop_intent_written.wait()
+        self.open_release.set()
+        await asyncio.gather(launch, stop)
+        self.assertFalse(
+            any(action == "persistent_notification.create" for action, _ in self.calls)
+        )
+        self.assertFalse(
+            any(action == "persistent_notification.dismiss" for action, _ in self.calls)
+        )
+        self.assertEqual(self.hass.states.get(ACTIVE).state, "")
         self.assertEqual(
             [data["method"] for data in self.kodi_calls()], ["Player.Open"]
         )

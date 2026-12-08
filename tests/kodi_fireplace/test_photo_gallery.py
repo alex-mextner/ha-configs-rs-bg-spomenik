@@ -141,6 +141,7 @@ class DelayedPictureNative:
         self.file = None
         self.directory = None
         self.lost_reply = False
+        self.lost_stop_reply = False
         self.calls = []
         self.observed = threading.Event()
         self.stopped = threading.Event()
@@ -158,6 +159,8 @@ class DelayedPictureNative:
         elif method == "Player.GetItem":
             result = {"item": {"file": self.file}}
         elif method == "Player.Stop":
+            if self.lost_stop_reply:
+                raise TimeoutError
             self.file = None
             self.stopped.set()
         return {"ok": True, "body": {"result": result}}
@@ -186,6 +189,8 @@ class Preparation(unittest.TestCase):
         self.asset_id = "00000000-0000-0000-0000-000000000001"
 
     def command(self, payload: dict) -> dict:
+        if payload.get("action") == "open":
+            payload = {"power_revision": "epoch:1", **payload}
         if payload.get("action") == "prepare":
             accepted = self.service.command(
                 {"action": "begin", "request_id": payload["request_id"]}
@@ -441,6 +446,7 @@ class Preparation(unittest.TestCase):
             elif method == "Player.Stop":
                 mutations.append("stop")
                 active.clear()
+                result = "OK"
             elif method == "Player.Open":
                 mutations.append("open")
                 active[:] = [Path(params["item"]["path"]).name]
@@ -454,7 +460,7 @@ class Preparation(unittest.TestCase):
             )
             self.assertTrue(entered.wait(2))
             opened = pool.submit(
-                self.service.command, {"action": "open", "request_id": "second"}
+                self.command, {"action": "open", "request_id": "second"}
             )
             self.assertFalse(opened.done())
             release.set()
@@ -563,6 +569,31 @@ class Preparation(unittest.TestCase):
         self.service.running = lambda: native.running
         return native
 
+    def test_proven_negative_open_ack_settles_only_that_receipt_and_allows_retry(
+        self,
+    ) -> None:
+        self.delayed_picture("rejected")
+        self.service.rpc = Mock(return_value={"ok": True, "not_dispatched": True})
+        response = self.command({"action": "open", "request_id": "rejected"})
+        self.assertEqual(response["error"], "kodi_open_rejected")
+        self.assertTrue(response.get("not_dispatched"))
+        self.assertEqual(
+            self.service.journal.records["rejected"],
+            {"phase": "settled", "cancelled": True},
+        )
+        self.delayed_picture("retry")
+        self.assertTrue(self.command({"action": "open", "request_id": "retry"})["ok"])
+        self.assertEqual(self.service.journal.records["retry"]["phase"], "pending")
+
+    def test_unclassified_negative_response_keeps_unknown_open_pending(self) -> None:
+        self.delayed_picture("unknown")
+        self.service.rpc = Mock(
+            return_value={"ok": True, "body": {"error": {"code": -32603}}}
+        )
+        response = self.command({"action": "open", "request_id": "unknown"})
+        self.assertEqual(response["error"], "kodi_unavailable")
+        self.assertEqual(self.service.journal.records["unknown"]["phase"], "pending")
+
     def test_cancelled_ack_later_than_launch_polling_is_reconciled_periodically(
         self,
     ) -> None:
@@ -628,6 +659,177 @@ class Preparation(unittest.TestCase):
         self.service.reconcile_cancelled()
         self.assertTrue(native.stopped.is_set())
         self.assertEqual(self.service.journal.records["late"]["phase"], "settled")
+
+    def test_unknown_stop_survives_disappearance_restart_and_blocks_replacement(
+        self,
+    ) -> None:
+        native = self.delayed_picture("old")
+        self.assertTrue(self.command({"action": "open", "request_id": "old"})["ok"])
+        native.appear()
+        self.assertTrue(
+            self.command({"action": "status", "request_id": "old"})["active"]
+        )
+        native.lost_stop_reply = True
+        stopped = self.command({"action": "stop", "request_id": "old"})
+        self.assertEqual(stopped["error"], "kodi_unavailable")
+        native.file = None  # Natural disappearance does not acknowledge the lost Stop.
+        self.service.close()
+        self.service = gallery.PhotoGallery(
+            self.root, native.rpc, running=lambda: native.running
+        )
+        self.assertTrue(self.service.journal.valid)
+        status = self.command({"action": "status", "request_id": "old"})
+        self.assertEqual(status.get("error"), "gallery_stop_unconfirmed")
+        self.service.reconcile_cancelled()
+        self.assertEqual(native.calls.count("Player.Stop"), 1)
+        with patch.object(
+            self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
+        ):
+            self.assertTrue(
+                self.command({"action": "prepare", "request_id": "new"})["ok"]
+            )
+        refused = self.command({"action": "open", "request_id": "new"})
+        self.assertEqual(refused["error"], "gallery_open_pending")
+        with self.assertRaisesRegex(gallery.GalleryError, "gallery_open_pending"):
+            self.service.yield_to_video(time.monotonic() + 3)
+        self.assertEqual(native.calls.count("Player.Open"), 1)
+        native.file = None  # Even eventual Stop execution has no correlated response.
+        self.assertEqual(
+            self.command({"action": "status", "request_id": "old"}).get("error"),
+            "gallery_stop_unconfirmed",
+        )
+        native.running = False
+        self.assertTrue(
+            self.command({"action": "status", "request_id": "old"})["retired"]
+        )
+        native.running = True
+        native.lost_stop_reply = False
+        self.assertTrue(self.command({"action": "open", "request_id": "new"})["ok"])
+
+    def test_expiry_during_stop_save_restores_unsent_delivery(self) -> None:
+        self.assert_stop_not_sent_after_save("stop")
+
+    def test_expiry_during_handoff_save_restores_unsent_delivery(self) -> None:
+        self.assert_stop_not_sent_after_save("yield")
+
+    def assert_stop_not_sent_after_save(self, action: str) -> None:
+        request = f"unsent-{action}"
+        native = self.delayed_picture(request)
+        self.command({"action": "open", "request_id": request})
+        native.appear()
+        self.command({"action": "status", "request_id": request})
+        clock = [10.0]
+        save = self.service.journal.change
+
+        def expire_during_save(request_id: str, **changes: Any) -> None:
+            save(request_id, **changes)
+            if changes.get("phase") == "stopping":
+                clock[0] = 31.0
+
+        with (
+            patch.object(gallery.time, "monotonic", side_effect=lambda: clock[0]),
+            patch.object(
+                self.service.journal, "change", side_effect=expire_during_save
+            ),
+        ):
+            if action == "stop":
+                response = self.command({"action": "stop", "request_id": request})
+                self.assertFalse(response["ok"])
+                self.assertTrue(response.get("not_dispatched"))
+            else:
+                with self.assertRaises(gallery.GalleryError):
+                    self.service.yield_to_video(30.0)
+        self.assertEqual(native.calls.count("Player.Stop"), 0)
+        self.assertEqual(self.service.journal.records[request]["phase"], "active")
+        self.service.close()
+        self.service = gallery.PhotoGallery(
+            self.root, native.rpc, running=lambda: native.running
+        )
+        self.assertEqual(self.service.journal.records[request]["phase"], "active")
+        self.assertTrue(self.command({"action": "stop", "request_id": request})["ok"])
+        self.assertEqual(native.calls.count("Player.Stop"), 1)
+        self.assertIsNone(native.file)
+
+    def test_expiry_after_open_receipt_save_is_definitely_unsent(self) -> None:
+        native = self.delayed_picture("unsent-open")
+        save = self.service.journal.change
+        clock = [10.0]
+
+        def expire_during_save(request_id: str, **changes: Any) -> None:
+            save(request_id, **changes)
+            if changes.get("phase") == "pending":
+                clock[0] = 31.0
+
+        with (
+            patch.object(gallery.time, "monotonic", side_effect=lambda: clock[0]),
+            patch.object(
+                self.service.journal, "change", side_effect=expire_during_save
+            ),
+        ):
+            result = self.command({"action": "open", "request_id": "unsent-open"})
+        self.assertFalse(result["ok"])
+        self.assertTrue(result.get("not_dispatched"))
+        self.assertEqual(native.calls.count("Player.Open"), 0)
+        self.assertEqual(
+            self.service.journal.records["unsent-open"]["phase"], "settled"
+        )
+        self.delayed_picture("retry-unsent")
+        self.assertTrue(
+            self.command({"action": "open", "request_id": "retry-unsent"})["ok"]
+        )
+
+    def test_malformed_success_does_not_acknowledge_picture_stop(self) -> None:
+        for index, malformed in enumerate((None, False, {})):
+            with self.subTest(result=malformed):
+                request_id = f"bad-stop-{index}"
+                native = self.delayed_picture(request_id)
+                self.assertTrue(
+                    self.command({"action": "open", "request_id": request_id})["ok"]
+                )
+                native.appear()
+                original_rpc = native.rpc
+
+                def malformed_stop(
+                    method: str,
+                    params: dict,
+                    reply: Any = malformed,
+                    invoke: Any = original_rpc,
+                    **kwargs: Any,
+                ) -> dict:
+                    response = invoke(method, params, **kwargs)
+                    if method == "Player.Stop":
+                        response["body"]["result"] = reply
+                    return response
+
+                self.service.rpc = malformed_stop
+                stopped = self.command({"action": "stop", "request_id": request_id})
+                self.assertEqual(stopped.get("error"), "gallery_stop_unconfirmed")
+                self.assertEqual(
+                    self.service.journal.records[request_id]["phase"], "stopping"
+                )
+                self.service.reconcile_cancelled()
+                self.assertEqual(native.calls.count("Player.Stop"), 1)
+                native.running = False
+                self.assertTrue(
+                    self.command({"action": "status", "request_id": request_id})[
+                        "retired"
+                    ]
+                )
+
+    def test_video_handoff_retains_unknown_picture_stop_until_process_off(self) -> None:
+        native = self.delayed_picture("old")
+        self.command({"action": "open", "request_id": "old"})
+        native.appear()
+        native.lost_stop_reply = True
+        with self.assertRaisesRegex(gallery.GalleryError, "kodi_unavailable"):
+            self.service.yield_to_video(time.monotonic() + 3)
+        native.file = None
+        with self.assertRaisesRegex(gallery.GalleryError, "gallery_open_pending"):
+            self.service.yield_to_video(time.monotonic() + 3)
+        self.assertEqual(native.calls.count("Player.Stop"), 1)
+        native.running = False
+        self.service.yield_to_video(time.monotonic() + 3)
+        self.assertEqual(self.service.journal.records["old"]["phase"], "settled")
 
     def test_unobserved_dispatch_prevents_gc_even_after_preparation_lease_expires(
         self,
@@ -716,6 +918,21 @@ class Preparation(unittest.TestCase):
         (self.root / "photo-gallery.json").chmod(0o644)
         result = self.command({"action": "prepare", "request_id": "perms"})
         self.assertEqual(result["error"], "gallery_configuration_permissions")
+
+    def test_open_requires_exact_nonempty_power_revision(self) -> None:
+        for revision in (None, "", 1, True, "x" * 81, "epoch:1\n"):
+            with (
+                self.subTest(revision=revision),
+                self.assertRaisesRegex(ValueError, "invalid_gallery_power_revision"),
+            ):
+                self.service.command(
+                    {
+                        "action": "open",
+                        "request_id": "valid",
+                        "power_revision": revision,
+                    }
+                )
+        self.rpc.assert_not_called()
 
     def test_invalid_request_id_and_action_rejected(self) -> None:
         for payload in [

@@ -35,6 +35,8 @@ ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 ASSET_ID = re.compile(r"[a-fA-F0-9-]{36}\Z")
 MAX_PHOTOS = 60
 MAX_REQUESTS = 64
+MAX_POWER_REVISION = 80
+CONTROL_CHAR_LIMIT = 32
 MAX_IMAGE = 4 * 1024 * 1024
 MAX_CACHE = 128 * 1024 * 1024
 MAX_IFD_FIELDS = 256
@@ -54,6 +56,28 @@ JPEG_LENGTH_BYTES = 2
 
 class GalleryError(Exception):
     """A sanitized failure safe for the home interface."""
+
+
+class GalleryNotDispatchedError(GalleryError):
+    """The command did not reach Kodi playback and may be retried safely."""
+
+
+class GalleryOpenRejectedError(GalleryNotDispatchedError):
+    """Kodi positively rejected this Open before queueing any playback."""
+
+
+def media_guard(
+    callback: Callable[..., Any], rejected: type[Exception]
+) -> Callable[..., Any]:
+    """Translate gallery guards before a different media actor can dispatch."""
+
+    def invoke(*args: Any) -> Any:
+        try:
+            return callback(*args)
+        except GalleryError as error:
+            raise rejected(str(error)) from error
+
+    return invoke
 
 
 def bounded_body(
@@ -119,7 +143,7 @@ def valid_dispatches(value: Any) -> bool:
             or not ID.fullmatch(request_id)
             or not isinstance(receipt, dict)
             or set(receipt) != {"phase", "cancelled"}
-            or receipt["phase"] not in ("pending", "active", "settled")
+            or receipt["phase"] not in ("pending", "active", "stopping", "settled")
             or type(receipt["cancelled"]) is not bool
         ):
             return False
@@ -204,11 +228,11 @@ class DispatchJournal:
         ]
 
     def pending(self) -> list[str]:
-        """List dispatched Opens that have never been observed active."""
+        """List unresolved Opens and Stops that still block a replacement."""
         return [
             key
             for key, receipt in self.records.items()
-            if receipt["phase"] == "pending"
+            if receipt["phase"] in ("pending", "stopping")
         ]
 
 
@@ -422,7 +446,11 @@ class PhotoGallery:
         def invoke() -> dict[str, Any]:
             return self._begin(request_id)
 
-        return self.coordinate_begin(invoke) if self.coordinate_begin else invoke()
+        if self.coordinate_begin is not None:
+            return self.coordinate_begin(
+                invoke, request_id=request_id, deadline=time.monotonic() + 20.0
+            )
+        return invoke()
 
     def _begin(self, request_id: str) -> dict[str, Any]:
         """Capture admission before a request can wait behind an older launcher."""
@@ -611,7 +639,14 @@ class PhotoGallery:
     ) -> Any:
         try:
             timeout = min(3.0, remaining_timeout(deadline)) if deadline else 3.0
+        except TimeoutError as error:
+            msg = "media_deadline"
+            raise GalleryNotDispatchedError(msg) from error
+        try:
             response = self.rpc(method, params, timeout=timeout)
+            if method == "Player.Open" and response.get("not_dispatched") is True:
+                msg = "kodi_open_rejected"
+                raise GalleryOpenRejectedError(msg)
             body = response.get("body", {})
             if not response.get("ok") or "result" not in body or "error" in body:
                 raise ValueError  # noqa: TRY301 - native response boundary
@@ -647,25 +682,31 @@ class PhotoGallery:
             msg = "kodi_unavailable"
             raise GalleryError(msg) from error
 
+    def _observed_dispatch_phase(
+        self, request_id: str, phase: str, file: str | None
+    ) -> str:
+        """Observe playback without mistaking disappearance for a Stop response."""
+        if phase in ("settled", "stopping"):
+            return phase
+        try:
+            active = file in self._manifest(request_id)[2]
+        except GalleryError:
+            if file is not None:
+                return phase
+            active = False
+        if active:
+            return "active"
+        return "settled" if phase == "active" else phase
+
     def _observe_dispatches(self, file: str | None, *, off: bool = False) -> None:
         """Settle one-shot receipts only after positive native evidence."""
         records = {key: dict(receipt) for key, receipt in self.journal.records.items()}
         for request_id, receipt in records.items():
-            if receipt["phase"] == "settled":
-                continue
-            if off:
-                receipt["phase"] = "settled"
-                continue
-            try:
-                active = file in self._manifest(request_id)[2]
-            except GalleryError:
-                if file is None and receipt["phase"] == "active":
-                    receipt["phase"] = "settled"
-                continue
-            if active:
-                receipt["phase"] = "active"
-            elif receipt["phase"] == "active":
-                receipt["phase"] = "settled"
+            receipt["phase"] = (
+                "settled"
+                if off
+                else self._observed_dispatch_phase(request_id, receipt["phase"], file)
+            )
         self.journal.commit(records)
 
     def _cleanup_completed(self) -> None:
@@ -879,6 +920,9 @@ class PhotoGallery:
             if off:
                 self._observe_dispatches(None, off=True)
                 return self._inactive(request_id)
+            if receipt.get("phase") == "stopping":
+                msg = "gallery_stop_unconfirmed"
+                raise GalleryError(msg)
             file = self._active_picture_file(deadline)
             self._observe_dispatches(file)
             receipt = self.journal.records.get(request_id, {})
@@ -942,36 +986,59 @@ class PhotoGallery:
             self.journal.change(request_id, cancelled=True)
             self.reconcile_wake.set()
 
+    def _open(self, request_id: str, deadline: float) -> dict[str, Any]:
+        self.validate_open(request_id)
+        self._register_open(request_id, deadline)
+        try:
+            self._rpc_result(
+                "Player.Open",
+                {
+                    "item": {
+                        "path": str(self.root / request_id),
+                        "random": True,
+                        "recursive": False,
+                    }
+                },
+                deadline,
+            )
+        except GalleryNotDispatchedError:
+            self.journal.change(request_id, phase="settled", cancelled=True)
+            raise
+        return {"ok": True, "dispatched": True, "request_id": request_id}
+
+    def _stop_owned_picture(self, request_id: str, deadline: float) -> None:
+        """Retain unknown delivery until process-off; a synchronous ACK is terminal."""
+        previous = self.journal.records
+        self.journal.change(request_id, phase="stopping", cancelled=True)
+        self.reconcile_wake.set()
+        try:
+            response = self._rpc_result("Player.Stop", {"playerid": 2}, deadline)
+        except GalleryNotDispatchedError:
+            self.journal.commit(previous)
+            raise
+        if response != "OK":
+            msg = "gallery_stop_unconfirmed"
+            raise GalleryError(msg)
+        self.journal.change(request_id, phase="settled", cancelled=True)
+
     def _mutate(self, action: str, request_id: str, deadline: float) -> dict[str, Any]:
         with self.picture_lock:
             if action == "open":
-                self.validate_open(request_id)
-                self._register_open(request_id, deadline)
-                self._rpc_result(
-                    "Player.Open",
-                    {
-                        "item": {
-                            "path": str(self.root / request_id),
-                            "random": True,
-                            "recursive": False,
-                        }
-                    },
-                    deadline,
-                )
-                return {"ok": True, "dispatched": True, "request_id": request_id}
+                return self._open(request_id, deadline)
             if action == "stop":
                 self._cancel_dispatch(request_id)
             observed = self.status(request_id, deadline)
             if not observed["active"]:
                 return {**observed, "acted": False}
-            method = "Player.Stop" if action == "stop" else "Player.GoTo"
-            params = {"playerid": 2}
-            if action != "stop":
-                params["to"] = action
-            self._rpc_result(method, params, deadline)
+            if action == "stop":
+                self._stop_owned_picture(request_id, deadline)
+            else:
+                self._rpc_result("Player.GoTo", {"playerid": 2, "to": action}, deadline)
             return {**self.status(request_id, deadline), "acted": True}
 
-    def mutate(self, action: str, request_id: str) -> dict[str, Any]:
+    def mutate(
+        self, action: str, request_id: str, power_revision: str | None = None
+    ) -> dict[str, Any]:
         """Serialize managed picture actors with native video actors, never power."""
         deadline = time.monotonic() + 20.0
 
@@ -984,7 +1051,11 @@ class PhotoGallery:
 
         if self.coordinate is not None:
             return self.coordinate(
-                validate, invoke, opening=action == "open", deadline=deadline
+                validate,
+                invoke,
+                opening=action == "open",
+                deadline=deadline,
+                expected_power_revision=power_revision,
             )
         validate()
         return invoke()
@@ -1013,8 +1084,7 @@ class PhotoGallery:
                 msg = "foreign_picture_active"
                 raise GalleryError(msg)
             if file is not None:
-                self._cancel_dispatch(Path(file).parent.name)
-                self._rpc_result("Player.Stop", {"playerid": 2}, deadline)
+                self._stop_owned_picture(Path(file).parent.name, deadline)
                 current = self._active_picture_file(deadline)
                 self._observe_dispatches(current)
                 if current is not None:
@@ -1058,14 +1128,23 @@ class PhotoGallery:
         if self.reconciler is not None:
             self.reconciler.join(timeout=2.0)
 
-    def operation(self, action: str, request_id: str) -> dict[str, Any]:
+    def operation(
+        self, action: str, request_id: str, power_revision: str | None = None
+    ) -> dict[str, Any]:
         """Keep failed ownership or coordination checks fail-closed and sanitized."""
         try:
             if action == "begin":
                 return self.begin(request_id)
             if action == "status":
                 return self.status(request_id)
-            return self.mutate(action, request_id)
+            return self.mutate(action, request_id, power_revision)
+        except GalleryNotDispatchedError as error:
+            return {
+                "ok": False,
+                "not_dispatched": True,
+                "error": str(error),
+                "request_id": request_id,
+            }
         except GalleryError as error:
             return {"ok": False, "error": str(error), "request_id": request_id}
         except (OSError, ValueError):
@@ -1077,7 +1156,9 @@ class PhotoGallery:
 
     def command(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Handle authenticated gallery operations; never power or start Kodi."""
-        if set(payload) - {"action", "request_id"} or payload.get("action") not in (
+        if set(payload) - {"action", "request_id", "power_revision"} or payload.get(
+            "action"
+        ) not in (
             "begin",
             "prepare",
             "status",
@@ -1092,10 +1173,22 @@ class PhotoGallery:
         if not isinstance(request_id, str) or not ID.fullmatch(request_id):
             msg = "invalid_gallery_request"
             raise self.invalid_input(msg)
+        power_revision = payload.get("power_revision")
+        if payload["action"] == "open":
+            if (
+                not isinstance(power_revision, str)
+                or not 0 < len(power_revision) <= MAX_POWER_REVISION
+                or any(ord(char) < CONTROL_CHAR_LIMIT for char in power_revision)
+            ):
+                msg = "invalid_gallery_power_revision"
+                raise self.invalid_input(msg)
+        elif power_revision is not None:
+            msg = "invalid_gallery_power_revision"
+            raise self.invalid_input(msg)
         # Completed manifests are immutable; status must remain available while
         # another preparation runs so Stop can still control the active gallery.
         if payload["action"] != "prepare":
-            return self.operation(payload["action"], request_id)
+            return self.operation(payload["action"], request_id, power_revision)
         if not self.lock.acquire(blocking=False):
             return {"ok": False, "error": "gallery_busy", "request_id": request_id}
         try:

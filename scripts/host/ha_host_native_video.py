@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from ha_youtube_cast import reject
+from ha_youtube_cast import DIGEST, reject
 from ha_youtube_cast_backend import canonical_uuid, digest
-from ha_youtube_cast_power import remaining
+from ha_youtube_cast_power import remaining, revision
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -22,7 +22,10 @@ KINDS = frozenset({"local", "guinea", "episode"})
 GUINEA_FILE = re.compile(
     r"plugin://plugin\.video\.youtube/play/\?video_id=[A-Za-z0-9_-]{11}"
 )
+GUINEA_PREFIX = "plugin://plugin.video.youtube/play/?video_id="
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 MAX_PLAYLIST_ITEMS = 1000
+STOP_CONFIRM_TIMEOUT = 2.0
 ACTION_TIMEOUT = 25.0
 OPEN_OBSERVE_INTERVAL = 0.1
 OPEN_OBSERVE_READ_TIMEOUT = 2.0
@@ -36,44 +39,137 @@ def native_request(kind: str) -> dict[str, str]:
     return {"kind": kind}
 
 
+def validate_native_pending(value: Any) -> None:
+    """Validate a provisional native request without replacing active ownership."""
+    if not isinstance(value, dict) or set(value) != {
+        "lease",
+        "request",
+        "revision",
+        "baseline",
+        "phase",
+        "retained_owner",
+    }:
+        reject("media_state_invalid")
+    canonical_uuid(value["lease"])
+    revision(value["revision"])
+    if set(value["request"]) != {"kind"}:
+        reject("media_state_invalid")
+    native_request(value["request"]["kind"])
+    if value["phase"] not in {"reserved", "claimed", "ready"}:
+        reject("media_state_invalid")
+    if value["retained_owner"] not in {
+        "cast",
+        "fireplace",
+        "airplay",
+        "native",
+        "none",
+    }:
+        reject("media_state_invalid")
+    baseline = value["baseline"]
+    if baseline is not None and (
+        not isinstance(baseline, str) or not DIGEST.fullmatch(baseline)
+    ):
+        reject("media_state_invalid")
+
+
+def validate_guinea_members(request: dict[str, Any]) -> None:
+    """Permit bounded playlist membership only after a witnessed departure."""
+    if "video_ids" not in request:
+        return
+    values = request["video_ids"]
+    if (
+        request["kind"] != "guinea"
+        or request["departed"] is not True
+        or not isinstance(values, list)
+        or not 0 < len(values) <= MAX_PLAYLIST_ITEMS
+        or any(
+            not isinstance(item, str) or not VIDEO_ID.fullmatch(item) for item in values
+        )
+    ):
+        reject("media_state_invalid")
+
+
+def native_delivery_hashes(row: dict[str, Any]) -> set[str]:
+    """Keep original plugin membership separate from resolved stream URLs."""
+    return set(row["hashes"]) | {
+        digest(GUINEA_PREFIX + item) for item in row["request"].get("video_ids", [])
+    }
+
+
 class NativeVideoIntent:
     """Use a distinct durable lease; a late prepared request cannot re-admit itself."""
 
     def reserve_native_video(self, kind: str) -> str:
-        """Fence older media before HA lookup or power waits, without device I/O."""
+        """Fence unfinished work while keeping the current playback controllable."""
         request = native_request(kind)
+        preparation = self.fireplace_identity() if self.fireplace_identity else None
         with self.lock:
             if not self.ready():
                 reject("backend_not_ready")
             self._fence_pending_gallery()
-            self.record = {
-                "version": self.state_version,
-                "owner": "native",
+            self._ensure_media_journal()
+            cancel_fireplace = self._fence_video_preparation()
+            pending = {
                 "lease": str(uuid4()),
                 "request": request,
                 "revision": "unobserved",
                 "baseline": None,
                 "phase": "reserved",
-                "hashes": [],
-                "ended_hash": None,
-                "deliveries": self._deliveries(),
+                "retained_owner": self.record["owner"],
             }
+            self.record["native_pending"] = pending
             self._save()
-            return self.record["lease"]
+        if cancel_fireplace:
+            self.cancel_fireplace(preparation)
+        return pending["lease"]
 
-    def _require_native_video(self, lease: str, kind: str, deadline: float) -> None:
+    def _cancel_retained_owner(self) -> None:
+        """Retire the matched predecessor without cancelling its waiting successor."""
+        pending = self.record.get("native_pending")
+        if pending is not None and pending["retained_owner"] == self.record["owner"]:
+            pending["retained_owner"] = "none"
+        self.record.update(owner="none", phase="cancelled", ended_hash=None)
+        self._save()
+
+    def _reconcile_idle_baseline(self, delivery: dict[str, Any]) -> bool:
+        """Accept a caller's proved owned departure for each matching admission."""
+        if self.record is None:
+            return False
+        admissions = [self.record]
+        if "native_pending" in self.record:
+            admissions.append(self.record["native_pending"])
+        changed = False
+        for admission in admissions:
+            if (
+                admission["phase"] in {"claimed", "ready"}
+                and admission["revision"] == delivery["revision"]
+                and admission["baseline"] in delivery["hashes"]
+            ):
+                admission["baseline"] = None
+                changed = True
+        return changed
+
+    def _require_native_video(
+        self, lease: str, kind: str, deadline: float
+    ) -> dict[str, Any]:
         remaining(deadline)
         canonical_uuid(lease)
         request = native_request(kind)
+        if not self.ready() or not self.record:
+            reject("media_intent_changed")
+        row = self.record.get("native_pending")
+        if row is None and self.record["owner"] == "native":
+            # Keep a previously admitted receipt valid across a source upgrade.
+            row = self.record
         if (
-            not self.ready()
-            or not self.record
-            or self.record["owner"] != "native"
-            or self.record["lease"] != lease
-            or self.record["request"] != request
-            or self.record["phase"] in {"cancelled", "opening"}
+            row is None
+            or row["lease"] != lease
+            or row["request"] != request
+            or row["phase"] not in {"reserved", "claimed", "ready"}
+            or row.get("retained_owner", self.record["owner"]) != self.record["owner"]
         ):
             reject("media_intent_changed")
+        return row
 
     def check_native_video(self, lease: str, kind: str, deadline: float) -> None:
         """Check the original receipt before another expensive preparation step."""
@@ -83,30 +179,30 @@ class NativeVideoIntent:
     def claim_native_video(self, lease: str, kind: str, deadline: float) -> None:
         """Capture the native baseline while the original admission remains valid."""
         with self.lock:
-            self._require_native_video(lease, kind, deadline)
-            if self.record["phase"] != "reserved":
+            row = self._require_native_video(lease, kind, deadline)
+            if row["phase"] != "reserved":
                 reject("native_video_already_claimed")
             power = self._explicit_snapshot(deadline)
             if power.target is False or power.error is not None:
                 reject("power_not_ready")
             baseline = self._initial_baseline(deadline, running=power.kodi_on)
-            self.record.update(
-                revision=power.revision, baseline=baseline, phase="claimed"
-            )
+            row.update(revision=power.revision, baseline=baseline, phase="claimed")
             self._save()
 
     def _may_wake_native_video(self, lease: str, kind: str, deadline: float) -> bool:
         with self.lock:
-            self._require_native_video(lease, kind, deadline)
-            self._baseline(self._power(deadline), deadline)
+            row = self._require_native_video(lease, kind, deadline)
+            self._baseline(
+                self._power(deadline, admission=row), deadline, admission=row
+            )
             return True
 
     def wake_native_video(self, lease: str, kind: str, deadline: float) -> None:
         """Use guarded paired power after preparation, without a raw Kodi start."""
         with self.lock:
-            self._require_native_video(lease, kind, deadline)
-            power = self._power(deadline)
-            self._baseline(power, deadline)
+            row = self._require_native_video(lease, kind, deadline)
+            power = self._power(deadline, admission=row)
+            self._baseline(power, deadline, admission=row)
         if not power.ready:
             power = self.power.wake_if_current(
                 power.revision,
@@ -114,9 +210,30 @@ class NativeVideoIntent:
                 may_dispatch=lambda: self._may_wake_native_video(lease, kind, deadline),
             )
         with self.lock:
-            self._require_native_video(lease, kind, deadline)
-            self.record.update(revision=power.revision, phase="ready")
+            row = self._require_native_video(lease, kind, deadline)
+            row.update(revision=power.revision, phase="ready")
             self._save()
+
+    def _native_ready(self, lease: str, kind: str, deadline: float) -> dict[str, Any]:
+        row = self._require_native_video(lease, kind, deadline)
+        power = self._power(deadline, admission=row)
+        if row["phase"] != "ready" or not power.ready:
+            reject("power_not_ready")
+        self._baseline(power, deadline, admission=row)
+        return row
+
+    def _promote_native_video(self, row: dict[str, Any], hashes: list[str]) -> None:
+        """Replace active ownership only at the final prepared actor boundary."""
+        self.record = {
+            "version": self.state_version,
+            "owner": "native",
+            **{key: row[key] for key in ("lease", "request", "revision", "baseline")},
+            "phase": "opening",
+            "hashes": hashes,
+            "ended_hash": None,
+            "deliveries": self._deliveries(),
+        }
+        self._save()
 
     def open_native_video(  # noqa: PLR0913 - explicit admission, identity and actor boundary
         self,
@@ -128,49 +245,132 @@ class NativeVideoIntent:
         hashes: list[str],
         current: Callable[[str | None], bool],
         deadline: float,
+        guinea_ids: list[str] | None = None,
     ) -> Any:
         """Serialize queue preparation and the prepared Open with all gallery actors."""
         dispatched = False
         try:
             with self.lock:
-                self._require_native_video(lease, kind, deadline)
-                if self.record["phase"] != "ready":
-                    reject("power_not_ready")
-                power = self._power(deadline)
-                if not power.ready:
-                    reject("power_not_ready")
-                self._baseline(power, deadline)
+                row = self._native_ready(lease, kind, deadline)
                 self._require_video_settlement(deadline)
-                existing = self._reuse_native_video(kind, current, hashes, deadline)
+                existing = self._reuse_native_video(
+                    kind, current, hashes, deadline, admission=row
+                )
                 if existing is not None:
                     return existing
                 # Queue/library failure must not stop the current photograph first.
                 prepare()
+                row = self._native_ready(lease, kind, deadline)
+                self._before_video_open(deadline, admission=row)
                 self._require_native_video(lease, kind, deadline)
-                self._baseline(self._power(deadline), deadline)
-                self._before_video_open(deadline)
-                if self._native_hash(deadline) != self.record["baseline"]:
-                    reject("native_owner_changed")
+                if not self._power(deadline, admission=row).ready:
+                    reject("power_not_ready")
                 actual = self._native_hash(deadline)
+                if actual != row["baseline"]:
+                    reject("native_owner_changed")
                 prior = self._native_video_identity(deadline, actual, kind=kind)
-                self.record.update(phase="opening", hashes=hashes)
+                previous = self.record
+                self._promote_native_video(row, hashes)
+                request = {"kind": kind, "prior_hash": prior, "departed": False}
+                if kind == "guinea":
+                    self._depart_before_guinea(actual, prior, deadline, previous)
+                    request.update(departed=True, video_ids=guinea_ids)
+                    if actual is not None:
+                        previous = None
                 self._remember_delivery(
-                    "native",
-                    {"kind": kind, "prior_hash": prior, "departed": False},
-                    lease,
-                    self.record["revision"],
-                    hashes,
+                    "native", request, lease, self.record["revision"], hashes
                 )
                 dispatched = True
                 return {
                     "already_playing": False,
-                    "result": self.raw_rpc("Player.Open", params, deadline),
+                    "result": self._dispatch_native_open(
+                        params, lease, deadline, previous
+                    ),
                 }
         finally:
             # Release the actor lock between read-only probes; a later admission
             # may cancel preparation while this exact receipt remains uncertain.
             if dispatched:
                 self._observe_native_open(lease, deadline)
+
+    def _dispatch_native_open(
+        self,
+        params: dict[str, Any],
+        lease: str,
+        deadline: float,
+        previous: dict[str, Any] | None,
+    ) -> Any:
+        """Retire correlated unsent Open only; transport loss remains unknown."""
+        try:
+            return self._dispatch_video_open(params, deadline, lease)
+        except self.not_dispatched:
+            self._restore_native_admission(lease, previous)
+            raise
+
+    def _restore_native_admission(
+        self, lease: str, previous: dict[str, Any] | None
+    ) -> None:
+        """Keep the prior owner only after this native actor was definitely unsent."""
+        deliveries = self._deliveries()
+        if self.record["owner"] == "native" and self.record["lease"] == lease:
+            if previous is not None:
+                previous.pop("native_pending", None)
+                self.record = previous
+            else:
+                self.record.update(owner="none", phase="cancelled", ended_hash=None)
+        self.record["deliveries"] = deliveries
+        self._save()
+
+    def _depart_before_guinea(
+        self,
+        actual: str | None,
+        prior: str | None,
+        deadline: float,
+        previous: dict[str, Any],
+    ) -> None:
+        """Persist asynchronous Stop uncertainty until fresh reads show departure."""
+        if actual is None:
+            return
+        stop_lease = str(uuid4())
+        self._remember_delivery(
+            "native",
+            {"kind": "guinea", "prior_hash": prior, "departed": False},
+            stop_lease,
+            self.record["revision"],
+            [prior],
+        )
+        lease = self.record["lease"]
+        stop = self._deliveries()[-1]
+        try:
+            self._dispatch_video_stop(stop, deadline)
+        except self.not_dispatched:
+            # This fresh row describes only the Stop, never an actual native Open.
+            self._retire_delivery(stop)
+            self._restore_native_admission(lease, previous)
+            raise
+        stop_deadline = min(deadline, time.monotonic() + STOP_CONFIRM_TIMEOUT)
+        self._confirm_native_departure(lease, actual, stop_deadline)
+
+    def _confirm_native_departure(
+        self, lease: str, expected: str, deadline: float
+    ) -> None:
+        """Hold actor serialization through the bounded Stop-to-Open handoff."""
+        while True:
+            remaining(deadline)
+            if self.record["owner"] != "native" or self.record["lease"] != lease:
+                reject("media_intent_changed")
+            if not self._power(deadline).ready:
+                reject("power_not_ready")
+            actual = self._native_hash(deadline)
+            self.observe_native_file(actual)
+            self._refresh_native_deliveries(deadline, actual)
+            if actual is None:
+                self.record["baseline"] = None
+                self._save()
+                return
+            if actual != expected:
+                reject("native_owner_changed")
+            time.sleep(min(OPEN_OBSERVE_INTERVAL, remaining(deadline)))
 
     def _observe_native_open(self, lease: str, deadline: float) -> None:
         """Witness a fresh dispatch within its request budget, then stop polling."""
@@ -221,6 +421,8 @@ class NativeVideoIntent:
         current: Callable[[str | None], bool],
         hashes: list[str],
         deadline: float,
+        *,
+        admission: dict[str, Any],
     ) -> dict[str, Any] | None:
         """Avoid a second ambiguous Open for precisely the already playing content."""
         if self._owned_gallery_baseline(deadline) is not None:
@@ -228,17 +430,21 @@ class NativeVideoIntent:
         actual = self._native_hash(deadline)
         identity = self._native_video_identity(deadline, actual, kind=kind)
         if actual is None or not current(identity):
-            if identity in hashes:
+            if identity in hashes and kind != "guinea":
                 reject("native_video_replay_ambiguous")
             return None
+        self._before_video_open(deadline, admission=admission)
+        if self._native_hash(deadline) != actual:
+            reject("native_owner_changed")
+        if not self._power(deadline, admission=admission).ready:
+            reject("power_not_ready")
         properties = self.raw_rpc(
             "Player.GetProperties", {"playerid": 1, "properties": ["speed"]}, deadline
         )
         speed = properties.get("speed") if isinstance(properties, dict) else None
         if type(speed) not in (int, float) or not math.isfinite(speed):
             reject("native_video_playback_unavailable")
-        self.record.update(phase="opening", hashes=hashes)
-        self._save()
+        self._promote_native_video(admission, hashes)
         result = "OK"
         if speed == 0:
             result = self.raw_rpc(
@@ -249,18 +455,17 @@ class NativeVideoIntent:
     def resume_native_episode(self, lease: str, deadline: float) -> Any:
         """Keep the existing no-library fallback on its admitted current video only."""
         with self.lock:
-            self._require_native_video(lease, "episode", deadline)
-            power = self._power(deadline)
-            if not power.ready or self.record["phase"] != "ready":
+            row = self._require_native_video(lease, "episode", deadline)
+            power = self._power(deadline, admission=row)
+            if not power.ready or row["phase"] != "ready":
                 reject("power_not_ready")
             actual = self._native_hash(deadline)
-            if actual is None or actual != self.record["baseline"]:
+            if actual is None or actual != row["baseline"]:
                 reject("native_owner_changed")
-            self._before_video_open(deadline)
+            self._before_video_open(deadline, admission=row)
             if self._native_hash(deadline) != actual:
                 reject("native_owner_changed")
-            self.record["phase"] = "opening"
-            self._save()
+            self._promote_native_video(row, [])
             return self.raw_rpc(
                 "Player.PlayPause", {"playerid": 1, "play": True}, deadline
             )
@@ -380,6 +585,11 @@ class NativeVideoEndpoints:
             hashes=[digest(files[0]["file"])],
             current=current,
             deadline=deadline,
+            guinea_ids=list(
+                dict.fromkeys(
+                    item["file"].removeprefix(GUINEA_PREFIX) for item in files
+                )
+            ),
         )
         return {
             "ok": True,

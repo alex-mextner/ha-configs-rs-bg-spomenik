@@ -55,6 +55,8 @@ class GalleryVideoHandoffTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="gallery-video-")
         self.addCleanup(self.temporary.cleanup)
         self.native, self.power = PictureNative(), Power()
+        self.gallery_request = str(uuid4())
+        self.power.gallery_request = lambda _deadline: self.gallery_request
         self.power.value = replace(
             self.power.value, display_on=True, kodi_on=True, last_on=True
         )
@@ -92,6 +94,13 @@ class GalleryVideoHandoffTests(unittest.TestCase):
             cast.reject("native_owner_changed")
         self.native.rpc("Player.Stop", {"playerid": 2}, deadline)
 
+    def begin_gallery(self, invoke=None) -> Any:
+        return self.coordinator.gallery_begin(
+            invoke or (lambda: None),
+            request_id=self.gallery_request,
+            deadline=self.deadline,
+        )
+
     def gallery_open(self, epoch, *, invoke=None) -> None:
         def validate() -> None:
             if epoch != self.epoch:
@@ -109,6 +118,7 @@ class GalleryVideoHandoffTests(unittest.TestCase):
             ),
             opening=True,
             deadline=self.deadline,
+            expected_power_revision=self.power.value.revision,
         )
 
     def cast_open(self, lease) -> None:
@@ -391,7 +401,7 @@ class GalleryVideoHandoffTests(unittest.TestCase):
             cast.reject("gallery_busy")
 
         with self.assertRaisesRegex(cast.CastRejected, "gallery_busy"):
-            self.coordinator.gallery_begin(rejected)
+            self.begin_gallery(rejected)
         self.assertTrue(self.coordinator.current(self.request, lease, self.deadline))
         self.assertEqual(self.native.actors(), [])
 
@@ -433,6 +443,8 @@ class ActualGalleryFireplaceTests(unittest.TestCase):
         self.fixture = real_fixture.RealFireplacePhoneTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.tearDown)
+        self.gallery_request = str(uuid4())
+        self.fixture.power.gallery_request = lambda _deadline: self.gallery_request
         self.native = RotationPictureNative()
         self.fixture.kodi = self.native
         self.fixture.endpoints.rpc = self.native.rpc
@@ -456,8 +468,13 @@ class ActualGalleryFireplaceTests(unittest.TestCase):
             cast.reject("native_owner_changed")
         self.native.rpc("Player.Stop", {"playerid": 2}, deadline)
 
+    def begin_gallery(self) -> None:
+        self.fixture.binding.gallery_begin(
+            lambda: None, request_id=self.gallery_request, deadline=self.deadline
+        )
+
     def show_gallery(self) -> None:
-        self.fixture.binding.gallery_begin(lambda: None)
+        self.begin_gallery()
         self.fixture.binding.gallery_actor(
             lambda: None,
             lambda: self.native.rpc(
@@ -465,6 +482,7 @@ class ActualGalleryFireplaceTests(unittest.TestCase):
             ),
             opening=True,
             deadline=self.deadline,
+            expected_power_revision=self.fixture.power.value.revision,
         )
 
     def test_real_fireplace_gallery_fireplace_keeps_repeat_receipt(self) -> None:
@@ -516,7 +534,10 @@ class ActualGalleryFireplaceTests(unittest.TestCase):
             fence_pending_video=self.fence,
             yield_to_video=lambda _deadline: None,
         )
-        fixture.binding.gallery_begin(lambda: None)
+        fixture.power.gallery_request = lambda _deadline: self.gallery_request
+        fixture.binding.gallery_begin(
+            lambda: None, request_id=self.gallery_request, deadline=self.deadline
+        )
         self.assertFalse(fixture.binding.enabled())
         self.assertTrue(fixture.binding.coordinated())
         self.assertEqual(fixture.native.calls, [])
@@ -524,3 +545,27 @@ class ActualGalleryFireplaceTests(unittest.TestCase):
         fixture.binding.fireplace({"action": "start", "request_id": "new-video"})
         self.assertEqual(fixture.binding.coordinator.record["owner"], "fireplace")
         self.assertEqual(self.epoch, 1)
+
+    def _assert_preparation_retains_fireplace(self, begin) -> None:
+        self.fixture.start_fireplace("retained-active")
+        controller = self.fixture.fireplace()
+        self.fixture.deliver_event(
+            controller, self.fixture.native_event(controller, "started")
+        )
+        begin()
+        ended = self.fixture.native_event(controller, "ended")
+        self.native.file, self.native.speed = None, 0
+        self.fixture.deliver_event(controller, ended)
+        self.assertEqual(controller.status()["source_id"], "local-1")
+        self.assertEqual(sum(row[0] == "Player.Open" for row in self.native.calls), 2)
+        self.assertFalse(any(row[0] == "Player.Stop" for row in self.native.calls))
+
+    def test_gallery_preparation_keeps_real_fireplace_natural_advance(self) -> None:
+        self._assert_preparation_retains_fireplace(self.begin_gallery)
+
+    def test_native_preparation_keeps_real_fireplace_natural_advance(self) -> None:
+        self._assert_preparation_retains_fireplace(
+            lambda: self.fixture.binding.native_video.command(
+                {"action": "begin", "kind": "local"}
+            )
+        )
