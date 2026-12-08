@@ -439,6 +439,7 @@ class PhotoGallery:
                 msg = "gallery_busy"
                 raise GalleryError(msg)
             self.journal.cancel_pending()
+            self.video_epoch = str(uuid4())
             self.reconcile_wake.set()
             self.accepted[request_id] = (self.video_epoch, now + PREPARED_LEASE_SECONDS)
         return {"ok": True, "request_id": request_id}

@@ -369,6 +369,38 @@ class Preparation(unittest.TestCase):
         self.assertEqual(result["error"], "gallery_superseded")
         self.rpc.assert_not_called()
 
+    def test_new_gallery_begin_fences_old_preparation_before_any_new_download(
+        self,
+    ) -> None:
+        with patch.object(
+            self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
+        ):
+            self.command({"action": "prepare", "request_id": "older-gallery"})
+        self.assertTrue(
+            self.service.command({"action": "begin", "request_id": "newer-gallery"})[
+                "ok"
+            ]
+        )
+        result = self.command({"action": "open", "request_id": "older-gallery"})
+        self.assertEqual(result["error"], "gallery_superseded")
+        self.rpc.assert_not_called()
+
+    def test_new_gallery_begin_preserves_already_confirmed_picture(self) -> None:
+        native = self.delayed_picture("confirmed")
+        self.command({"action": "open", "request_id": "confirmed"})
+        native.appear()
+        self.assertTrue(
+            self.command({"action": "status", "request_id": "confirmed"})["active"]
+        )
+        self.assertTrue(
+            self.service.command({"action": "begin", "request_id": "replacement"})["ok"]
+        )
+        self.assertTrue(
+            self.command({"action": "status", "request_id": "confirmed"})["active"]
+        )
+        self.assertNotIn("Player.Stop", native.calls)
+        self.assertFalse(self.service.journal.records["confirmed"]["cancelled"])
+
     def test_newer_video_fences_a_gallery_queued_before_preparation(self) -> None:
         self.service.command({"action": "begin", "request_id": "queued"})
         self.service.fence_pending_video()
