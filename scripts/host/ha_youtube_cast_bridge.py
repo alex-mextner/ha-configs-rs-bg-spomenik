@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from ha_host_airplay import AirplayBridge
 from ha_host_media_intent import REQUEST_ID, MediaIntentCoordinator, MediaNotDispatched
+from ha_host_native_video import NativeVideoEndpoints
 from ha_youtube_cast import CastRejected, reject
 from ha_youtube_cast_backend import (
     PROTOCOL_VERSION,
@@ -141,6 +142,7 @@ class PhoneBridge:
         self.instance: HostBackend | None = None
         self.coordinator: MediaIntentCoordinator | None = None
         self._gallery_callbacks: dict[str, Callable[..., Any]] | None = None
+        self.native_video = NativeVideoEndpoints(host, self.media)
         self.airplay = AirplayBridge(
             self.media, self.directory / "airplay-sessions.json"
         )
@@ -197,6 +199,9 @@ class PhoneBridge:
         )
         if self._gallery_callbacks is not None:
             coordinator.bind_gallery(**self._gallery_callbacks)
+        picture_handoff = getattr(controller, "bind_picture_handoff", None)
+        if callable(picture_handoff):
+            picture_handoff(coordinator.may_replace_owned_gallery)
         native = GuardedHostBinding(
             self._native_rpc,
             coordinator=coordinator,
@@ -243,6 +248,10 @@ class PhoneBridge:
             self._gallery_callbacks = callbacks
             if self.coordinator is not None:
                 self.coordinator.bind_gallery(**callbacks)
+
+    def gallery_begin(self, invoke: Callable[[], Any]) -> Any:
+        """Accept gallery preparation under the same durable media authority."""
+        return self.media().gallery_begin(invoke)
 
     def gallery_actor(
         self,
@@ -438,6 +447,7 @@ def install_routes(
     host["ROUTES"].update(
         {
             ("POST", "/kodi/fireplace"): binding.fireplace,
+            ("POST", "/kodi/native-video"): binding.native_video.command,
             ("POST", "/kodi/airplay"): binding.airplay.action,
             ("GET", "/kodi/cast/capabilities"): binding.capabilities,
             ("POST", "/kodi/cast"): binding.action,
@@ -447,6 +457,7 @@ def install_routes(
     )
     host["BODY_ROUTES"].update(
         {
+            ("POST", "/kodi/native-video"),
             ("POST", "/kodi/cast"),
             ("POST", "/kodi/cast/event"),
             ("POST", "/kodi/airplay"),

@@ -1306,74 +1306,8 @@ def wait_for_kodi_jsonrpc(timeout: float = 25.0) -> dict[str, Any]:
 
 
 def kodi_play_path(payload: dict[str, Any]) -> dict[str, Any]:
-    """Choose a completed local video and request confirmed Kodi playback."""
-    raw_path = str(payload.get("path") or "").strip()
-    if not raw_path:
-        error_message = "path is required"
-        raise ValueError(error_message)
-
-    root = Path(raw_path).expanduser()
-    if not root.exists():
-        error_message = f"path does not exist: {root}"
-        raise FileNotFoundError(error_message)
-
-    rpc_error = ""
-    matched_torrent: dict[str, Any] | None = None
-    try:
-        completed_candidates, matched_torrent, _ = completed_video_files_for_payload(
-            payload, root
-        )
-    except Exception as exc:  # noqa: BLE001 - allow manual local playback without Transmission RPC.
-        completed_candidates = []
-        rpc_error = repr(exc)
-
-    if matched_torrent is not None:
-        candidates = completed_candidates
-        if not candidates:
-            error_message = (
-                f"no fully downloaded video files are available under {root}"
-            )
-            raise FileNotFoundError(error_message)
-    else:
-        candidates = video_candidates(root)
-
-    media_type = detect_media_type(root, candidates, payload, matched_torrent)
-    selected = choose_video_file_from_candidates(candidates, media_type)
-    _PHONE.cancel_media_intent()
-    sync_result = sync_completed_files_to_kodi({"scan": False})
-    start_result = start_kodi()
-    ready = wait_for_kodi_jsonrpc()
-    scan_dir = str(selected.parent if selected.is_file() else selected)
-    scan_result = kodi_jsonrpc("VideoLibrary.Scan", {"directory": scan_dir}, timeout=3)
-    open_result = kodi_jsonrpc(
-        "Player.Open", {"item": {"file": str(selected)}}, timeout=8
-    )
-    time.sleep(2)
-    players = kodi_jsonrpc("Player.GetActivePlayers", timeout=3)
-    active_players = []
-    body = players.get("body")
-    if isinstance(body, dict):
-        active_players = body.get("result") or []
-    if not active_players:
-        error_message = f"Kodi did not start playback for {selected}: {open_result}"
-        raise RuntimeError(error_message)
-    return {
-        "kodi": "playing",
-        "requested_path": str(root),
-        "selected_file": str(selected),
-        "media_type": media_type,
-        "transmission_rpc_error": rpc_error,
-        "library_sync": {
-            "linked_count": sync_result.get("linked_count"),
-            "known_count": sync_result.get("known_count"),
-            "skipped": sync_result.get("skipped", [])[:3],
-        },
-        "start": start_result,
-        "ready": ready,
-        "scan": scan_result,
-        "open": open_result,
-        "players": players,
-    }
+    """Use the original accepted media lease through local file preparation."""
+    return _PHONE.native_video.play_path(payload)
 
 
 def agent_browser(
@@ -2343,6 +2277,7 @@ _route_response = _fireplace_http.RouteResponse(
 
 _PHONE = _phone_bridge.install_routes(globals())
 _photo_gallery_endpoints.coordinate = _PHONE.gallery_actor
+_photo_gallery_endpoints.coordinate_begin = _PHONE.gallery_begin
 _PHONE.bind_gallery(
     owns_picture_file=_photo_gallery_endpoints.owns_picture_file,
     fence_pending_video=_photo_gallery_endpoints.fence_pending_video,
@@ -2368,6 +2303,7 @@ def main() -> None:
         server = ThreadingHTTPServer((bind, port), Handler)
         _fireplace_endpoints.recover(_audit)
         _audit("listener", outcome="ready", log=str(path))
+        _photo_gallery_endpoints.start_reconciler()
         server.serve_forever()
     except BaseException as exc:
         if isinstance(exc, (KeyboardInterrupt, SystemExit)) and getattr(
@@ -2378,6 +2314,7 @@ def main() -> None:
             outcome, error_class = "failed", type(exc).__name__
         raise
     finally:
+        _photo_gallery_endpoints.close()
         _PHONE.close()
         _fireplace_endpoints.close()
         if server is not None:

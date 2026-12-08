@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ha_host_airplay_intent import AirplayIntent, airplay_request
+from ha_host_native_video import NativeVideoIntent, native_request
 from ha_youtube_cast import DIGEST, CastRejected, CastRequest, reject
 from ha_youtube_cast_backend import (
     adapter_url,
@@ -59,7 +60,7 @@ class MediaNotDispatched(CastRejected):
     """A shared guard rejected an actor before it reached the native transport."""
 
 
-class MediaIntentCoordinator(AirplayIntent):
+class MediaIntentCoordinator(AirplayIntent, NativeVideoIntent):
     """Serialize bridge actors and persist supersession across process restarts."""
 
     state_version = STATE_VERSION
@@ -117,6 +118,50 @@ class MediaIntentCoordinator(AirplayIntent):
         with self.lock:
             self._gallery_callbacks = callbacks
 
+    def _ensure_media_journal(self) -> None:
+        if self.record is None:
+            self.record = {
+                "version": STATE_VERSION,
+                "owner": "none",
+                "lease": str(uuid4()),
+                "request": {},
+                "revision": "unobserved",
+                "baseline": None,
+                "phase": "cancelled",
+                "hashes": [],
+                "ended_hash": None,
+                "deliveries": [],
+            }
+            self._save()
+
+    def gallery_begin(self, invoke: Callable[[], Any]) -> Any:
+        """Accept a gallery before fencing older video preparation, without RPC."""
+        with self.lock:
+            if not self.ready():
+                reject("backend_not_ready")
+            # A durable inert marker keeps coordination enabled even without YouTube.
+            self._ensure_media_journal()
+            result = invoke()
+            self.cancel_media_intent()
+            return result
+
+    def may_replace_owned_gallery(self, request_id: str, deadline: float) -> bool:
+        """Let only an explicit prepared fireplace root reach its guarded Open."""
+        with self.lock:
+            remaining(deadline)
+            if (
+                not self.ready()
+                or not self.record
+                or self.record["owner"] != "fireplace"
+                or self.record["request"]["request_id"] != request_id
+            ):
+                return False
+            power = self._power(deadline)
+            if not power.ready:
+                return False
+            actual = self._owned_gallery_baseline(deadline)
+            return actual is not None and actual == self.record["baseline"]
+
     def gallery_actor(
         self,
         validate: Callable[[], None],
@@ -133,6 +178,8 @@ class MediaIntentCoordinator(AirplayIntent):
             validate()
             remaining(deadline)
             if opening:
+                self._require_video_settlement(deadline)
+                self._ensure_media_journal()
                 self.cancel_media_intent()
             return invoke()
 
@@ -183,12 +230,94 @@ class MediaIntentCoordinator(AirplayIntent):
                 raise
             return gallery
 
+    def _native_video_identity(
+        self, deadline: float, actual: str | None, *, kind: str | None = None
+    ) -> str | None:
+        """Read original mediapath for native plugin and library deliveries."""
+        if actual is None:
+            return None
+        item = self.raw_rpc(
+            "Player.GetItem", {"playerid": 1, "properties": ["mediapath"]}, deadline
+        )
+        media = item.get("item") if isinstance(item, dict) else None
+        path = media.get("mediapath") if isinstance(media, dict) else None
+        if not isinstance(path, str) or not path:
+            reject("native_video_identity_unavailable")
+        if (
+            kind == "episode"
+            and media.get("type") == "episode"
+            and type(media.get("id")) is int
+        ):
+            return digest(f"episode:{media['id']}:{path}")
+        return digest(path)
+
+    def _observe_native_deliveries(self, identities: dict[str, str | None]) -> None:
+        changed = False
+        for row in self._deliveries():
+            if row["owner"] != "native" or row["phase"] in {"stopped", "ended"}:
+                continue
+            request = row["request"]
+            actual = identities[request["kind"]]
+            if (
+                request["prior_hash"] is not None
+                and actual != request["prior_hash"]
+                and not request["departed"]
+            ):
+                request["departed"] = True
+                changed = True
+            identified = actual in row["hashes"] and (
+                actual != request["prior_hash"] or request["departed"]
+            )
+            if identified and not row["matched"]:
+                row.update(matched=True, phase="observed")
+                changed = True
+            elif row["matched"] and actual not in row["hashes"]:
+                row["phase"] = "stopped"
+                changed = True
+        if changed:
+            self._save()
+
+    def _require_video_settlement(self, deadline: float) -> None:
+        """Keep an unobserved video Open pending even while the player is empty."""
+        if not any(
+            row["phase"] not in {"stopped", "ended"} for row in self._deliveries()
+        ):
+            return
+        try:
+            actual = self._native_hash(deadline)
+        except CastRejected as error:
+            if (
+                str(error) != "native_owner_changed"
+                or self._owned_gallery_baseline(deadline) is None
+            ):
+                raise
+            actual = None
+        self.observe_native_file(actual)
+        kinds = {
+            row["request"]["kind"]
+            for row in self._deliveries()
+            if row["owner"] == "native"
+        }
+        if kinds:
+            self._observe_native_deliveries(
+                {
+                    kind: self._native_video_identity(deadline, actual, kind=kind)
+                    for kind in kinds
+                }
+            )
+        if any(
+            not row["matched"] and row["phase"] not in {"stopped", "ended"}
+            for row in self._deliveries()
+        ):
+            reject("video_open_pending")
+
     def _before_video_open(self, deadline: float) -> None:
         """Yield the admitted picture only after preparation and final actor guards."""
-        gallery = self._owned_gallery_baseline(deadline)
-        if gallery is None:
+        self._require_video_settlement(deadline)
+        if self._gallery_callbacks is None:
             return
-        if gallery != self.record["baseline"]:
+        gallery = self._owned_gallery_baseline(deadline)
+        if gallery is not None and gallery != self.record["baseline"]:
             reject("native_owner_changed")
         pending = [
             row
@@ -198,7 +327,10 @@ class MediaIntentCoordinator(AirplayIntent):
         ]
         if len(pending) >= MAX_DELIVERIES:
             reject("unsettled_delivery_limit")
+        # An unobserved picture Open can still be queued after an empty read.
         self._gallery_callbacks[2](deadline)
+        if gallery is None:
+            return
         if self._native_hash(deadline) is not None:
             reject("native_owner_changed")
         self.record["baseline"] = None
@@ -226,7 +358,7 @@ class MediaIntentCoordinator(AirplayIntent):
             reject("media_state_invalid")
         canonical_uuid(value["lease"])
         revision(value["revision"])
-        if value["owner"] not in {"cast", "fireplace", "airplay", "none"}:
+        if value["owner"] not in {"cast", "fireplace", "airplay", "native", "none"}:
             reject("media_state_invalid")
         if value["phase"] not in {
             "reserved",
@@ -260,6 +392,10 @@ class MediaIntentCoordinator(AirplayIntent):
             validate_request(CastRequest(**request))
         elif owner == "airplay":
             airplay_request(**request)
+        elif owner == "native":
+            if set(request) != {"kind"}:
+                reject("media_state_invalid")
+            native_request(request["kind"])
         elif owner == "fireplace" and (
             set(request) != {"request_id"}
             or not REQUEST_ID.fullmatch(request["request_id"])
@@ -308,12 +444,29 @@ class MediaIntentCoordinator(AirplayIntent):
             seen.add(row["lease"])
 
     @staticmethod
+    def _validate_native_delivery_request(request: dict[str, Any]) -> None:
+        """Validate native origin evidence independently of delivery ownership."""
+        if (
+            set(request) != {"kind", "prior_hash", "departed"}
+            or type(request["departed"]) is not bool
+        ):
+            reject("media_state_invalid")
+        native_request(request["kind"])
+        prior = request["prior_hash"]
+        if prior is not None and (
+            not isinstance(prior, str) or not DIGEST.fullmatch(prior)
+        ):
+            reject("media_state_invalid")
+
+    @staticmethod
     def _validate_delivery_request(row: dict[str, Any]) -> None:
         """Require generation and explicit intent identity for fireplace deliveries."""
         if row["owner"] == "cast":
             validate_request(CastRequest(**row["request"]))
         elif row["owner"] == "airplay":
             airplay_request(**row["request"])
+        elif row["owner"] == "native":
+            MediaIntentCoordinator._validate_native_delivery_request(row["request"])
         elif row["owner"] == "fireplace":
             request = row["request"]
             if set(request) != {"request_id", "intent_id"} or any(
@@ -404,6 +557,27 @@ class MediaIntentCoordinator(AirplayIntent):
             reject("power_not_ready")
         return power
 
+    @staticmethod
+    def _observe_delivery_file(row: dict[str, Any], actual: str | None) -> bool:
+        """Apply one witnessed origin; an unseen Open never settles on absence."""
+        # Native deliveries use mediapath and a same-file departure guard.
+        if row["owner"] == "native" or row["phase"] in {"stopped", "ended"}:
+            return False
+        changed = False
+        if actual in row["hashes"]:
+            if not row["matched"]:
+                row["matched"] = True
+                changed = True
+            if row["phase"] == "opening":
+                row["phase"] = "observed"
+                changed = True
+        elif row["matched"]:
+            # A previously playing file is now absent or replaced. An
+            # unobserved Open remains uncertain, even across power changes.
+            row["phase"] = "stopped"
+            changed = True
+        return changed
+
     def observe_native_file(self, actual: str | None) -> None:
         """Settle only previously witnessed exact native deliveries."""
         with self.lock:
@@ -411,19 +585,7 @@ class MediaIntentCoordinator(AirplayIntent):
                 return
             changed = False
             for row in self._deliveries():
-                if row["phase"] in {"stopped", "ended"}:
-                    continue
-                if actual in row["hashes"]:
-                    if not row["matched"]:
-                        row["matched"] = True
-                        changed = True
-                    if row["phase"] == "opening":
-                        row["phase"] = "observed"
-                        changed = True
-                elif row["matched"]:
-                    # A previously playing file is now absent or replaced. An
-                    # unobserved Open remains uncertain, even across power changes.
-                    row["phase"] = "stopped"
+                if self._observe_delivery_file(row, actual):
                     changed = True
             if changed:
                 self._save()
@@ -788,7 +950,7 @@ class MediaIntentCoordinator(AirplayIntent):
         with self.lock:
             if not self.valid:
                 reject("backend_not_ready")
-            if self.record and self.record["owner"] in {"cast", "airplay"}:
+            if self.record and self.record["owner"] in {"cast", "airplay", "native"}:
                 if self.record["owner"] == "cast":
                     previous = CastRequest(**self.record["request"])
                 self.record.update(owner="none", phase="cancelled", ended_hash=None)

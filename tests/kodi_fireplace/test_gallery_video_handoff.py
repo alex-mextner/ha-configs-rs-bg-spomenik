@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import test_phone_bridge as bridge_fixture
+import test_phone_real_fireplace as real_fixture
 from test_airplay_coordinator import SESSION, URL, AirplayNative
 from test_phone_coordinator import Power, backend, cast, intent
 
@@ -84,6 +86,8 @@ class GalleryVideoHandoffTests(unittest.TestCase):
         self.epoch += 1
 
     def yield_gallery(self, deadline) -> None:
+        if self.native.picture is None:
+            return
         if self.native.picture not in self.files:
             cast.reject("native_owner_changed")
         self.native.rpc("Player.Stop", {"playerid": 2}, deadline)
@@ -361,3 +365,162 @@ class GalleryVideoHandoffTests(unittest.TestCase):
             [method for method, _ in self.native.actors()],
             ["Player.Stop", "Player.Open", "Player.Open"],
         )
+
+    def test_pending_unobserved_picture_blocks_video_without_active_picture(
+        self,
+    ) -> None:
+        self.native.picture = None
+        lease = self.coordinator.claim(self.request, self.deadline)
+
+        def pending(_deadline) -> None:
+            cast.reject("gallery_open_pending")
+
+        self.coordinator.bind_gallery(
+            owns_picture_file=lambda file: file in self.files,
+            fence_pending_video=self.fence,
+            yield_to_video=pending,
+        )
+        with self.assertRaisesRegex(cast.CastRejected, "gallery_open_pending"):
+            self.cast_open(lease)
+        self.assertEqual(self.native.actors(), [])
+
+    def test_rejected_gallery_begin_preserves_preparing_video(self) -> None:
+        lease = self.coordinator.claim(self.request, self.deadline)
+
+        def rejected() -> None:
+            cast.reject("gallery_busy")
+
+        with self.assertRaisesRegex(cast.CastRejected, "gallery_busy"):
+            self.coordinator.gallery_begin(rejected)
+        self.assertTrue(self.coordinator.current(self.request, lease, self.deadline))
+        self.assertEqual(self.native.actors(), [])
+
+
+class RotationPictureNative(real_fixture.Kodi):
+    """Add picture playback to the complete rotation/repeat fixture."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.picture = None
+
+    def rpc(self, method, params, deadline) -> Any:
+        if method == "Player.GetActivePlayers" and self.picture is not None:
+            self.calls.append((method, params))
+            return [{"type": "picture", "playerid": 2}]
+        if method == "Player.GetItem" and params["playerid"] == 2:
+            self.calls.append((method, params))
+            return {"item": {"file": self.picture}}
+        if method == "Player.Stop" and params["playerid"] == 2:
+            self.calls.append((method, params))
+            self.picture = None
+            return "OK"
+        if method == "Player.Open" and "path" in params["item"]:
+            self.calls.append((method, params))
+            self.picture = params["item"]["path"] + "/one.jpg"
+            self.file = None
+            self.speed = 0
+            return "OK"
+        result = super().rpc(method, params, deadline)
+        if method == "Player.Open":
+            self.picture = None
+        return result
+
+
+class ActualGalleryFireplaceTests(unittest.TestCase):
+    """Exercise real rotation receipt recovery through the production bridge."""
+
+    def setUp(self) -> None:
+        self.fixture = real_fixture.RealFireplacePhoneTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.tearDown)
+        self.native = RotationPictureNative()
+        self.fixture.kodi = self.native
+        self.fixture.endpoints.rpc = self.native.rpc
+        self.fixture.binding.raw_rpc = self.native.rpc
+        self.epoch = 0
+        self.file = "/verified/gallery/one.jpg"
+        self.fixture.binding.bind_gallery(
+            owns_picture_file=lambda file: file == self.file,
+            fence_pending_video=self.fence,
+            yield_to_video=self.yield_gallery,
+        )
+        self.deadline = time.monotonic() + 10
+
+    def fence(self) -> None:
+        self.epoch += 1
+
+    def yield_gallery(self, deadline) -> None:
+        if self.native.picture is None:
+            return
+        if self.native.picture != self.file:
+            cast.reject("native_owner_changed")
+        self.native.rpc("Player.Stop", {"playerid": 2}, deadline)
+
+    def show_gallery(self) -> None:
+        self.fixture.binding.gallery_begin(lambda: None)
+        self.fixture.binding.gallery_actor(
+            lambda: None,
+            lambda: self.native.rpc(
+                "Player.Open", {"item": {"path": "/verified/gallery"}}, self.deadline
+            ),
+            opening=True,
+            deadline=self.deadline,
+        )
+
+    def test_real_fireplace_gallery_fireplace_keeps_repeat_receipt(self) -> None:
+        first = self.fixture.start_fireplace("before-gallery")
+        self.assertEqual(first["state"], "playing")
+        self.show_gallery()
+        self.native.calls.clear()
+        second = self.fixture.start_fireplace("after-gallery")
+        self.assertEqual(second["state"], "playing")
+        self.assertNotEqual(first["source_id"], second["source_id"])
+        self.assertEqual(self.native.repeat, "off")
+        self.assertEqual(
+            [row for row in self.native.calls if row[0] == "Player.Stop"],
+            [("Player.Stop", {"playerid": 2})],
+        )
+        self.assertEqual(sum(row[0] == "Player.Open" for row in self.native.calls), 1)
+
+    def test_real_fireplace_prepare_failure_preserves_current_picture(self) -> None:
+        self.fixture.start_fireplace("before-gallery")
+        self.show_gallery()
+        self.native.calls.clear()
+
+        def unavailable(_source, _deadline) -> None:
+            message = "fixture preparation unavailable"
+            raise real_fixture.rotation_fixture.fireplace.SourceUnavailable(message)
+
+        self.fixture.fireplace()._resolver = unavailable
+        with self.assertRaises(real_fixture.rotation_fixture.fireplace.FireplaceError):
+            self.fixture.start_fireplace("unavailable-video")
+        self.assertEqual(self.native.picture, self.file)
+        self.assertFalse(
+            any(row[0] in {"Player.Open", "Player.Stop"} for row in self.native.calls)
+        )
+
+    def test_gallery_begin_enables_coordination_with_youtube_disabled(self) -> None:
+        fixture = bridge_fixture.PhoneBridgeTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.configure()
+        bridge_fixture.write_private_json(
+            fixture.directory / "youtube-cast-host.json",
+            {"version": 1, "enabled": False},
+        )
+        fixture.power.value = replace(
+            fixture.power.value, display_on=True, kodi_on=True, last_on=True
+        )
+        fixture.binding.bind_gallery(
+            owns_picture_file=lambda _file: False,
+            fence_pending_video=self.fence,
+            yield_to_video=lambda _deadline: None,
+        )
+        fixture.binding.gallery_begin(lambda: None)
+        self.assertFalse(fixture.binding.enabled())
+        self.assertTrue(fixture.binding.coordinated())
+        self.assertEqual(fixture.native.calls, [])
+        self.assertEqual(fixture.power.calls, [])
+        fixture.binding.fireplace({"action": "start", "request_id": "new-video"})
+        self.assertEqual(fixture.binding.coordinator.record["owner"], "fireplace")
+        self.assertEqual(self.epoch, 1)

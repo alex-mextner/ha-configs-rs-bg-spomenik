@@ -11,9 +11,9 @@ Opens are reconciled periodically until their exact slideshow appears and is
 stopped, or Kodi process absence is positively confirmed. No polling runs without
 an unfinished cancellation. Unsettled dispatches retain their cache and block a
 new video Open; a confirmed Kodi shutdown resolves an otherwise unknown outcome.
-A short host admission records video intent
-before waiting in the launch queue; late preparation cannot revive a gallery
-request superseded by a newer video request.
+A short host admission records each new gallery request before it enters the
+launch queue. A newer accepted gallery or video request fences older preparation;
+late preparation cannot silently restore the earlier mode.
 The existing paired projector/Kodi start action handles power. Manual power-off
 cancels pending playback. Stop does not undo a power-on already sent; use the
 existing projector power control to switch the room off. Launch writes intent immediately; a serialized worker skips superseded or
@@ -54,8 +54,14 @@ exact current picture before a control command. Kodi's standard
 playerid, without an expected item or compare-and-swap condition. A completely
 independent Kodi picture takeover between the observation and command cannot be
 excluded atomically. The host media-intent coordinator retains video ownership and provides the shared
-actor boundary for explicit video admission and gallery mutations. New video intent invalidates older prepared galleries, while a validated gallery Open fences older video preparation. No other managed picture producer exists
-in the current household configuration.
+actor boundary for explicit video admission and gallery mutations. Gallery
+admission fences older video preparation, and new video intent invalidates older
+prepared galleries. Before a physical switch, unresolved managed Open deliveries
+must settle; cancellation alone is not proof that Kodi has executed its queue.
+The existing local-file, guinea-pig playlist and episode launchers retain one
+accepted video lease across lookup, preparation and power waits. Their final
+native action checks that same lease and the current power intent. No other
+managed picture producer exists in the current household configuration.
 
 ## Deployment and verification
 
@@ -64,9 +70,13 @@ confirmed from their systemd units. Immich is the separate photo-service host.
 The private local directory requires a shared filesystem and UID between bridge
 and Kodi; a remote Kodi host is not supported by this local-path deployment.
 
-Install the sibling host module and only the scoped bridge import/route changes,
-preserving other live edits. Restart ha-host-actions.service. Install the HA
-package, check configuration and use supported reload services without HA restart.
+Install the gallery and native-video sibling modules together with the scoped
+coordinator, bridge, fireplace and host-entrypoint changes, preserving other live
+edits. Publish the entrypoint after its dependencies, then restart
+ha-host-actions.service. Install the gallery package and the changed existing
+caller packages. Update only the preimage-checked guinea-pig block in scripts.yaml;
+preserve every other live script. Check configuration and use supported reload
+services without HA restart.
 Add UI actions beside fireplace/guinea pigs via Lovelace API. Preserve the existing
 Yandex inclusion list through its supported options flow; YAML names alone do
 not expose new scripts. The gallery entity explicitly maps Yandex turn_off to
