@@ -4,7 +4,9 @@ Launch `script.family_photos_projector` (Фотографии на проект�
 and stop use `script.projector_gallery_next`, `script.projector_gallery_previous`,
 and `script.projector_gallery_stop`. Stop also cancels pending launch; bounded preparation may finish without
 starting devices. An already dispatched Open is reconciled after its reply and
-only the cancelled session is stopped.
+only the cancelled session is stopped. A short host admission records video intent
+before waiting in the launch queue; late preparation cannot revive a gallery
+request superseded by a newer video request.
 The existing paired projector/Kodi start action handles power. Manual power-off
 cancels pending playback. Stop does not undo a power-on already sent; use the
 existing projector power control to switch the room off. Launch writes intent immediately; a serialized worker skips superseded or
@@ -20,13 +22,11 @@ dates are never authoritative. Every search page applies the cutoff and every
 candidate must independently pass original-file EXIF verification. Undated,
 older, future, hidden, archived and trashed files are omitted. Apple and DJI
 date spellings work; absent OffsetTimeOriginal means Belgrade wall time.
-EXIF beyond the first 1 MiB is omitted, including affected HEIF files.
+Only the primary JPEG APP1 Exif directory is authoritative. Thumbnail TIFF blocks are ignored; non-JPEG formats and EXIF beyond the first 1 MiB are omitted.
 
 ## Private configuration and cache
 
-Host bridge POST /kodi/photo-gallery accepts only prepare/status, the existing
-host token, and a correlated request ID. It cannot power devices or change the
-cutoff. Install photo-gallery.json mode 0600 in ~/.config/ha-host-actions with
+Host bridge POST /kodi/photo-gallery accepts admission, preparation, observation and scoped picture actors with the existing host token and a correlated request ID. Playback paths come only from the verified server manifest. The endpoint cannot power devices, start Kodi or change the cutoff. Install photo-gallery.json mode 0600 in ~/.config/ha-host-actions with
 sources: [{url, api_key}], one per owner, at most two. URLs must use a numeric
 IP address; source resolution never invokes DNS. Dedicated Immich keys need
 asset.read, asset.view and asset.download. Secrets never reach Kodi or frontend.
@@ -35,8 +35,7 @@ The existing Immich Kiosk and its album remain independent.
 Preparation considers at most 10 pages of 200 candidates per owner, returns up
 to 60 randomized verified JPEG previews, and allows 75 seconds with 6-second
 network timeouts. Original prefixes are capped at 1 MiB, previews at 4 MiB,
-and the private cache at 128 MiB. Finished owned generations are removed;
-active or uncertain playback is preserved. Empty sources never reuse old cache.
+and the private cache at 128 MiB. Prepared generations have a ten-minute lease covering physical startup and confirmation. Expired owned generations are removed only after actual process absence or native playback observation; active or uncertain playback is preserved. Empty sources never reuse old cache.
 Directories use 0700; files use 0600. Status checks Kodi's actual picture path
 against the exact immutable session manifest before next/previous/stop.
 
@@ -47,8 +46,8 @@ exact current picture before a control command. Kodi's standard
 [Player.Stop API](https://kodi.wiki/view/JSON-RPC_API/v13#Player.Stop) accepts only
 playerid, without an expected item or compare-and-swap condition. A completely
 independent Kodi picture takeover between the observation and command cannot be
-excluded atomically. The existing host media-intent coordinator is video-only;
-it is not presented as a picture lock. No other managed picture producer exists
+excluded atomically. The host media-intent coordinator retains video ownership and provides the shared
+actor boundary for explicit video admission and gallery mutations. New video intent invalidates older prepared galleries, while a validated gallery Open fences older video preparation. No other managed picture producer exists
 in the current household configuration.
 
 ## Deployment and verification

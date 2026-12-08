@@ -34,6 +34,11 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.calls, self.scripts = [], {}
         self.preparing, self.release = asyncio.Event(), asyncio.Event()
         self.intent_written = asyncio.Event()
+        self.stop_intent_written = asyncio.Event()
+        self.power_entered, self.power_release = asyncio.Event(), asyncio.Event()
+        self.power_release.set()
+        self.off_after_power = False
+        self.status_unavailable = False
         self.release.set()
         self.open_entered, self.open_release = asyncio.Event(), asyncio.Event()
         self.status_entered, self.status_release = asyncio.Event(), asyncio.Event()
@@ -60,6 +65,7 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         for domain, service in [
             ("rest_command", "host_projector_photo_gallery"),
             ("rest_command", "host_projector_photo_gallery_status"),
+            ("rest_command", "host_projector_photo_gallery_actor"),
             ("input_text", "set_value"),
             ("script", "projector_start_for_playback"),
             ("script", "turn_off"),
@@ -103,8 +109,9 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         async def run(call: Any) -> Any:
             if stack := script_stack_cv.get():
                 script_stack_cv.set(stack.copy())
-            await script.async_run(dict(call.data), context=call.context)
-            return {} if call.return_response else None
+            result = await script.async_run(dict(call.data), context=call.context)
+            response = result.service_response if result else None
+            return (response or {}) if call.return_response else None
 
         self.hass.services.async_register(
             "script", name, run, supports_response=SupportsResponse.OPTIONAL
@@ -119,6 +126,7 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
             "script.projector_start_for_playback": self.power_on,
             "rest_command.host_projector_photo_gallery": self.photo_request,
             "rest_command.host_projector_photo_gallery_status": self.photo_request,
+            "rest_command.host_projector_photo_gallery_actor": self.photo_actor,
             "kodi.call_method": self.kodi_command,
         }
         result = await handlers.get(action, self.ignore)(data)
@@ -131,8 +139,10 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         entity = data["entity_id"]
         for target in entity if isinstance(entity, list) else [entity]:
             self.hass.states.async_set(target, data["value"])
-            if target == REQUEST and data["value"]:
-                self.intent_written.set()
+            if target == REQUEST:
+                (
+                    self.intent_written if data["value"] else self.stop_intent_written
+                ).set()
 
     async def stop_script(self, data: dict) -> None:
         entity = data["entity_id"]
@@ -140,12 +150,46 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
             await self.scripts[target.removeprefix("script.")].async_stop()
 
     async def power_on(self, _data: dict) -> dict:
-        self.hass.states.async_set(
-            PROJECTOR,
-            "idle",
-            {"power_intent_revision": "epoch:1", "last_power_intent": True},
-        )
+        self.power_entered.set()
+        await self.power_release.wait()
+        if self.hass.states.get(PROJECTOR).state == "off":
+            self.hass.states.async_set(
+                PROJECTOR,
+                "idle",
+                {"power_intent_revision": "epoch:1", "last_power_intent": True},
+            )
+        if self.off_after_power:
+            self.hass.states.async_set(
+                PROJECTOR,
+                "off",
+                {"power_intent_revision": "epoch:2", "last_power_intent": False},
+            )
         return {"ready": True}
+
+    async def photo_actor(self, data: dict) -> dict:
+        request, action = data["gallery_request_id"], data["gallery_action"]
+        if action == "begin":
+            return {"status": 200, "content": {"ok": True, "request_id": request}}
+        if action == "open":
+            command = {"method": "Player.Open", "request_id": request}
+        else:
+            observed = await self.photo_request({"gallery_request_id": request})
+            if not observed["content"]["active"]:
+                return observed
+            command = {
+                "method": "Player.Stop" if action == "stop" else "Player.GoTo",
+                "playerid": 2,
+            }
+            if action != "stop":
+                command["to"] = action
+        self.calls.append(("kodi.call_method", command))
+        await self.kodi_command(command)
+        if action == "open":
+            return {
+                "status": 200,
+                "content": {"ok": True, "dispatched": True, "request_id": request},
+            }
+        return await self.photo_request({"gallery_request_id": request})
 
     async def photo_request(self, data: dict) -> dict:
         request = data["gallery_request_id"]
@@ -165,6 +209,9 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
                     "error": "no_eligible_photos" if not self.available else None,
                 },
             }
+        if self.status_unavailable:
+            error_message = "Status unavailable"
+            raise HomeAssistantError(error_message)
         if self.block_first_status:
             self.block_first_status = False
             self.status_entered.set()
@@ -189,7 +236,7 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
     async def kodi_command(self, data: dict) -> None:
         if data["method"] == "Player.Open":
             self.open_entered.set()
-            request = self.hass.states.get(REQUEST).state
+            request = data.get("request_id", self.hass.states.get(REQUEST).state)
             await self.open_release.wait()
             if self.open_rejected:
                 error_message = "Open rejected before playback"
@@ -206,6 +253,7 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.release.set()
         self.open_release.set()
         self.status_release.set()
+        self.power_release.set()
         for script in self.scripts.values():
             await script.async_stop()
         await self.hass.async_stop()
@@ -349,6 +397,77 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("script.projector_gallery_launch", stopped)
         self.assertNotIn("script.family_photos_projector", stopped)
 
+    async def test_newest_launch_accepts_the_previous_gallery_power_revision(
+        self,
+    ) -> None:
+        self.power_release.clear()
+        first = asyncio.create_task(self.call("family_photos_projector"))
+        await self.power_entered.wait()
+        self.intent_written.clear()
+        newest = asyncio.create_task(self.call("family_photos_projector"))
+        await self.intent_written.wait()
+        self.power_release.set()
+        await asyncio.gather(first, newest)
+        self.assertEqual(
+            [call["method"] for call in self.kodi_calls()], ["Player.Open"]
+        )
+        self.assertEqual(self.playing_request, self.hass.states.get(REQUEST).state)
+
+    async def test_external_off_still_wins_over_queued_gallery_power(self) -> None:
+        self.power_release.clear()
+        self.off_after_power = True
+        first = asyncio.create_task(self.call("family_photos_projector"))
+        await self.power_entered.wait()
+        self.intent_written.clear()
+        newest = asyncio.create_task(self.call("family_photos_projector"))
+        await self.intent_written.wait()
+        self.power_release.set()
+        await asyncio.gather(first, newest)
+        self.assertFalse(self.kodi_calls())
+
+    async def test_unconfirmed_dispatch_survives_failed_replacement_and_can_stop(
+        self,
+    ) -> None:
+        self.status_unavailable = True
+        await self.call("family_photos_projector")
+        original = self.playing_request
+        self.prepare_error = True
+        await self.call("family_photos_projector")
+        self.assertEqual(
+            self.hass.states.get(
+                "input_text.projector_gallery_dispatched_request"
+            ).state,
+            original,
+        )
+        self.status_unavailable = False
+        await self.call("projector_gallery_stop")
+        self.assertFalse(self.active)
+        self.assertEqual(
+            [call["method"] for call in self.kodi_calls()],
+            ["Player.Open", "Player.Stop"],
+        )
+
+    async def test_delayed_old_stop_cannot_terminate_a_newer_launch(self) -> None:
+        await self.call("family_photos_projector")
+        self.block_first_status = True
+        self.status_release.clear()
+        stop = asyncio.create_task(self.call("projector_gallery_stop"))
+        await self.status_entered.wait()
+        self.intent_written.clear()
+        newest = asyncio.create_task(self.call("family_photos_projector"))
+        await self.intent_written.wait()
+        self.assertEqual(
+            [call["method"] for call in self.kodi_calls()], ["Player.Open"]
+        )
+        self.status_release.set()
+        await asyncio.gather(stop, newest)
+        self.assertEqual(
+            [call["method"] for call in self.kodi_calls()],
+            ["Player.Open", "Player.Stop", "Player.Open"],
+        )
+        self.assertTrue(self.active)
+        self.assertEqual(self.playing_request, self.hass.states.get(REQUEST).state)
+
     async def test_bridge_failure_notifies_before_power(self) -> None:
         self.prepare_error = True
         await self.call("family_photos_projector")
@@ -362,9 +481,10 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.open_release.clear()
         launch = asyncio.create_task(self.call("family_photos_projector"))
         await self.open_entered.wait()
-        await self.call("projector_gallery_stop")
+        stop = asyncio.create_task(self.call("projector_gallery_stop"))
+        await self.stop_intent_written.wait()
         self.open_release.set()
-        await launch
+        await asyncio.gather(launch, stop)
         self.assertEqual(
             [data["method"] for data in self.kodi_calls()],
             ["Player.Open", "Player.Stop"],
@@ -376,7 +496,11 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.open_release.clear()
         launch = asyncio.create_task(self.call("family_photos_projector"))
         await self.open_entered.wait()
-        await self.call("projector_gallery_stop")
+        self.hass.states.async_set(
+            PROJECTOR,
+            "off",
+            {"power_intent_revision": "epoch:2", "last_power_intent": False},
+        )
         self.open_release.set()
         await launch
         self.assertEqual(
@@ -390,9 +514,10 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.open_release.clear()
         launch = asyncio.create_task(self.call("family_photos_projector"))
         await self.open_entered.wait()
-        await self.call("projector_gallery_stop")
+        stop = asyncio.create_task(self.call("projector_gallery_stop"))
+        await self.stop_intent_written.wait()
         self.open_release.set()
-        await launch
+        await asyncio.gather(launch, stop)
         self.assertEqual(
             [data["method"] for data in self.kodi_calls()], ["Player.Open"]
         )
@@ -405,13 +530,14 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.status_release.clear()
         next_task = asyncio.create_task(self.call("projector_gallery_next"))
         await self.status_entered.wait()
-        await self.call("projector_gallery_stop")
+        stop = asyncio.create_task(self.call("projector_gallery_stop"))
+        await self.stop_intent_written.wait()
         self.status_release.set()
-        with self.assertRaises(asyncio.CancelledError):
-            await next_task
+        await asyncio.gather(next_task, stop)
         self.assertEqual(self.hass.states.get(REQUEST).state, "")
         self.assertEqual(
-            [data["method"] for data in self.kodi_calls()], ["Player.Stop"]
+            [data["method"] for data in self.kodi_calls()],
+            ["Player.GoTo", "Player.Stop"],
         )
 
     async def test_cancelled_open_with_lost_response_is_reconciled(self) -> None:
@@ -419,9 +545,10 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.open_release.clear()
         launch = asyncio.create_task(self.call("family_photos_projector"))
         await self.open_entered.wait()
-        await self.call("projector_gallery_stop")
+        stop = asyncio.create_task(self.call("projector_gallery_stop"))
+        await self.stop_intent_written.wait()
         self.open_release.set()
-        await launch
+        await asyncio.gather(launch, stop)
         self.assertEqual(
             [data["method"] for data in self.kodi_calls()],
             ["Player.Open", "Player.Stop"],

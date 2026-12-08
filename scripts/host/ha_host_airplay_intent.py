@@ -207,6 +207,16 @@ class AirplayIntent:
         if not self.ready() or not self._airplay_matches(session_id, lease):
             reject("media_intent_changed")
 
+    def _fence_pending_gallery(self) -> None:
+        """Allow subclasses to fence picture admission without native I/O."""
+
+    def _initial_baseline(self, deadline: float, *, running: bool = True) -> str | None:
+        """Default admission keeps the established strict video identity guard."""
+        return self._native_hash(deadline, running=running)
+
+    def _before_video_open(self, deadline: float) -> None:
+        """Allow a handoff after preparation, under shared actor authority."""
+
     def reserve_airplay(self, session_id: str, url: str) -> str:
         """Fence older media immediately, before any background power or native read."""
         request = airplay_request(session_id, url)
@@ -218,6 +228,7 @@ class AirplayIntent:
                 reject("backend_not_ready")
             if self.record and self.record.get("request") == request:
                 reject("airplay_session_replayed")
+            self._fence_pending_gallery()
             previous = None
             if self.record and self.record["owner"] == "cast":
                 previous = CastRequest(**self.record["request"])
@@ -249,7 +260,7 @@ class AirplayIntent:
         power = self._explicit_snapshot(deadline)
         if power.target is False or power.error is not None:
             reject("power_not_ready")
-        baseline = self._native_hash(deadline, running=power.kodi_on)
+        baseline = self._initial_baseline(deadline, running=power.kodi_on)
         with self.lock:
             self._require_airplay(session_id, lease, deadline)
             if self.record["phase"] != "reserved":
@@ -349,6 +360,7 @@ class AirplayIntent:
         if not power.ready:
             reject("power_not_ready")
         self._baseline(power, deadline)
+        self._before_video_open(deadline)
         self.record.update(phase="opening", hashes=[digest(request["url"])])
         self._remember_delivery(
             "airplay", request, lease, power.revision, self.record["hashes"]

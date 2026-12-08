@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -17,6 +18,16 @@ MODULE = Path(__file__).resolve().parents[2] / "scripts/host/ha_host_photo_galle
 spec = importlib.util.spec_from_file_location("photo_gallery", MODULE)
 gallery = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gallery)
+
+
+def jpeg_exif(blob: bytes) -> bytes:
+    payload = b"Exif\0\0" + blob
+    return (
+        b"\xff\xd8\xff\xe1"
+        + struct.pack(">H", len(payload) + 2)
+        + payload
+        + b"\xff\xd9"
+    )
 
 
 def exif(date: str, offset: str = "+02:00", tag: int = 0x9003) -> bytes:
@@ -28,7 +39,7 @@ def exif(date: str, offset: str = "+02:00", tag: int = 0x9003) -> bytes:
     blob += struct.pack("<H", 2)
     blob += struct.pack("<HHII", tag, 2, len(capture), 56)
     blob += struct.pack("<HHII", 0x9011, 2, len(zone), 56 + len(capture)) + b"\0" * 4
-    return b"\xff\xd8\xff\xe1Exif\0\0" + blob + capture + zone
+    return jpeg_exif(blob + capture + zone)
 
 
 class CaptureBoundary(unittest.TestCase):
@@ -54,6 +65,18 @@ class CaptureBoundary(unittest.TestCase):
         self.assertEqual(
             gallery.original_capture_time(exif("2025:10:14 22:00:00", "+00:00")),
             gallery.START,
+        )
+
+    def test_recent_thumbnail_cannot_supply_missing_primary_capture_time(self) -> None:
+        primary = gallery.primary_jpeg_exif(exif("2026:12:07 12:00:00", tag=0x0132))
+        thumbnail = exif("2026:12:07 12:00:00")
+        self.assertIsNone(gallery.original_capture_time(jpeg_exif(primary + thumbnail)))
+
+    def test_non_jpeg_tiff_signature_is_not_primary_metadata(self) -> None:
+        self.assertIsNone(
+            gallery.original_capture_time(
+                b"unrelated container" + exif("2026:12:07 12:00:00")
+            )
         )
 
     def test_modified_time_is_never_capture(self) -> None:
@@ -129,6 +152,14 @@ class Preparation(unittest.TestCase):
         config.chmod(0o600)
         self.asset_id = "00000000-0000-0000-0000-000000000001"
 
+    def command(self, payload: dict) -> dict:
+        if payload.get("action") == "prepare":
+            accepted = self.service.command(
+                {"action": "begin", "request_id": payload["request_id"]}
+            )
+            self.assertTrue(accepted["ok"])
+        return self.service.command(payload)
+
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
@@ -146,7 +177,7 @@ class Preparation(unittest.TestCase):
         old.mkdir(parents=True)
         (old / "0000.jpg").write_bytes(b"old")
         with patch.object(self.service, "_request", return_value=self.response([])):
-            result = self.service.command({"action": "prepare", "request_id": "empty"})
+            result = self.command({"action": "prepare", "request_id": "empty"})
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"], "no_eligible_photos")
         self.assertNotIn("directory", result)
@@ -156,7 +187,7 @@ class Preparation(unittest.TestCase):
         with patch.object(
             self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
         ) as api:
-            result = self.service.command({"action": "prepare", "request_id": "valid"})
+            result = self.command({"action": "prepare", "request_id": "valid"})
         self.assertTrue(result["ok"])
         self.assertEqual(result["count"], 1)
         self.assertEqual(
@@ -181,7 +212,7 @@ class Preparation(unittest.TestCase):
                 exif("2021:02:19 12:00:00"),
             ],
         ) as api:
-            result = self.service.command({"action": "prepare", "request_id": "old"})
+            result = self.command({"action": "prepare", "request_id": "old"})
         self.assertFalse(result["ok"])
         self.assertEqual(api.call_count, 2)
         self.assertFalse((self.service.root / "old").exists())
@@ -195,9 +226,7 @@ class Preparation(unittest.TestCase):
                 b"image with no original capture time",
             ],
         ):
-            result = self.service.command(
-                {"action": "prepare", "request_id": "undated"}
-            )
+            result = self.command({"action": "prepare", "request_id": "undated"})
         self.assertFalse(result["ok"])
 
     def test_every_page_has_cutoff_and_actual_capture_check(self) -> None:
@@ -215,11 +244,115 @@ class Preparation(unittest.TestCase):
         for call in api.call_args_list:
             self.assertEqual(call.args[2]["takenAfter"], gallery.START_UTC)
 
+    def test_download_failure_is_not_reported_as_missing_photos(self) -> None:
+        with patch.object(
+            self.service,
+            "_request",
+            side_effect=[
+                self.response([self.asset()]),
+                gallery.GalleryError("photo_service_unavailable"),
+            ],
+        ):
+            result = self.command(
+                {"action": "prepare", "request_id": "failed-download"}
+            )
+        self.assertEqual(result["error"], "photo_verification_unavailable")
+
+    def test_prepared_generation_is_leased_while_projector_wakes(self) -> None:
+        with patch.object(
+            self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
+        ):
+            prepared = self.command(
+                {"action": "prepare", "request_id": "waiting-for-power"}
+            )
+        self.service._cleanup_completed()
+        self.assertTrue(Path(prepared["directory"]).exists())
+
+    def test_rogue_or_unknown_kodi_does_not_authorize_cache_deletion(self) -> None:
+        folder = self.service.root / "uncertain"
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(
+            json.dumps({"request_id": "uncertain", "start": gallery.START.isoformat()})
+        )
+        self.service.running = lambda: True
+        self.rpc.side_effect = http.client.IncompleteRead(b"private")
+        self.service._cleanup_completed()
+        self.assertTrue(folder.exists())
+
+    def test_new_video_intent_invalidates_old_prepared_gallery(self) -> None:
+        with patch.object(
+            self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
+        ):
+            self.command({"action": "prepare", "request_id": "old-intent"})
+        self.service.fence_pending_video()
+        result = self.command({"action": "open", "request_id": "old-intent"})
+        self.assertEqual(result["error"], "gallery_superseded")
+        self.rpc.assert_not_called()
+
+    def test_newer_video_fences_a_gallery_queued_before_preparation(self) -> None:
+        self.service.command({"action": "begin", "request_id": "queued"})
+        self.service.fence_pending_video()
+        with patch.object(self.service, "_request") as source:
+            result = self.service.command({"action": "prepare", "request_id": "queued"})
+        self.assertEqual(result["error"], "gallery_superseded")
+        source.assert_not_called()
+        self.rpc.assert_not_called()
+
+    def test_preparation_without_accepted_intent_fails_closed(self) -> None:
+        result = self.service.command({"action": "prepare", "request_id": "unknown"})
+        self.assertEqual(result["error"], "gallery_superseded")
+        self.rpc.assert_not_called()
+
+    def test_own_delayed_stop_finishes_before_new_native_open(self) -> None:
+        for name in ("first", "second"):
+            with patch.object(
+                self.service,
+                "_request",
+                side_effect=self.responses("2025:10:15 00:00:00"),
+            ):
+                self.command({"action": "prepare", "request_id": name})
+        entered, release = threading.Event(), threading.Event()
+        active = ["first"]
+        mutations = []
+
+        def rpc(method: str, params: dict, **_kwargs: Any) -> dict:
+            result = None
+            if method == "Player.GetActivePlayers":
+                result = [{"type": "picture", "playerid": 2}] if active else []
+            elif method == "Player.GetItem":
+                entered.set()
+                if not release.wait(2):
+                    raise TimeoutError
+                result = {
+                    "item": {"file": str(self.service.root / active[0] / "0000.jpg")}
+                }
+            elif method == "Player.Stop":
+                mutations.append("stop")
+                active.clear()
+            elif method == "Player.Open":
+                mutations.append("open")
+                active[:] = [Path(params["item"]["path"]).name]
+            return {"ok": True, "body": {"result": result}}
+
+        self.rpc.side_effect = rpc
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            stop = pool.submit(
+                self.service.command, {"action": "stop", "request_id": "first"}
+            )
+            self.assertTrue(entered.wait(2))
+            opened = pool.submit(
+                self.service.command, {"action": "open", "request_id": "second"}
+            )
+            self.assertFalse(opened.done())
+            release.set()
+            self.assertTrue(stop.result(timeout=2)["ok"])
+            self.assertTrue(opened.result(timeout=2)["ok"])
+        self.assertEqual(mutations, ["stop", "open"])
+        self.assertEqual(active, ["second"])
+
     def test_bad_pagination_is_rejected(self) -> None:
         with patch.object(self.service, "_request", return_value=self.response([], 1)):
-            result = self.service.command(
-                {"action": "prepare", "request_id": "bad-page"}
-            )
+            result = self.command({"action": "prepare", "request_id": "bad-page"})
         self.assertEqual(result["error"], "photo_catalog_invalid")
 
     def test_video_hidden_archived_and_trash_not_candidates(self) -> None:
@@ -240,7 +373,7 @@ class Preparation(unittest.TestCase):
 
     def test_private_configuration_required(self) -> None:
         (self.root / "photo-gallery.json").chmod(0o644)
-        result = self.service.command({"action": "prepare", "request_id": "perms"})
+        result = self.command({"action": "prepare", "request_id": "perms"})
         self.assertEqual(result["error"], "gallery_configuration_permissions")
 
     def test_invalid_request_id_and_action_rejected(self) -> None:
@@ -250,7 +383,7 @@ class Preparation(unittest.TestCase):
             {"action": "prepare", "request_id": "ok", "cutoff": "1900"},
         ]:
             with self.assertRaises(ValueError):
-                self.service.command(payload)
+                self.command(payload)
 
     def test_finished_cache_is_removed_but_unknown_and_active_are_preserved(
         self,
@@ -258,9 +391,7 @@ class Preparation(unittest.TestCase):
         with patch.object(
             self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
         ):
-            prepared = self.service.command(
-                {"action": "prepare", "request_id": "owned"}
-            )
+            prepared = self.command({"action": "prepare", "request_id": "owned"})
         folder = Path(prepared["directory"])
         self.service.running = lambda: True
         self.rpc.return_value = {"ok": False}
@@ -276,18 +407,23 @@ class Preparation(unittest.TestCase):
         self.service._cleanup_completed()
         self.assertTrue(folder.exists())
         self.service.running = lambda: False
-        self.service._cleanup_completed()
+        with patch.object(
+            gallery.time,
+            "time",
+            return_value=time.time() + gallery.PREPARED_LEASE_SECONDS + 1,
+        ):
+            self.service._cleanup_completed()
         self.assertFalse(folder.exists())
 
     def test_status_is_available_during_replacement_preparation(self) -> None:
         with patch.object(
             self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
         ):
-            self.service.command({"action": "prepare", "request_id": "active"})
+            self.command({"action": "prepare", "request_id": "active"})
         self.rpc.return_value = {"ok": True, "body": {"result": []}}
         self.service.lock.acquire()
         try:
-            result = self.service.command({"action": "status", "request_id": "active"})
+            result = self.command({"action": "status", "request_id": "active"})
         finally:
             self.service.lock.release()
         self.assertTrue(result["ok"])
@@ -317,13 +453,13 @@ class Preparation(unittest.TestCase):
             json.dumps({"sources": [self.source]})
         )
         with patch.object(gallery.socket, "getaddrinfo") as resolver:
-            result = self.service.command({"action": "prepare", "request_id": "no-dns"})
+            result = self.command({"action": "prepare", "request_id": "no-dns"})
         self.assertEqual(result["error"], "gallery_not_configured")
         resolver.assert_not_called()
 
     def test_non_mapping_source_is_a_clean_configuration_error(self) -> None:
         (self.root / "photo-gallery.json").write_text(json.dumps({"sources": ["bad"]}))
-        result = self.service.command({"action": "prepare", "request_id": "bad-config"})
+        result = self.command({"action": "prepare", "request_id": "bad-config"})
         self.assertEqual(result["error"], "gallery_not_configured")
 
     def test_trickling_response_has_wall_deadline_and_releases_prepare_lock(
@@ -331,7 +467,9 @@ class Preparation(unittest.TestCase):
     ) -> None:
         stopped = threading.Event()
         connection = Mock()
-        connection.sock.shutdown.side_effect = lambda *_args: stopped.set()
+        gallery.connect_source.return_value.shutdown.side_effect = lambda *_args: (
+            stopped.set()
+        )
         response = Mock(status=200, length=None)
 
         def read1(_size: int) -> bytes:
@@ -348,7 +486,7 @@ class Preparation(unittest.TestCase):
             ),
             patch.object(gallery, "REQUEST_TIMEOUT", 0.05),
         ):
-            result = self.service.command({"action": "prepare", "request_id": "slow"})
+            result = self.command({"action": "prepare", "request_id": "slow"})
         self.assertFalse(result["ok"])
         self.assertLess(time.monotonic() - started, 0.5)
         self.assertFalse(self.service.lock.locked())
@@ -362,9 +500,7 @@ class Preparation(unittest.TestCase):
         with patch.object(
             gallery.http.client, "HTTPSConnection", return_value=connection
         ):
-            result = self.service.command(
-                {"action": "prepare", "request_id": "broken-http"}
-            )
+            result = self.command({"action": "prepare", "request_id": "broken-http"})
         self.assertEqual(result["error"], "photo_service_unavailable")
         self.assertNotIn("private", json.dumps(result))
 
@@ -372,13 +508,13 @@ class Preparation(unittest.TestCase):
         with patch.object(
             self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
         ):
-            self.service.command({"action": "prepare", "request_id": "status"})
+            self.command({"action": "prepare", "request_id": "status"})
         self.rpc.side_effect = [
             {"ok": True, "body": {"result": [{"playerid": 2, "type": "picture"}]}},
             {"ok": True, "body": {"result": {"item": {"file": "/some/other.jpg"}}}},
         ]
         self.assertFalse(
-            self.service.command({"action": "status", "request_id": "status"})["active"]
+            self.command({"action": "status", "request_id": "status"})["active"]
         )
         self.assertEqual(
             [call.args[0] for call in self.rpc.call_args_list],

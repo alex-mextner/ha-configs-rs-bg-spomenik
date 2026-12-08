@@ -140,6 +140,7 @@ class PhoneBridge:
         self.lock = threading.RLock()
         self.instance: HostBackend | None = None
         self.coordinator: MediaIntentCoordinator | None = None
+        self._gallery_callbacks: dict[str, Callable[..., Any]] | None = None
         self.airplay = AirplayBridge(
             self.media, self.directory / "airplay-sessions.json"
         )
@@ -194,6 +195,8 @@ class PhoneBridge:
             cancel_fireplace=cancel,
             fireplace_delivery=delivery,
         )
+        if self._gallery_callbacks is not None:
+            coordinator.bind_gallery(**self._gallery_callbacks)
         native = GuardedHostBinding(
             self._native_rpc,
             coordinator=coordinator,
@@ -220,6 +223,39 @@ class PhoneBridge:
             if self.coordinator is None or not self.coordinator.ready():
                 reject("backend_not_ready")
             return self.coordinator
+
+    def bind_gallery(
+        self,
+        *,
+        owns_picture_file: Callable[[str], bool],
+        fence_pending_video: Callable[[], None],
+        yield_to_video: Callable[[float], None],
+    ) -> None:
+        """Retain picture callbacks for current and future lazy coordinator binding."""
+        callbacks = {
+            "owns_picture_file": owns_picture_file,
+            "fence_pending_video": fence_pending_video,
+            "yield_to_video": yield_to_video,
+        }
+        if not all(callable(callback) for callback in callbacks.values()):
+            reject("gallery_binding_invalid")
+        with self.lock:
+            self._gallery_callbacks = callbacks
+            if self.coordinator is not None:
+                self.coordinator.bind_gallery(**callbacks)
+
+    def gallery_actor(
+        self,
+        validate: Callable[[], None],
+        invoke: Callable[[], Any],
+        *,
+        opening: bool,
+        deadline: float,
+    ) -> Any:
+        """Route every managed picture mutation through the shared video authority."""
+        return self.media().gallery_actor(
+            validate, invoke, opening=opening, deadline=deadline
+        )
 
     def cancel_media_intent(self) -> tuple[str, tuple[str, ...]] | None:
         """Fence queued media locally without blocking the established power action."""

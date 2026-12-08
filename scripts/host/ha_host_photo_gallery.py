@@ -23,6 +23,7 @@ from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import SplitResult, urlsplit
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
@@ -33,6 +34,7 @@ START_UTC = START.astimezone(UTC).isoformat()
 ID = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 ASSET_ID = re.compile(r"[a-fA-F0-9-]{36}\Z")
 MAX_PHOTOS = 60
+MAX_REQUESTS = 64
 MAX_IMAGE = 4 * 1024 * 1024
 MAX_CACHE = 128 * 1024 * 1024
 MAX_IFD_FIELDS = 256
@@ -42,7 +44,11 @@ TIFF_ASCII = 2
 MAX_SOURCES = 2
 REQUEST_TIMEOUT = 6.0
 PREPARE_TIMEOUT = 75.0
+PREPARED_LEASE_SECONDS = 600.0
 READ_CHUNK = 64 * 1024
+JPEG_MARKER = 0xFF
+JPEG_APP1 = 0xE1
+JPEG_LENGTH_BYTES = 2
 
 
 class GalleryError(Exception):
@@ -85,62 +91,86 @@ def write_private_json(path: Path, value: dict[str, Any]) -> None:
     write_private(path, json.dumps(value).encode())
 
 
-def original_capture_time(data: bytes) -> datetime | None:
-    """
-    Read bounded TIFF EXIF inside JPEG/PNG/HEIF, never modified/import dates.
+def jpeg_segment(data: bytes, position: int) -> tuple[int, bytes, int]:
+    """Advance through one complete JPEG header segment without decoding images."""
+    if data[position] != JPEG_MARKER:
+        raise ValueError
+    while position < len(data) and data[position] == JPEG_MARKER:
+        position += 1
+    if position >= len(data):
+        raise ValueError
+    marker = data[position]
+    position += 1
+    if marker in (0xD9, 0xDA):
+        return marker, b"", len(data)
+    if marker == 0x01:
+        return marker, b"", position
+    if position + JPEG_LENGTH_BYTES > len(data):
+        raise ValueError
+    length = int.from_bytes(data[position : position + JPEG_LENGTH_BYTES], "big")
+    end = position + length
+    if length < JPEG_LENGTH_BYTES or end > len(data):
+        raise ValueError
+    return marker, data[position + JPEG_LENGTH_BYTES : end], end
 
-    HEIF files may place EXIF outside the bounded original prefix. They are
-    intentionally omitted when the capture tag is not present in those bytes.
-    A camera timestamp without an offset is interpreted as Belgrade wall time.
-    """
-    for match in list(re.finditer(b"II\\x2a\\x00|MM\\x00\\x2a", data))[:32]:
-        blob = data[match.start() :]
-        endian = "<" if blob[:2] == b"II" else ">"
-        try:
 
-            def number(
-                offset: int, kind: str, endian: str = endian, blob: bytes = blob
-            ) -> int:
-                return struct.unpack_from(endian + kind, blob, offset)[0]
-
-            def fields(offset: int, blob: bytes = blob) -> dict[int, Any]:
-                count = number(offset, "H")
-                if count > MAX_IFD_FIELDS:
-                    raise ValueError  # noqa: TRY301 - one malformed-data rejection boundary
-                found = {}
-                for i in range(count):
-                    p = offset + 2 + 12 * i
-                    tag, kind, count = (
-                        number(p, "H"),
-                        number(p + 2, "H"),
-                        number(p + 4, "I"),
-                    )
-                    if kind == TIFF_LONG and count == 1:
-                        found[tag] = number(p + 8, "I")
-                    elif kind == TIFF_ASCII and 1 <= count <= MAX_ASCII:
-                        start = p + 8 if count <= TIFF_LONG else number(p + 8, "I")
-                        if start + count > len(blob):
-                            raise ValueError  # noqa: TRY301 - one malformed-data rejection boundary
-                        found[tag] = (
-                            blob[start : start + count].split(b"\0")[0].decode("ascii")
-                        )
-                return found
-
-            primary = fields(number(4, "I"))
-            exif = fields(primary[0x8769])
-            original = exif[0x9003]
-            value = datetime.fromisoformat(
-                original[:10].replace(":", "-") + original[10:]
-            )
-            if value.tzinfo is not None:
-                return value
-            offset = exif.get(0x9011)
-            if offset:
-                return datetime.fromisoformat(value.isoformat() + offset)
-            return value.replace(tzinfo=ZoneInfo("Europe/Belgrade"))
-        except (ValueError, KeyError, TypeError, struct.error, UnicodeError):
-            continue
+def primary_jpeg_exif(data: bytes) -> bytes | None:
+    """Read the primary JPEG APP1 Exif segment, never thumbnail TIFF signatures."""
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    position = 2
+    try:
+        while position < len(data):
+            marker, payload, position = jpeg_segment(data, position)
+            if marker == JPEG_APP1 and payload.startswith(b"Exif\0\0"):
+                return payload[6:]
+    except ValueError:
+        return None
     return None
+
+
+def original_capture_time(data: bytes) -> datetime | None:
+    """Read only the primary JPEG's original capture tag; unsupported formats omit."""
+    blob = primary_jpeg_exif(data)
+    if blob is None or blob[:4] not in (b"II*\0", b"MM\0*"):
+        return None
+    endian = "<" if blob[:2] == b"II" else ">"
+
+    def number(offset: int, kind: str) -> int:
+        return struct.unpack_from(endian + kind, blob, offset)[0]
+
+    def fields(offset: int) -> dict[int, Any]:
+        count = number(offset, "H")
+        if count > MAX_IFD_FIELDS:
+            raise ValueError
+        found = {}
+        for i in range(count):
+            p = offset + 2 + 12 * i
+            tag, kind, n_values = number(p, "H"), number(p + 2, "H"), number(p + 4, "I")
+            if kind == TIFF_LONG and n_values == 1:
+                found[tag] = number(p + 8, "I")
+            elif kind == TIFF_ASCII and 1 <= n_values <= MAX_ASCII:
+                start = p + 8 if n_values <= TIFF_LONG else number(p + 8, "I")
+                if start + n_values > len(blob):
+                    raise ValueError
+                found[tag] = (
+                    blob[start : start + n_values].split(b"\0")[0].decode("ascii")
+                )
+        return found
+
+    try:
+        primary = fields(number(4, "I"))
+        exif = fields(primary[0x8769])
+        original = exif[0x9003]
+        value = datetime.fromisoformat(original[:10].replace(":", "-") + original[10:])
+        if value.tzinfo is not None:
+            return value
+        offset = exif.get(0x9011)
+        if offset:
+            return datetime.fromisoformat(value.isoformat() + offset)
+        return value.replace(tzinfo=ZoneInfo("Europe/Belgrade"))
+    except (ValueError, KeyError, TypeError, struct.error, UnicodeError):
+        return None
 
 
 def remaining_timeout(end: float) -> float:
@@ -212,6 +242,31 @@ def owned_generation(folder: Path) -> bool:
         return False
 
 
+def generation_leased(folder: Path) -> bool:
+    """Keep a bounded prepared generation while HA waits for physical readiness."""
+    marker = folder / "manifest.json"
+    if not marker.exists():
+        marker = folder / "preparing.json"
+    try:
+        deadline = json.loads(marker.read_text()).get("lease_until", 0)
+        return isinstance(deadline, (int, float)) and deadline > time.time()
+    except (OSError, ValueError, TypeError, AttributeError):
+        return True
+
+
+def require_selection(photos: list, *, failed: bool, budget_blocked: bool) -> None:
+    """Preserve the difference between missing metadata and unavailable verification."""
+    if photos:
+        return
+    if budget_blocked:
+        msg = "gallery_cache_full"
+    elif failed:
+        msg = "photo_verification_unavailable"
+    else:
+        msg = "no_verified_photo_previews"
+    raise GalleryError(msg)
+
+
 class PhotoGallery:
     """Prepare private previews and observe only the owned picture session."""
 
@@ -230,6 +285,35 @@ class PhotoGallery:
         self.audit = audit or (lambda *_args, **_kwargs: None)
         self.lock = threading.Lock()
         self.running = running
+        self.coordinate: Callable[..., Any] | None = None
+        self.picture_lock = threading.RLock()
+        self.video_epoch = str(uuid4())
+        self.accepted: dict[str, tuple[str, float]] = {}
+
+    def begin(self, request_id: str) -> dict[str, Any]:
+        """Capture admission before a request can wait behind an older launcher."""
+        with self.picture_lock:
+            now = time.monotonic()
+            self.accepted = {
+                key: value for key, value in self.accepted.items() if value[1] > now
+            }
+            if request_id in self.accepted or (self.root / request_id).exists():
+                msg = "gallery_request_already_used"
+                raise GalleryError(msg)
+            if len(self.accepted) >= MAX_REQUESTS:
+                msg = "gallery_busy"
+                raise GalleryError(msg)
+            self.accepted[request_id] = (self.video_epoch, now + PREPARED_LEASE_SECONDS)
+        return {"ok": True, "request_id": request_id}
+
+    def accepted_epoch(self, request_id: str) -> str:
+        """Consume one admission, failing closed after restart or newer video intent."""
+        with self.picture_lock:
+            epoch, expiry = self.accepted.pop(request_id, (None, 0))
+            if epoch != self.video_epoch or expiry <= time.monotonic():
+                msg = "gallery_superseded"
+                raise GalleryError(msg)
+            return epoch
 
     def _sources(self) -> list[dict[str, str]]:
         path = self.config_dir / "photo-gallery.json"
@@ -246,10 +330,13 @@ class PhotoGallery:
                     not isinstance(source, dict)
                     or not isinstance(source.get("url"), str)
                     or not source["url"].startswith(("https://", "http://"))
-                    or not source.get("api_key")
+                    or not isinstance(source.get("api_key"), str)
+                    or not source["api_key"]
                 ):
                     raise ValueError  # noqa: TRY301 - one malformed-data rejection boundary
-                ip_address(urlsplit(source["url"]).hostname or "")
+                parsed = urlsplit(source["url"])
+                ip_address(parsed.hostname or "")
+                _ = parsed.port
             return sources  # noqa: TRY300 - configuration parsing boundary
         except (OSError, ValueError, KeyError, TypeError) as error:
             msg = "gallery_not_configured"
@@ -374,20 +461,30 @@ class PhotoGallery:
         random.SystemRandom().shuffle(selected)
         return selected
 
-    def _rpc_result(self, method: str, params: dict[str, Any]) -> Any:
+    def _rpc_result(
+        self, method: str, params: dict[str, Any], deadline: float | None = None
+    ) -> Any:
         try:
-            response = self.rpc(method, params, timeout=3)
+            timeout = min(3.0, remaining_timeout(deadline)) if deadline else 3.0
+            response = self.rpc(method, params, timeout=timeout)
             body = response.get("body", {})
             if not response.get("ok") or "result" not in body or "error" in body:
                 raise ValueError  # noqa: TRY301 - native response boundary
             return body["result"]
-        except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        except (
+            OSError,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+            http.client.HTTPException,
+        ) as error:
             msg = "kodi_unavailable"
             raise GalleryError(msg) from error
 
-    def _active_picture_file(self) -> str | None:
+    def _active_picture_file(self, deadline: float | None = None) -> str | None:
         try:
-            players = self._rpc_result("Player.GetActivePlayers", {})
+            players = self._rpc_result("Player.GetActivePlayers", {}, deadline)
             if not isinstance(players, list):
                 raise TypeError  # noqa: TRY301 - native response boundary
             picture = next((p for p in players if p.get("type") == "picture"), None)
@@ -396,6 +493,7 @@ class PhotoGallery:
             item = self._rpc_result(
                 "Player.GetItem",
                 {"playerid": picture["playerid"], "properties": ["file"]},
+                deadline,
             )["item"]
             if not isinstance(item.get("file"), str):
                 raise TypeError  # noqa: TRY301 - native response boundary
@@ -414,10 +512,14 @@ class PhotoGallery:
             )
             active = Path(active_file).parent if active_file else None
             folders = list(self.root.iterdir())
-        except (GalleryError, OSError, subprocess.TimeoutExpired):
+        except (GalleryError, OSError, RuntimeError, subprocess.TimeoutExpired):
             return
         for folder in folders:
-            if folder == active or not owned_generation(folder):
+            if (
+                folder == active
+                or not owned_generation(folder)
+                or generation_leased(folder)
+            ):
                 continue
             with suppress(OSError):
                 shutil.rmtree(folder)
@@ -443,31 +545,29 @@ class PhotoGallery:
         folder.mkdir(mode=0o700)
         write_private_json(
             folder / "preparing.json",
-            {"request_id": request_id, "start": START.isoformat()},
+            {
+                "request_id": request_id,
+                "start": START.isoformat(),
+                "lease_until": time.time() + PREPARED_LEASE_SECONDS,
+            },
         )
         return folder, used
 
     def _verified_preview(
         self, source: dict[str, str], asset_id: str, deadline: float
     ) -> tuple[bytes, datetime] | None:
-        try:
-            original = self._request(
-                source,
-                f"/assets/{asset_id}/original",
-                limit=1024 * 1024,
-                deadline=deadline,
-            )
-            captured = original_capture_time(original)
-            if captured is None or not START <= captured <= datetime.now(UTC):
-                return None
-            image = self._request(
-                source,
-                f"/assets/{asset_id}/thumbnail?size=preview",
-                limit=MAX_IMAGE,
-                deadline=deadline,
-            )
-        except GalleryError:
+        original = self._request(
+            source, f"/assets/{asset_id}/original", limit=1024 * 1024, deadline=deadline
+        )
+        captured = original_capture_time(original)
+        if captured is None or not START <= captured <= datetime.now(UTC):
             return None
+        image = self._request(
+            source,
+            f"/assets/{asset_id}/thumbnail?size=preview",
+            limit=MAX_IMAGE,
+            deadline=deadline,
+        )
         if not image.startswith(b"\xff\xd8\xff"):
             return None
         return image, captured
@@ -480,24 +580,32 @@ class PhotoGallery:
         deadline: float,
     ) -> tuple[list[dict[str, str]], int]:
         photos, total = [], used
+        failures, budget_blocked = False, False
         for source, asset_id in candidates:
             if len(photos) >= MAX_PHOTOS or time.monotonic() >= deadline:
                 break
-            preview = self._verified_preview(source, asset_id, deadline)
+            try:
+                preview = self._verified_preview(source, asset_id, deadline)
+            except GalleryError:
+                failures = True
+                continue
             if preview is None:
                 continue
             image, captured = preview
             if total + len(image) > MAX_CACHE:
+                budget_blocked = True
                 continue
             name = f"{len(photos):04d}.jpg"
             write_private(folder / name, image)
             total += len(image)
             photos.append({"name": name, "captured_at": captured.isoformat()})
+        require_selection(photos, failed=failures, budget_blocked=budget_blocked)
         return photos, total
 
     def prepare(self, request_id: str) -> dict[str, Any]:
         """Fetch only current EXIF-verified previews before any power action."""
         deadline = time.monotonic() + PREPARE_TIMEOUT
+        video_epoch = self.accepted_epoch(request_id)
         candidates = self._candidates(self._sources(), deadline)
         if not candidates:
             return {
@@ -509,15 +617,14 @@ class PhotoGallery:
         folder, used = self._prepare_folder(request_id)
         try:
             photos, total = self._collect_previews(candidates, folder, used, deadline)
-            if not photos:
-                msg = "no_verified_photo_previews"
-                raise GalleryError(msg)  # noqa: TRY301 - clean incomplete private gallery
             write_private_json(
                 folder / "manifest.json",
                 {
                     "request_id": request_id,
                     "start": START.isoformat(),
                     "photos": photos,
+                    "lease_until": time.time() + PREPARED_LEASE_SECONDS,
+                    "video_epoch": video_epoch,
                 },
             )
             (folder / "preparing.json").unlink()
@@ -533,8 +640,8 @@ class PhotoGallery:
             shutil.rmtree(folder)
             raise
 
-    def status(self, request_id: str) -> dict[str, Any]:
-        """Confirm Kodi is displaying a member of this exact gallery."""
+    def _manifest(self, request_id: str) -> tuple[Path, dict, set[str]]:
+        """Read immutable ownership without contacting or controlling Kodi."""
         folder = self.root / request_id
         try:
             if folder.is_symlink() or (folder / "manifest.json").is_symlink():
@@ -557,20 +664,133 @@ class PhotoGallery:
             msg = "gallery_manifest_invalid"
             raise GalleryError(msg) from error
 
-        active = self._active_picture_file() in allowed
+        return folder, manifest, allowed
+
+    def owns_picture_file(self, file: str) -> bool:
+        """Recognize only a verified member of a completed private generation."""
+        path = Path(file)
+        if path.parent.parent != self.root or not ID.fullmatch(path.parent.name):
+            return False
+        try:
+            return file in self._manifest(path.parent.name)[2]
+        except GalleryError:
+            return False
+
+    def status(self, request_id: str, deadline: float | None = None) -> dict[str, Any]:
+        """Observe current ownership without dispatching a media mutation."""
+        _folder, _manifest, allowed = self._manifest(request_id)
         return {
             "ok": True,
-            "active": active,
+            "active": self._active_picture_file(deadline) in allowed,
             "request_id": request_id,
             "count": len(allowed),
         }
 
+    def validate_open(self, request_id: str) -> None:
+        """Validate under coordinator authority before cancelling an older video."""
+        with self.picture_lock:
+            folder, manifest, allowed = self._manifest(request_id)
+            if not allowed or manifest.get("video_epoch") != self.video_epoch:
+                msg = "gallery_superseded"
+                raise GalleryError(msg)
+            if not generation_leased(folder):
+                msg = "gallery_expired"
+                raise GalleryError(msg)
+
+    def _mutate(self, action: str, request_id: str, deadline: float) -> dict[str, Any]:
+        with self.picture_lock:
+            if action == "open":
+                self.validate_open(request_id)
+                self._rpc_result(
+                    "Player.Open",
+                    {
+                        "item": {
+                            "path": str(self.root / request_id),
+                            "random": True,
+                            "recursive": False,
+                        }
+                    },
+                    deadline,
+                )
+                return {"ok": True, "dispatched": True, "request_id": request_id}
+            observed = self.status(request_id, deadline)
+            if not observed["active"]:
+                return {**observed, "acted": False}
+            method = "Player.Stop" if action == "stop" else "Player.GoTo"
+            params = {"playerid": 2}
+            if action != "stop":
+                params["to"] = action
+            self._rpc_result(method, params, deadline)
+            return {**self.status(request_id, deadline), "acted": True}
+
+    def mutate(self, action: str, request_id: str) -> dict[str, Any]:
+        """Serialize managed picture actors with native video actors, never power."""
+        deadline = time.monotonic() + 20.0
+
+        def validate() -> None:
+            if action == "open":
+                self.validate_open(request_id)
+
+        def invoke() -> dict[str, Any]:
+            return self._mutate(action, request_id, deadline)
+
+        if self.coordinate is not None:
+            return self.coordinate(
+                validate, invoke, opening=action == "open", deadline=deadline
+            )
+        validate()
+        return invoke()
+
+    def fence_pending_video(self) -> None:
+        """Invalidate older preparations when explicit video intent is accepted."""
+        with self.picture_lock:
+            self.video_epoch = str(uuid4())
+
+    def yield_to_video(self, deadline: float) -> None:
+        """Stop an owned picture for an already accepted explicit video transition."""
+        with self.picture_lock:
+            file = (
+                self._active_picture_file(deadline)
+                if self.running is None or self.running()
+                else None
+            )
+            if file is not None and not self.owns_picture_file(file):
+                msg = "foreign_picture_active"
+                raise GalleryError(msg)
+            if file is not None:
+                self._rpc_result("Player.Stop", {"playerid": 2}, deadline)
+                if self._active_picture_file(deadline) is not None:
+                    msg = "gallery_stop_unconfirmed"
+                    raise GalleryError(msg)
+
+    def operation(self, action: str, request_id: str) -> dict[str, Any]:
+        """Keep failed ownership or coordination checks fail-closed and sanitized."""
+        try:
+            if action == "begin":
+                return self.begin(request_id)
+            if action == "status":
+                return self.status(request_id)
+            return self.mutate(action, request_id)
+        except GalleryError as error:
+            return {"ok": False, "error": str(error), "request_id": request_id}
+        except (OSError, ValueError):
+            return {
+                "ok": False,
+                "error": "media_control_unavailable",
+                "request_id": request_id,
+            }
+
     def command(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Handle authenticated preparation/status; never start playback."""
-        if set(payload) - {"action", "request_id"} or payload.get("action") not in {
+        """Handle authenticated gallery operations; never power or start Kodi."""
+        if set(payload) - {"action", "request_id"} or payload.get("action") not in (
+            "begin",
             "prepare",
             "status",
-        }:
+            "open",
+            "stop",
+            "next",
+            "previous",
+        ):
             msg = "invalid_gallery_action"
             raise self.invalid_input(msg)
         request_id = payload.get("request_id", "")
@@ -579,15 +799,19 @@ class PhotoGallery:
             raise self.invalid_input(msg)
         # Completed manifests are immutable; status must remain available while
         # another preparation runs so Stop can still control the active gallery.
-        if payload["action"] == "status":
-            try:
-                return self.status(request_id)
-            except GalleryError as error:
-                return {"ok": False, "error": str(error), "request_id": request_id}
+        if payload["action"] != "prepare":
+            return self.operation(payload["action"], request_id)
         if not self.lock.acquire(blocking=False):
             return {"ok": False, "error": "gallery_busy", "request_id": request_id}
         try:
             return self.prepare(request_id)
+        except OSError:
+            self.audit("photo_gallery_error", error="gallery_cache_invalid")
+            return {
+                "ok": False,
+                "error": "gallery_cache_invalid",
+                "request_id": request_id,
+            }
         except GalleryError as error:
             self.audit("photo_gallery_error", error=str(error))
             return {"ok": False, "error": str(error), "request_id": request_id}

@@ -2267,7 +2267,11 @@ kodi_fireplace_status = _fireplace_endpoints.status
 kodi_youtube_manifest = _fireplace_endpoints.manifest
 
 _photo_gallery_endpoints = _photo_gallery.PhotoGallery(
-    CONFIG_DIR, kodi_jsonrpc, InvalidInput, audit=_audit, running=kodi_running
+    CONFIG_DIR,
+    kodi_jsonrpc,
+    InvalidInput,
+    audit=_audit,
+    running=lambda: kodi_status().get("state") != "off",
 )
 
 ROUTES = {
@@ -2338,6 +2342,12 @@ _route_response = _fireplace_http.RouteResponse(
 
 
 _PHONE = _phone_bridge.install_routes(globals())
+_photo_gallery_endpoints.coordinate = _PHONE.gallery_actor
+_PHONE.bind_gallery(
+    owns_picture_file=_photo_gallery_endpoints.owns_picture_file,
+    fence_pending_video=_photo_gallery_endpoints.fence_pending_video,
+    yield_to_video=_photo_gallery_endpoints.yield_to_video,
+)
 Handler = _http.make_handler(globals())
 
 

@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 REQUEST_ID = re.compile(r"[A-Za-z0-9_.:+-]{1,96}")
 PRIVATE_DIRECTORY = 0o700
 MAX_IDENTITIES = 2
+PICTURE_PLAYER_ID = 2
 STATE_VERSION = 3
 DELIVERY_STATE_VERSION = 2
 MAX_DELIVERIES = 8
@@ -80,6 +81,7 @@ class MediaIntentCoordinator(AirplayIntent):
         self.fireplace_identity = fireplace_identity
         self.fireplace_delivery = fireplace_delivery
         self.lock = threading.RLock()
+        self._gallery_callbacks = None
         self.record = None
         self._airplay_admissions = {}
         self._airplay_controls = {}
@@ -100,6 +102,107 @@ class MediaIntentCoordinator(AirplayIntent):
         except (OSError, ValueError, TypeError, KeyError):
             self.valid = False
             self.record = None
+
+    def bind_gallery(
+        self,
+        *,
+        owns_picture_file: Callable[[str], bool],
+        fence_pending_video: Callable[[], None],
+        yield_to_video: Callable[[float], None],
+    ) -> None:
+        """Bind exact manifest ownership and picture actors without native I/O."""
+        callbacks = (owns_picture_file, fence_pending_video, yield_to_video)
+        if not all(callable(callback) for callback in callbacks):
+            reject("gallery_binding_invalid")
+        with self.lock:
+            self._gallery_callbacks = callbacks
+
+    def gallery_actor(
+        self,
+        validate: Callable[[], None],
+        invoke: Callable[[], Any],
+        *,
+        opening: bool,
+        deadline: float,
+    ) -> Any:
+        """Hold shared authority through the actual picture mutation, never power."""
+        with self.lock:
+            remaining(deadline)
+            if not self.ready():
+                reject("backend_not_ready")
+            validate()
+            remaining(deadline)
+            if opening:
+                self.cancel_media_intent()
+            return invoke()
+
+    def _fence_pending_gallery(self) -> None:
+        if self._gallery_callbacks is not None:
+            self._gallery_callbacks[1]()
+
+    def _owned_gallery_baseline(self, deadline: float) -> str | None:
+        """Read one exact verified picture generation; a slide change keeps identity."""
+        if self._gallery_callbacks is None:
+            return None
+        players = self.raw_rpc("Player.GetActivePlayers", {}, deadline)
+        if players == []:
+            return None
+        if not isinstance(players, list) or len(players) != 1:
+            reject("native_owner_changed")
+        player = players[0]
+        if not isinstance(player, dict) or type(player.get("playerid")) is not int:
+            reject("native_owner_changed")
+        if player["playerid"] == 1:
+            return None
+        if (
+            player["playerid"] != PICTURE_PLAYER_ID
+            or player.get("type") != "picture"
+            or player.get("playertype") not in {None, "internal"}
+        ):
+            reject("native_owner_changed")
+        result = self.raw_rpc(
+            "Player.GetItem",
+            {"playerid": PICTURE_PLAYER_ID, "properties": ["file"]},
+            deadline,
+        )
+        item = result.get("item") if isinstance(result, dict) else None
+        file = item.get("file") if isinstance(item, dict) else None
+        if not isinstance(file, str) or self._gallery_callbacks[0](file) is not True:
+            reject("native_owner_changed")
+        return digest("owned-gallery-directory:" + file.rsplit("/", 1)[0])
+
+    def _initial_baseline(self, deadline: float, *, running: bool = True) -> str | None:
+        """Recognize a verified gallery only at explicit video admission boundaries."""
+        try:
+            return self._native_hash(deadline, running=running)
+        except CastRejected as error:
+            if str(error) != "native_owner_changed":
+                raise
+            gallery = self._owned_gallery_baseline(deadline)
+            if gallery is None:
+                raise
+            return gallery
+
+    def _before_video_open(self, deadline: float) -> None:
+        """Yield the admitted picture only after preparation and final actor guards."""
+        gallery = self._owned_gallery_baseline(deadline)
+        if gallery is None:
+            return
+        if gallery != self.record["baseline"]:
+            reject("native_owner_changed")
+        pending = [
+            row
+            for row in self._deliveries()
+            if row["phase"] not in {"stopped", "ended"}
+            and row["lease"] != self.record["lease"]
+        ]
+        if len(pending) >= MAX_DELIVERIES:
+            reject("unsettled_delivery_limit")
+        self._gallery_callbacks[2](deadline)
+        if self._native_hash(deadline) is not None:
+            reject("native_owner_changed")
+        self.record["baseline"] = None
+        self._save()
 
     @staticmethod
     def _validate(value: dict[str, Any]) -> None:
@@ -442,7 +545,7 @@ class MediaIntentCoordinator(AirplayIntent):
         return digest(file.split("|", 1)[0])
 
     def _baseline(self, power: Any, deadline: float) -> None:
-        actual = self._native_hash(deadline, running=power.kodi_on)
+        actual = self._initial_baseline(deadline, running=power.kodi_on)
         if actual != self.record["baseline"]:
             reject("native_owner_changed")
         if power.kodi_on:
@@ -491,8 +594,14 @@ class MediaIntentCoordinator(AirplayIntent):
             )
             if power.target is False or power.error is not None:
                 reject("power_not_ready")
-            baseline = self._native_hash(deadline, running=power.kodi_on)
+            baseline = (
+                self._initial_baseline(deadline, running=power.kodi_on)
+                if request.parent_request_id is None
+                else self._native_hash(deadline, running=power.kodi_on)
+            )
             self._queue_continuity(request, power, baseline)
+            if request.parent_request_id is None:
+                self._fence_pending_gallery()
             deliveries = self._deliveries()
             self.record = {
                 "version": STATE_VERSION,
@@ -585,7 +694,11 @@ class MediaIntentCoordinator(AirplayIntent):
     def _native_expected(
         self, expected: str | None, power: Any, deadline: float
     ) -> None:
-        actual = self._native_hash(deadline, running=power.kodi_on)
+        actual = (
+            self._initial_baseline(deadline, running=power.kodi_on)
+            if expected is None
+            else self._native_hash(deadline, running=power.kodi_on)
+        )
         wanted = self.record["baseline"] if expected is None else expected
         if actual != wanted:
             reject("native_owner_changed")
@@ -619,6 +732,7 @@ class MediaIntentCoordinator(AirplayIntent):
                 ]
                 self._power(deadline)
                 self._native_expected(None, power, deadline)
+                self._before_video_open(deadline)
                 actual = self._native_hash(deadline)
                 if actual != self.record["baseline"]:
                     reject("native_owner_changed")
@@ -644,6 +758,8 @@ class MediaIntentCoordinator(AirplayIntent):
             power = self._explicit_snapshot(deadline)
             if not power.ready:
                 reject("power_not_ready")
+            baseline = self._owned_gallery_baseline(deadline)
+            self._fence_pending_gallery()
             if self.record and self.record["owner"] == "cast":
                 previous = CastRequest(**self.record["request"])
             deliveries = self._deliveries()
@@ -653,7 +769,7 @@ class MediaIntentCoordinator(AirplayIntent):
                 "lease": str(uuid4()),
                 "request": {"request_id": request_id},
                 "revision": power.revision,
-                "baseline": None,
+                "baseline": baseline,
                 "phase": "fireplace",
                 "hashes": [],
                 "ended_hash": None,
@@ -897,6 +1013,8 @@ class MediaIntentCoordinator(AirplayIntent):
             reject("power_not_ready")
         intent_id = self.record["request"]["request_id"]
         source, hashes = self._fireplace_open_source(identities, intent_id, params)
+        if source["request_id"] == intent_id:
+            self._before_video_open(deadline)
         actual = self._native_hash(deadline)
         self.observe_native_file(actual)
         self._settle_fireplace_ends(identities, actual)
