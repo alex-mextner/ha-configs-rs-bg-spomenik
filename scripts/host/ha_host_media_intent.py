@@ -277,6 +277,21 @@ class MediaIntentCoordinator(AirplayIntent, NativeVideoIntent):
         if changed:
             self._save()
 
+    def _refresh_native_deliveries(self, deadline: float, actual: str | None) -> None:
+        """Persist exact native-origin observations from a current player read."""
+        kinds = {
+            row["request"]["kind"]
+            for row in self._deliveries()
+            if row["owner"] == "native"
+        }
+        if kinds:
+            self._observe_native_deliveries(
+                {
+                    kind: self._native_video_identity(deadline, actual, kind=kind)
+                    for kind in kinds
+                }
+            )
+
     def _require_video_settlement(self, deadline: float) -> None:
         """Keep an unobserved video Open pending even while the player is empty."""
         if not any(
@@ -293,18 +308,7 @@ class MediaIntentCoordinator(AirplayIntent, NativeVideoIntent):
                 raise
             actual = None
         self.observe_native_file(actual)
-        kinds = {
-            row["request"]["kind"]
-            for row in self._deliveries()
-            if row["owner"] == "native"
-        }
-        if kinds:
-            self._observe_native_deliveries(
-                {
-                    kind: self._native_video_identity(deadline, actual, kind=kind)
-                    for kind in kinds
-                }
-            )
+        self._refresh_native_deliveries(deadline, actual)
         if any(
             not row["matched"] and row["phase"] not in {"stopped", "ended"}
             for row in self._deliveries()

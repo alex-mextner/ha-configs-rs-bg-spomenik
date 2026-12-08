@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time
@@ -23,6 +24,9 @@ GUINEA_FILE = re.compile(
 )
 MAX_PLAYLIST_ITEMS = 1000
 ACTION_TIMEOUT = 25.0
+OPEN_OBSERVE_INTERVAL = 0.1
+OPEN_OBSERVE_READ_TIMEOUT = 2.0
+LOG = logging.getLogger(__name__)
 
 
 def native_request(kind: str) -> dict[str, str]:
@@ -126,39 +130,90 @@ class NativeVideoIntent:
         deadline: float,
     ) -> Any:
         """Serialize queue preparation and the prepared Open with all gallery actors."""
-        with self.lock:
-            self._require_native_video(lease, kind, deadline)
-            if self.record["phase"] != "ready":
-                reject("power_not_ready")
-            power = self._power(deadline)
-            if not power.ready:
-                reject("power_not_ready")
-            self._baseline(power, deadline)
-            self._require_video_settlement(deadline)
-            existing = self._reuse_native_video(kind, current, hashes, deadline)
-            if existing is not None:
-                return existing
-            # Queue/library failure must not stop the current photograph first.
-            prepare()
-            self._require_native_video(lease, kind, deadline)
-            self._baseline(self._power(deadline), deadline)
-            self._before_video_open(deadline)
-            if self._native_hash(deadline) != self.record["baseline"]:
-                reject("native_owner_changed")
-            actual = self._native_hash(deadline)
-            prior = self._native_video_identity(deadline, actual, kind=kind)
-            self.record.update(phase="opening", hashes=hashes)
-            self._remember_delivery(
-                "native",
-                {"kind": kind, "prior_hash": prior, "departed": False},
-                lease,
-                self.record["revision"],
-                hashes,
+        dispatched = False
+        try:
+            with self.lock:
+                self._require_native_video(lease, kind, deadline)
+                if self.record["phase"] != "ready":
+                    reject("power_not_ready")
+                power = self._power(deadline)
+                if not power.ready:
+                    reject("power_not_ready")
+                self._baseline(power, deadline)
+                self._require_video_settlement(deadline)
+                existing = self._reuse_native_video(kind, current, hashes, deadline)
+                if existing is not None:
+                    return existing
+                # Queue/library failure must not stop the current photograph first.
+                prepare()
+                self._require_native_video(lease, kind, deadline)
+                self._baseline(self._power(deadline), deadline)
+                self._before_video_open(deadline)
+                if self._native_hash(deadline) != self.record["baseline"]:
+                    reject("native_owner_changed")
+                actual = self._native_hash(deadline)
+                prior = self._native_video_identity(deadline, actual, kind=kind)
+                self.record.update(phase="opening", hashes=hashes)
+                self._remember_delivery(
+                    "native",
+                    {"kind": kind, "prior_hash": prior, "departed": False},
+                    lease,
+                    self.record["revision"],
+                    hashes,
+                )
+                dispatched = True
+                return {
+                    "already_playing": False,
+                    "result": self.raw_rpc("Player.Open", params, deadline),
+                }
+        finally:
+            # Release the actor lock between read-only probes; a later admission
+            # may cancel preparation while this exact receipt remains uncertain.
+            if dispatched:
+                self._observe_native_open(lease, deadline)
+
+    def _observe_native_open(self, lease: str, deadline: float) -> None:
+        """Witness a fresh dispatch within its request budget, then stop polling."""
+        while time.monotonic() < deadline:
+            try:
+                probe_deadline = min(
+                    deadline, time.monotonic() + OPEN_OBSERVE_READ_TIMEOUT
+                )
+                if self._native_dispatch_resolved(lease, probe_deadline):
+                    return
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                # Failed reads cannot turn an ACK into proof or discard its row.
+                LOG.debug(
+                    "native Open confirmation retained pending type=%s",
+                    type(error).__name__,
+                )
+            delay = min(OPEN_OBSERVE_INTERVAL, deadline - time.monotonic())
+            if delay > 0:
+                time.sleep(delay)
+
+    def _native_dispatch_resolved(self, lease: str, deadline: float) -> bool:
+        """Observe only an existing native receipt under the shared actor lock."""
+        if not self.lock.acquire(timeout=remaining(deadline)):
+            return False
+        try:
+            row = next(
+                (
+                    item
+                    for item in self._deliveries()
+                    if item["owner"] == "native" and item["lease"] == lease
+                ),
+                None,
             )
-            return {
-                "already_playing": False,
-                "result": self.raw_rpc("Player.Open", params, deadline),
-            }
+            if row is None or row["phase"] in {"stopped", "ended"}:
+                return True
+            if row["matched"]:
+                self._save()
+                return True
+            actual = self._native_hash(deadline)
+            self._refresh_native_deliveries(deadline, actual)
+            return row["matched"] or row["phase"] in {"stopped", "ended"}
+        finally:
+            self.lock.release()
 
     def _reuse_native_video(
         self,

@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import test_gallery_video_handoff as gallery_fixture
 from ha_host_native_video import NativeVideoEndpoints
@@ -199,6 +201,72 @@ class NativeVideoAdmissionTests(unittest.TestCase):
         with self.assertRaises(cast.CastRejected):
             self.api.command({"action": "guinea", "lease": lease, "files": self.files})
 
+    def test_natural_end_before_next_action_does_not_block_gallery(self) -> None:
+        for kind in ["local", "episode"]:
+            with self.subTest(kind=kind):
+                lease = self.begin(kind)
+                if kind == "local":
+                    self.api.play_path({"path": str(self.video), "lease": lease})
+                else:
+                    self.api.command(
+                        {"action": "episode", "lease": lease, "episodeid": 14}
+                    )
+                self.assertTrue(
+                    backend.private_json(self.media.path)["deliveries"][-1]["matched"]
+                )
+                # The video was visible, then ended without another media action.
+                self.native.file = self.native.mediapath = None
+                self.native.episode_id = None
+                self.show_new_gallery()
+                self.assertEqual(self.native.picture, "/verified/two/one.jpg")
+
+    def test_guinea_advance_before_next_action_does_not_block_gallery(self) -> None:
+        self.api.command(
+            {"action": "guinea", "lease": self.begin("guinea"), "files": self.files}
+        )
+        self.native.mediapath = self.files[1]["file"]
+        self.native.file = "https://synthetic.invalid/resolved-second"
+        self.show_new_gallery()
+        self.assertEqual(self.native.picture, "/verified/two/one.jpg")
+
+    def test_delayed_ack_is_witnessed_before_public_endpoint_returns(self) -> None:
+        original_rpc = self.native.rpc
+        submitted = False
+        polls = 0
+        self.native.ack_only = True
+
+        def delayed_rpc(method, params, deadline) -> Any:
+            nonlocal submitted, polls
+            if method == "Player.GetActivePlayers" and submitted:
+                polls += 1
+                if polls == 2:
+                    self.native.file = self.native.mediapath = str(self.video)
+            result = original_rpc(method, params, deadline)
+            if method == "Player.Open":
+                submitted = True
+            return result
+
+        self.media.raw_rpc = delayed_rpc
+        with ThreadPoolExecutor(max_workers=1) as executor:
+
+            def observe_unlocked_wait(_delay: float) -> None:
+                # A concurrent read must acquire the actor lock between probes.
+                status = executor.submit(self.media.delivery_status).result(timeout=1)
+                self.assertEqual(status["pending"], 1)
+
+            with mock.patch(
+                "ha_host_native_video.time.sleep", side_effect=observe_unlocked_wait
+            ):
+                self.api.play_path(
+                    {"path": str(self.video), "lease": self.begin("local")}
+                )
+        self.assertEqual(polls, 2)
+        self.assertTrue(self.media.record["deliveries"][-1]["matched"])
+        self.native.file = self.native.mediapath = None
+        self.native.ack_only = False
+        self.show_new_gallery()
+        self.assertEqual(self.native.picture, "/verified/two/one.jpg")
+
     def test_playlist_failure_preserves_the_current_picture(self) -> None:
         lease = self.begin("guinea")
 
@@ -252,7 +320,14 @@ class NativeVideoAdmissionTests(unittest.TestCase):
     ) -> None:
         lease = self.begin("local")
         self.native.ack_only = True
-        self.api.play_path({"path": str(self.video), "lease": lease})
+        with mock.patch("ha_host_native_video.ACTION_TIMEOUT", 0.1):
+            self.api.play_path({"path": str(self.video), "lease": lease})
+        receipt = self.media.record["deliveries"][-1]
+        self.assertFalse(receipt["matched"])
+        self.assertEqual(receipt["phase"], "opening")
+        self.assertFalse(
+            backend.private_json(self.media.path)["deliveries"][-1]["matched"]
+        )
         actors = list(self.native.actors())
         with self.assertRaisesRegex(cast.CastRejected, "video_open_pending"):
             self.show_new_gallery()
@@ -320,6 +395,7 @@ class NativeVideoAdmissionTests(unittest.TestCase):
         row["request"].update(
             prior_hash=backend.digest(str(self.video)), departed=False
         )
+        row.update(matched=False, phase="opening")
         self.media._save()
         with self.assertRaisesRegex(cast.CastRejected, "video_open_pending"):
             self.api.play_path({"path": str(self.video), "lease": self.begin("local")})
