@@ -1,7 +1,7 @@
 # Moving odroidn2 from Armbian to NixOS
 
 The board keeps its name (`odroidn2`), its address (192.168.0.39), its SSH host keys, its tailnet node and its
-disks. Only the eMMC module changes: the Armbian module (116 GB) comes out and stays untouched as the fallback, the
+WD500 disk. Only the eMMC module changes: the Armbian module (116 GB) comes out and stays untouched as the fallback, the
 NixOS module (64 GB, flashed with `scripts/build-sd-image.sh`) goes in. Every step says how to go back.
 
 Data model after the move: everything the services need lives on the eMMC. `/home/ultra` and the containers'
@@ -14,8 +14,8 @@ Roles: **owner** = Alex at the board (eMMC swap, power); **operator** = whoever 
 with `ssh root@odroidn2` on Armbian and `ssh ultra@192.168.0.39` on NixOS). Commands run on the board unless they
 say "on the PC".
 
-Downtime: about 1.5-2 hours for Home Assistant, the LAN's DNS relay (only the `living` devices use it), Kodi, mextner.com,
-and Anton's SFTP. DHCP is not part of it: from step 1 on the Kea nodes serve it and bananapi-m4 keeps serving while this
+Downtime: about 1.5-2 hours for Home Assistant, the LAN's DNS relay (only the `living` devices use it), Kodi, and
+mextner.com. DHCP is not part of it: from step 1 on the Kea nodes serve it and bananapi-m4 keeps serving while this
 board is away (`../home-lan/README.md`); all other clients get the ISP's DNS servers from DHCP.
 
 ## 0. Gate: before the day
@@ -58,23 +58,6 @@ All of these must hold; otherwise do not start.
   - The failure tests passed on the Kea build the image carries (`../home-lan/lab/run-lab.sh`: stop the active node,
     load it, bring it back, add a third node, split the VRRP link).
   - The owner said go for the hand-over of step 1 (it is the one step that switches the LAN's DHCP server).
-- **Hard rule: the window does not overlap Anton's backup windows.** His Nextcloud backs up to this SFTP
-  (127.0.0.1:2224 behind his tailnet), and the service must be up while it runs. The windows are not observable
-  from ultra's side: rclone logs only NOTICE to his 0750 home, his tailscaled runs in userspace (no sshd or
-  kernel trace), and the journal holds only his cron lines. So ask Anton for his backup schedule, write it here,
-  and choose the window outside it with at least an hour of margin on both sides:
-  - Anton's backup windows: **not derivable from the host; no scheduled backup job runs there.** Observed on
-    2026-11-20 (read-only):
-    - His crontab holds only `diskbench/collect.sh` (every 20 min at :00/:20/:40, ~30 s, local disk benchmark), the
-      SFTP watchdog (every 2 min) and two `@reboot` starts.
-    - `rclone serve sftp` runs permanently (6+ days uptime); the Nextcloud client connects from his side. The
-      server log (NOTICE level) records no sessions, only watchdog restarts and a once-a-minute failed-login probe.
-    - Last writes under /mnt/storage/photos: 2026-10-07, 2026-11-12 11:50, 2026-11-17 00:42 (irregular, no daily
-      pattern).
-
-    Window (safe default, odroidn2's local clock, CET): **12:00-15:00**. His observed writes fall outside it; the
-    step 4 pre-flight shows any open SFTP session, so wait until it prints nothing before stopping.
-  Then tell him the date and that his SFTP is down for ~2 hours in the window.
 
 - **Open DHCP/DNS-pair items are decided with the owner** (found by the reviews of the pair, [#151](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/151); the merged code switches nothing on, so none of them blocked the merge, each blocks step 1b):
   - [#216](https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/issues/216) the control agents and the HA peers talk plain HTTP with one shared password (TLS or an accepted risk);
@@ -161,11 +144,7 @@ project, password and repository in step 11. Rollback: nothing to undo.
 As root on Armbian (`ssh root@odroidn2`). Only `stop`, never `disable`: a reboot of Armbian brings everything back.
 
 ```sh
-# pre-flight, right before anything stops: no open SFTP session of Anton (his tailscaled -> rclone on :2224).
-# Any line printed means a transfer is running: stop here and wait for it to finish (re-run until it is empty).
-ss -Htn state established '( sport = :2224 )'
-
-# ultra's user units, then cron (ultra's HA fail-safe checks, Anton's SFTP watchdog; the bots' jobs are gone)
+# ultra's user units, then cron (ultra's HA fail-safe checks; the bots' jobs are gone)
 sudo -u ultra XDG_RUNTIME_DIR=/run/user/1000 systemctl --user stop ha-mdns.service printops-backup.timer \
   router-discover.timer router-inventory-update.timer router-scan.timer tasks-backup-pull.timer tasks-backup-drill.timer
 systemctl stop cron
@@ -173,7 +152,6 @@ systemctl stop kodi ha-host-actions ha-soil-moisture transmission-daemon glances
   actions.runner.alex-mextner-mextner.com.odroid-mextner
 systemctl stop ha-compose                   # compose stop: HA flushes its recorder
 docker stop printops-api printops-spoolman
-pkill -u anton -f 'rclone serve sftp'; pkill -u anton -x tailscaled
 
 # images of the containers that move (local builds included: ha-docker-dns, home-lan-*, printops/3d-api);
 # avahi-reflector is pinned by digest and is pulled again on NixOS
@@ -189,9 +167,8 @@ docker stop home-lan-dns-relay home-lan-tls-voice
 S=/mnt/wd500/nixos-migration/armbian
 install -d -m 700 "$S"
 rsync -aHAX --numeric-ids --relative /etc /var/lib/tailscale /var/lib/bluetooth /var/lib/alsa \
-  /home/anton /var/www/mextner.com /var/www/mextner.com.caddy /var/spool/cron/crontabs "$S/"
-ls -la "$S/etc/ssh/ssh_host_ed25519_key" "$S/home/anton/.local/state/ts-owner/tailscaled.state" \
-  "$S/var/lib/tailscale/tailscaled.state"
+  /var/www/mextner.com /var/www/mextner.com.caddy /var/spool/cron/crontabs "$S/"
+ls -la "$S/etc/ssh/ssh_host_ed25519_key" "$S/var/lib/tailscale/tailscaled.state"
 
 # size of what step 7 copies onto the 64 GB eMMC (nothing runs now, so the disk is idle)
 du -xsh /mnt/wd500/odroid-rt/ultra
@@ -206,8 +183,7 @@ The live HA checkout (`~/homeassistant`) carries an unpushed commit and uncommit
 copy. Note `git -C ~/homeassistant log -1 --oneline` and `git -C ~/homeassistant status --short | wc -l` to compare
 in step 10.
 
-Rollback: `reboot` (every stopped unit and container is enabled or restart-policy `unless-stopped`; cron restarts
-Anton's SFTP within 2 minutes).
+Rollback: `reboot` (every stopped unit and container is enabled or has restart-policy `unless-stopped`).
 
 ## 5. Swap the eMMC (owner)
 
@@ -270,18 +246,10 @@ sudo $RSYNC -aHAX --numeric-ids "$S/var/lib/bluetooth/" /var/lib/bluetooth/
 sudo install -D -m 644 "$S/var/lib/alsa/asound.state" /var/lib/alsa/asound.state
 sudo alsactl restore                         # the live mixer must hold it: the NixOS shutdown stores the live state
 
-# Anton's home as it is (uid 1002; the image already has the user with that uid). His units run from first boot:
-# stop them so his tailscaled never starts on a half-copied state dir, then start them on the copied state.
-sudo systemctl stop anton-storage-sftp.timer anton-storage-sftp tailscaled-anton
-sudo $RSYNC -aHAX --numeric-ids "$S/home/anton/" /home/anton/
-sudo systemctl start tailscaled-anton anton-storage-sftp.timer
-
 # mextner.com (served by caddy-mextner, deployed by its runner; owner fixed in step 8)
 sudo mkdir -p /var/www
 sudo $RSYNC -aHAX --numeric-ids "$S/var/www/mextner.com" "$S/var/www/mextner.com.caddy" /var/www/
 ```
-
-Do not touch `/mnt/storage` (Anton's disk): `anton-storage-sftp.timer` mounts it (automount) and serves it.
 
 Rollback: power off, swap back the Armbian module, power on.
 
@@ -312,8 +280,8 @@ Rollback: power off, swap back, power on (the copy only read from `odroid-rt/`).
 
 ## 8. Start the services (marker file, one reboot)
 
-The image already carries the whole configuration (every service of `README.md`, `anton` and `mextner-site`, the
-WD500 mounts). What keeps it from starting on empty data is `modules/cutover-gate.nix`: Home Assistant, the DHCP/DNS
+The image already carries the services listed in `README.md` and the WD500 mounts. What keeps it from starting
+on empty data is `modules/cutover-gate.nix`: Home Assistant, the DHCP/DNS
 project, PrintOps, Transmission, the HA bridge and timers, ultra's timers, the dotfiles installer and the nightly
 backup are skipped until the marker `/var/lib/odroid-n2plus/data-restored` exists. Create it only after steps 6 and 7
 finished without errors.
@@ -402,7 +370,7 @@ Newer commits of `main` than the image are not part of this step: step 8 makes t
 ```sh
 systemctl --failed                                         # nothing
 systemctl status ha-compose home-lan printops ha-host-actions ha-mdns ha-soil-moisture cloudflared \
-  caddy-mextner transmission glances tailscaled tailscaled-anton anton-storage-sftp github-runner-odroid-mextner
+  caddy-mextner transmission glances tailscaled github-runner-odroid-mextner
 docker ps --format 'table {{.Names}}\t{{.Status}}'          # all up, healthchecks healthy
 free -m; cat /proc/pressure/memory; systemctl show docker.slice -p MemoryCurrent,MemoryMax
 git -C ~/homeassistant log -1 --oneline; git -C ~/homeassistant status --short | wc -l   # as noted in step 4
@@ -421,7 +389,6 @@ git -C ~/homeassistant log -1 --oneline; git -C ~/homeassistant status --short |
 | mextner.com origin | `curl -s -o /dev/null -w '%{http_code}' -H 'Host: mextner.com' http://127.0.0.1:8081/` | 200 |
 | Deploy runner | GitHub → mextner.com → Settings → Actions → Runners; re-run the last `deploy` workflow | `odroid-mextner` idle; the run publishes |
 | Tailscale | `tailscale status`; `tailscale serve status`; `curl -kI https://odroidn2.<tailnet>.ts.net` from the PC | `odroidn2` with its Armbian tailnet address, the same serve config |
-| Anton | `ss -tlnp \| grep 2224`; `sudo -u anton tailscale --socket=/home/anton/.local/state/ts-owner/tailscaled.sock status`; `tail /home/anton/.config/storage-sftp/sftp.log`; Anton checks his Nextcloud external storage | listening; his node online; he can list and write |
 | Bluetooth | HA → Bluetooth integration | adapter present, devices seen |
 | Music Assistant, ESPHome | http://192.168.0.39:8095, http://192.168.0.39:6052 | load, players visible |
 | mDNS/HomeKit | `homeassistant.local` from the PC; Home app accessories | resolves; accessories respond |

@@ -1,0 +1,16 @@
+# Installed on odroidn2 as /etc/systemd/system/odroid-disk-recover.service, next to
+# /usr/local/sbin/odroid-disk-recover (scripts/host/odroid-disk-recover.sh).
+# Installation and operation: docs/odroid-disk-recovery.md.
+#
+# No dependency on the WD500 mount: the run matters exactly when that disk is missing.
+# Type=exec so boot does not wait for the up-to-15-minute watch.
+[Unit]
+Description=Recover local WD500 runtime units after late disk arrival
+Documentation=https://github.com/alex-mextner/ha-configs-rs-bg-spomenik/blob/main/docs/odroid-disk-recovery.md
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/odroid-disk-recover
+
+[Install]
+WantedBy=multi-user.target

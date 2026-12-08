@@ -11,7 +11,7 @@
 # watchdogs, then the stacks, check `docker ps`, reboot.
 #
 # Not gated, because they do no harm on an empty home or need no data: sshd, networkd, docker.service itself,
-# tailscaled and tailscaled-anton (no node state: they wait for login or fail), cloudflared (no token until the
+# tailscaled (no node state: waits for login or fails), cloudflared (no token until the
 # sops secret decrypts), caddy-mextner (no Caddyfile), the GitHub runner (own token condition), kodi (on demand),
 # glances, bluetooth, ha-soil-moisture, ha-core-update-notice (own condition: ~/.env).
 {
