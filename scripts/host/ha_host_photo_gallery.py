@@ -315,6 +315,13 @@ class PhotoGallery:
                 raise GalleryError(msg)
             return epoch
 
+    def require_epoch(self, epoch: str) -> None:
+        """Reject a preparation superseded while it was downloading previews."""
+        with self.picture_lock:
+            if epoch != self.video_epoch:
+                msg = "gallery_superseded"
+                raise GalleryError(msg)
+
     def _sources(self) -> list[dict[str, str]]:
         path = self.config_dir / "photo-gallery.json"
         try:
@@ -617,6 +624,7 @@ class PhotoGallery:
         folder, used = self._prepare_folder(request_id)
         try:
             photos, total = self._collect_previews(candidates, folder, used, deadline)
+            self.require_epoch(video_epoch)
             write_private_json(
                 folder / "manifest.json",
                 {
@@ -676,9 +684,30 @@ class PhotoGallery:
         except GalleryError:
             return False
 
+    def confirmed_off(self) -> bool:
+        """Accept process absence; uncertain host state still needs native proof."""
+        try:
+            return self.running is not None and self.running() is False
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            return False
+
     def status(self, request_id: str, deadline: float | None = None) -> dict[str, Any]:
         """Observe current ownership without dispatching a media mutation."""
-        _folder, _manifest, allowed = self._manifest(request_id)
+        try:
+            _folder, _manifest, allowed = self._manifest(request_id)
+        except GalleryError:
+            # A completed/abandoned generation may already have been reclaimed.
+            # Positive native absence still reconciles its retained HA handle;
+            # an unknown or unverified active picture never authorizes Stop.
+            if self.confirmed_off() or self._active_picture_file(deadline) is None:
+                return {
+                    "ok": True,
+                    "active": False,
+                    "request_id": request_id,
+                    "count": 0,
+                    "retired": True,
+                }
+            raise
         return {
             "ok": True,
             "active": self._active_picture_file(deadline) in allowed,

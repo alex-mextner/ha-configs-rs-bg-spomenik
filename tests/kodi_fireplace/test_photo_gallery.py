@@ -350,6 +350,96 @@ class Preparation(unittest.TestCase):
         self.assertEqual(mutations, ["stop", "open"])
         self.assertEqual(active, ["second"])
 
+    def test_expired_dispatched_gallery_reconciles_after_shutdown_and_gc(self) -> None:
+        with patch.object(
+            self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
+        ):
+            first = self.command({"action": "prepare", "request_id": "first-day"})
+        self.rpc.return_value = {"ok": True, "body": {"result": "OK"}}
+        self.assertTrue(
+            self.command({"action": "open", "request_id": "first-day"})["ok"]
+        )
+        with patch.object(
+            gallery.time,
+            "time",
+            return_value=time.time() + gallery.PREPARED_LEASE_SECONDS + 1,
+        ):
+            self.service._cleanup_completed()
+        self.assertFalse(Path(first["directory"]).exists())
+        self.rpc.reset_mock()
+        retired = self.command({"action": "status", "request_id": "first-day"})
+        self.assertTrue(retired["ok"])
+        self.assertFalse(retired["active"])
+        self.rpc.assert_not_called()
+        with patch.object(
+            self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
+        ):
+            self.command({"action": "prepare", "request_id": "next-day"})
+        self.assertTrue(
+            self.command({"action": "open", "request_id": "next-day"})["ok"]
+        )
+        self.assertEqual(self.rpc.call_args.args[0], "Player.Open")
+
+    def test_missing_manifest_reconciles_native_picture_absence(self) -> None:
+        self.service.running = lambda: True
+        self.rpc.return_value = {
+            "ok": True,
+            "body": {"result": [{"playerid": 1, "type": "video"}]},
+        }
+        result = self.command({"action": "stop", "request_id": "retired"})
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["active"])
+        self.assertFalse(result["acted"])
+        self.assertEqual(
+            [call.args[0] for call in self.rpc.call_args_list],
+            ["Player.GetActivePlayers"],
+        )
+
+    def test_missing_manifest_never_authorizes_stopping_foreign_picture(self) -> None:
+        self.service.running = lambda: True
+        self.rpc.side_effect = [
+            {"ok": True, "body": {"result": [{"playerid": 2, "type": "picture"}]}},
+            {
+                "ok": True,
+                "body": {"result": {"item": {"file": "/foreign/picture.jpg"}}},
+            },
+        ]
+        result = self.command({"action": "stop", "request_id": "retired"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "gallery_manifest_invalid")
+        self.assertEqual(
+            [call.args[0] for call in self.rpc.call_args_list],
+            ["Player.GetActivePlayers", "Player.GetItem"],
+        )
+
+    def test_missing_manifest_and_unknown_native_state_keep_the_handle_unsettled(
+        self,
+    ) -> None:
+        self.service.running = lambda: True
+        self.rpc.side_effect = TimeoutError
+        result = self.command({"action": "stop", "request_id": "retired"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "kodi_unavailable")
+        self.assertEqual(
+            [call.args[0] for call in self.rpc.call_args_list],
+            ["Player.GetActivePlayers"],
+        )
+
+    def test_video_admitted_during_download_prevents_preparation_success(self) -> None:
+        responses = iter(self.responses("2025:10:15 00:00:00"))
+
+        def download(_source: dict, path: str, *_args: Any, **_kwargs: Any) -> bytes:
+            if "thumbnail" in path:
+                self.service.fence_pending_video()
+            return next(responses)
+
+        with patch.object(self.service, "_request", side_effect=download):
+            result = self.command({"action": "prepare", "request_id": "superseded"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "gallery_superseded")
+        self.assertFalse((self.service.root / "superseded").exists())
+        self.rpc.assert_not_called()
+
     def test_bad_pagination_is_rejected(self) -> None:
         with patch.object(self.service, "_request", return_value=self.response([], 1)):
             result = self.command({"action": "prepare", "request_id": "bad-page"})

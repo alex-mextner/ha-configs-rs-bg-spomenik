@@ -46,6 +46,9 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.status_release.set()
         self.block_first_status = False
         self.prepare_error = False
+        self.prepare_reason = "no_eligible_photos"
+        self.control_rejected = False
+        self.control_response_error = False
         self.open_is_owned = True
         self.open_response_error = False
         self.open_rejected = False
@@ -173,6 +176,15 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         if action == "open":
             command = {"method": "Player.Open", "request_id": request}
         else:
+            if self.control_rejected:
+                return {
+                    "status": 200,
+                    "content": {
+                        "ok": False,
+                        "request_id": request,
+                        "error": "kodi_unavailable",
+                    },
+                }
             observed = await self.photo_request({"gallery_request_id": request})
             if not observed["content"]["active"]:
                 return observed
@@ -189,6 +201,9 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
                 "status": 200,
                 "content": {"ok": True, "dispatched": True, "request_id": request},
             }
+        if self.control_response_error:
+            error_message = "Control response lost after dispatch"
+            raise HomeAssistantError(error_message)
         return await self.photo_request({"gallery_request_id": request})
 
     async def photo_request(self, data: dict) -> dict:
@@ -206,7 +221,7 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
                     "request_id": request,
                     "count": 1 if self.available else 0,
                     "directory": "/private/verified-session",
-                    "error": "no_eligible_photos" if not self.available else None,
+                    "error": self.prepare_reason if not self.available else None,
                 },
             }
         if self.status_unavailable:
@@ -445,6 +460,67 @@ class GalleryScriptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [call["method"] for call in self.kodi_calls()],
             ["Player.Open", "Player.Stop"],
+        )
+
+    async def test_next_day_launch_reconciles_a_retired_previous_handle(self) -> None:
+        await self.call("family_photos_projector")
+        previous = self.playing_request
+        self.active, self.playing_request = False, None
+        self.hass.states.async_set(
+            PROJECTOR,
+            "off",
+            {"power_intent_revision": "epoch:2", "last_power_intent": False},
+        )
+        await self.call("family_photos_projector")
+        self.assertTrue(self.active)
+        self.assertNotEqual(self.playing_request, previous)
+        self.assertEqual(self.playing_request, self.hass.states.get(ACTIVE).state)
+        self.assertEqual(
+            [call["method"] for call in self.kodi_calls()],
+            ["Player.Open", "Player.Open"],
+        )
+
+    async def test_superseded_preparation_never_powers_the_room(self) -> None:
+        self.available = False
+        self.prepare_reason = "gallery_superseded"
+        await self.call("family_photos_projector")
+        self.assertFalse(self.power_calls())
+        self.assertFalse(self.kodi_calls())
+
+    async def test_rejected_picture_controls_report_the_unconfirmed_outcome(
+        self,
+    ) -> None:
+        await self.call("family_photos_projector")
+        self.control_rejected = True
+        for script in (
+            "projector_gallery_next",
+            "projector_gallery_previous",
+            "projector_gallery_stop",
+        ):
+            self.calls.clear()
+            await self.call(script)
+            self.assertTrue(self.active)
+            self.assertFalse(self.kodi_calls())
+            notifications = [
+                data
+                for action, data in self.calls
+                if action == "persistent_notification.create"
+            ]
+            self.assertTrue(notifications)
+            self.assertIn("подтвердить", notifications[-1]["message"])
+
+    async def test_lost_stop_response_reports_uncertainty_and_retains_handle(
+        self,
+    ) -> None:
+        await self.call("family_photos_projector")
+        previous = self.playing_request
+        self.control_response_error = True
+        self.calls.clear()
+        await self.call("projector_gallery_stop")
+        self.assertFalse(self.active)
+        self.assertEqual(self.hass.states.get(ACTIVE).state, previous)
+        self.assertTrue(
+            any(action == "persistent_notification.create" for action, _ in self.calls)
         )
 
     async def test_delayed_old_stop_cannot_terminate_a_newer_launch(self) -> None:

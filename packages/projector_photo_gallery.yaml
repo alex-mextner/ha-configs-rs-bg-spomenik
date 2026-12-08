@@ -385,6 +385,25 @@ script:
       response_variable: mutation_response
       continue_on_error: true
     - if: |-
+        {{ gallery_control != 'open' and
+           (mutation_response.status | default(0) != 200
+            or mutation_response.content is not mapping
+            or mutation_response.content.get('ok') is not true
+            or mutation_response.content.get('request_id') != gallery_request_id) }}
+      then:
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: >-
+            {% if gallery_control == 'stop' %}
+              Не удалось подтвердить остановку фотографий. Проверьте связь с Kodi и повторите команду.
+            {% else %}
+              Не удалось подтвердить переключение фотографии. Проверьте связь с Kodi и повторите команду.
+            {% endif %}
+      - stop: Kodi не подтвердил выполнение команды фотогалереи.
+        error: true
+    - if: |-
         {{ gallery_control == 'stop' and mutation_response.status | default(0) == 200
            and mutation_response.content is mapping and mutation_response.content.get('ok') is true
            and mutation_response.content.get('request_id') == gallery_request_id
