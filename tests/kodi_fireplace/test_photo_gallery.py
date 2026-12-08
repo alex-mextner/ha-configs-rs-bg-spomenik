@@ -133,6 +133,39 @@ class ConnectionDeadline(unittest.TestCase):
         sock.close.assert_called_once()
 
 
+class DelayedPictureNative:
+    """A real ACK precedes GUI processing, as in Kodi 21.2's window queue."""
+
+    def __init__(self) -> None:
+        self.running = True
+        self.file = None
+        self.directory = None
+        self.lost_reply = False
+        self.calls = []
+        self.observed = threading.Event()
+        self.stopped = threading.Event()
+
+    def rpc(self, method: str, params: dict, **_kwargs: Any) -> dict:
+        self.calls.append(method)
+        result: Any = "OK"
+        if method == "Player.Open":
+            self.directory = params["item"]["path"]
+            if self.lost_reply:
+                raise TimeoutError
+        elif method == "Player.GetActivePlayers":
+            result = [{"playerid": 2, "type": "picture"}] if self.file else []
+            self.observed.set()
+        elif method == "Player.GetItem":
+            result = {"item": {"file": self.file}}
+        elif method == "Player.Stop":
+            self.file = None
+            self.stopped.set()
+        return {"ok": True, "body": {"result": result}}
+
+    def appear(self) -> None:
+        self.file = str(Path(self.directory) / "0000.jpg")
+
+
 class Preparation(unittest.TestCase):
     """Exercise pagination, privacy, empty state and playback ownership."""
 
@@ -268,6 +301,53 @@ class Preparation(unittest.TestCase):
         self.service._cleanup_completed()
         self.assertTrue(Path(prepared["directory"]).exists())
 
+    def test_gc_cannot_delete_a_generation_between_open_admission_and_dispatch(
+        self,
+    ) -> None:
+        with patch.object(
+            self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
+        ):
+            prepared = self.command({"action": "prepare", "request_id": "gc-race"})
+        folder = Path(prepared["directory"])
+        paused, release, attempted = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+        clock = [time.time()]
+        original_owned = gallery.owned_generation
+
+        def inspect_owned(path: Path) -> bool:
+            paused.set()
+            if not release.wait(2):
+                raise TimeoutError
+            return original_owned(path)
+
+        def open_gallery() -> dict:
+            attempted.set()
+            return self.command({"action": "open", "request_id": "gc-race"})
+
+        with (
+            patch.object(gallery, "owned_generation", side_effect=inspect_owned),
+            patch.object(gallery.time, "time", side_effect=lambda: clock[0]),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            cleanup = pool.submit(self.service._cleanup_completed)
+            self.assertTrue(paused.wait(2))
+            opened = pool.submit(open_gallery)
+            self.assertTrue(attempted.wait(2))
+            try:
+                with self.assertRaises(TimeoutError):
+                    opened.result(timeout=0.03)
+            finally:
+                clock[0] += gallery.PREPARED_LEASE_SECONDS + 1
+                release.set()
+            cleanup.result(timeout=2)
+            result = opened.result(timeout=2)
+        self.assertFalse(folder.exists())
+        self.assertEqual(result["error"], "gallery_manifest_invalid")
+        self.rpc.assert_not_called()
+
     def test_rogue_or_unknown_kodi_does_not_authorize_cache_deletion(self) -> None:
         folder = self.service.root / "uncertain"
         folder.mkdir(parents=True)
@@ -335,6 +415,7 @@ class Preparation(unittest.TestCase):
             return {"ok": True, "body": {"result": result}}
 
         self.rpc.side_effect = rpc
+        self.service.running = lambda: True
         with ThreadPoolExecutor(max_workers=2) as pool:
             stop = pool.submit(
                 self.service.command, {"action": "stop", "request_id": "first"}
@@ -439,6 +520,144 @@ class Preparation(unittest.TestCase):
         self.assertEqual(result["error"], "gallery_superseded")
         self.assertFalse((self.service.root / "superseded").exists())
         self.rpc.assert_not_called()
+
+    def delayed_picture(self, request_id: str = "late") -> DelayedPictureNative:
+        with patch.object(
+            self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
+        ):
+            self.command({"action": "prepare", "request_id": request_id})
+        native = DelayedPictureNative()
+        self.service.rpc = native.rpc
+        self.service.running = lambda: native.running
+        return native
+
+    def test_cancelled_ack_later_than_launch_polling_is_reconciled_periodically(
+        self,
+    ) -> None:
+        native = self.delayed_picture()
+        self.assertTrue(self.command({"action": "open", "request_id": "late"})["ok"])
+        for _ in range(10):
+            result = self.command({"action": "status", "request_id": "late"})
+            self.assertEqual(result["error"], "gallery_open_pending")
+        stopped = self.command({"action": "stop", "request_id": "late"})
+        self.assertEqual(stopped["error"], "gallery_open_pending")
+        self.assertFalse(native.stopped.is_set())
+        native.observed.clear()
+        with patch.object(gallery, "RECONCILE_INTERVAL", 0.01):
+            self.service.start_reconciler()
+            try:
+                self.assertTrue(native.observed.wait(1))
+                native.appear()
+                self.assertTrue(native.stopped.wait(1))
+            finally:
+                self.service.close()
+        self.assertEqual(self.service.journal.records["late"]["phase"], "settled")
+        self.assertIsNone(native.file)
+
+    def test_cancelled_ack_survives_service_restart_and_stops_only_its_late_picture(
+        self,
+    ) -> None:
+        native = self.delayed_picture()
+        self.command({"action": "open", "request_id": "late"})
+        self.command({"action": "stop", "request_id": "late"})
+        self.service.close()
+        self.service = gallery.PhotoGallery(
+            self.root, native.rpc, running=lambda: native.running
+        )
+        self.assertEqual(
+            self.service.journal.records["late"],
+            {"phase": "pending", "cancelled": True},
+        )
+        native.file = "/foreign/slideshow.jpg"
+        self.service.reconcile_cancelled()
+        self.assertFalse(native.stopped.is_set())
+        native.appear()
+        with patch.object(gallery, "RECONCILE_INTERVAL", 0.01):
+            self.service.start_reconciler()
+            try:
+                self.assertTrue(native.stopped.wait(1))
+            finally:
+                self.service.close()
+        self.assertEqual(self.service.journal.records["late"]["phase"], "settled")
+        self.assertEqual(self.service.journal.path.stat().st_mode & 0o777, 0o600)
+
+    def test_lost_open_reply_remains_pending_until_positive_owned_cancellation(
+        self,
+    ) -> None:
+        native = self.delayed_picture()
+        native.lost_reply = True
+        result = self.command({"action": "open", "request_id": "late"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(self.service.journal.records["late"]["phase"], "pending")
+        self.command({"action": "stop", "request_id": "late"})
+        self.service.reconcile_cancelled()
+        self.assertFalse(native.stopped.is_set())
+        native.appear()
+        self.service.reconcile_cancelled()
+        self.assertTrue(native.stopped.is_set())
+        self.assertEqual(self.service.journal.records["late"]["phase"], "settled")
+
+    def test_unobserved_dispatch_prevents_gc_even_after_preparation_lease_expires(
+        self,
+    ) -> None:
+        native = self.delayed_picture()
+        self.command({"action": "open", "request_id": "late"})
+        folder = self.service.root / "late"
+        with patch.object(
+            gallery.time,
+            "time",
+            return_value=time.time() + gallery.PREPARED_LEASE_SECONDS + 1,
+        ):
+            self.service._cleanup_completed()
+            self.assertTrue(folder.exists())
+            native.running = False
+            self.service._cleanup_completed()
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.service.journal.records["late"]["phase"], "settled")
+        native.file = "/unrelated/current.jpg"
+        native.running = True
+        status = self.command({"action": "status", "request_id": "late"})
+        self.assertTrue(status["ok"])
+        self.assertFalse(status["active"])
+        self.assertFalse(native.stopped.is_set())
+
+    def test_host_cancellation_is_visible_when_its_late_picture_appears(self) -> None:
+        native = self.delayed_picture()
+        self.command({"action": "open", "request_id": "late"})
+        self.service.fence_pending_video()
+        native.appear()
+        status = self.command({"action": "status", "request_id": "late"})
+        self.assertTrue(status["active"])
+        self.assertTrue(status["cancelled"])
+        self.service.reconcile_cancelled()
+        status = self.command({"action": "status", "request_id": "late"})
+        self.assertFalse(status["active"])
+        self.assertTrue(status["cancelled"])
+
+    def test_pending_dispatch_blocks_video_handoff_until_the_late_picture_is_settled(
+        self,
+    ) -> None:
+        native = self.delayed_picture()
+        self.command({"action": "open", "request_id": "late"})
+        with self.assertRaisesRegex(gallery.GalleryError, "gallery_open_pending"):
+            self.service.yield_to_video(time.monotonic() + 3)
+        self.assertFalse(native.stopped.is_set())
+        native.appear()
+        self.service.reconcile_cancelled()
+        self.service.yield_to_video(time.monotonic() + 3)
+        self.assertEqual(self.service.journal.records["late"]["phase"], "settled")
+
+    def test_a_generation_cannot_be_reopened_after_terminal_proof(self) -> None:
+        native = self.delayed_picture()
+        self.command({"action": "open", "request_id": "late"})
+        native.running = False
+        self.assertFalse(
+            self.command({"action": "status", "request_id": "late"})["active"]
+        )
+        native.running = True
+        result = self.command({"action": "open", "request_id": "late"})
+        self.assertEqual(result["error"], "gallery_request_already_used")
+        self.assertEqual(native.calls.count("Player.Open"), 1)
 
     def test_bad_pagination_is_rejected(self) -> None:
         with patch.object(self.service, "_request", return_value=self.response([], 1)):
@@ -599,6 +818,7 @@ class Preparation(unittest.TestCase):
             self.service, "_request", side_effect=self.responses("2025:10:15 00:00:00")
         ):
             self.command({"action": "prepare", "request_id": "status"})
+        self.service.running = lambda: True
         self.rpc.side_effect = [
             {"ok": True, "body": {"result": [{"playerid": 2, "type": "picture"}]}},
             {"ok": True, "body": {"result": {"item": {"file": "/some/other.jpg"}}}},

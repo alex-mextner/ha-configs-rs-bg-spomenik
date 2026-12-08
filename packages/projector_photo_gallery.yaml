@@ -221,13 +221,17 @@ script:
           {{ (gallery_status.status | default(0) == 200
               and gallery_status.content is mapping
               and gallery_status.content.get('ok') is true
-              and gallery_status.content.get('active') is true
+              and (gallery_status.content.get('active') is true
+                   or gallery_status.content.get('cancelled') is true)
               and gallery_status.content.get('request_id') == gallery_request_id)
              or repeat.index >= 10
              or as_timestamp(now()) >= confirmation_deadline | float }}
     - if: |-
         {{ states('input_text.projector_gallery_request') != gallery_request_id
-           or state_attr('media_player.projector', 'power_intent_revision') != power_revision }}
+           or state_attr('media_player.projector', 'power_intent_revision') != power_revision
+           or (gallery_status.content is mapping
+               and gallery_status.content.get('request_id') == gallery_request_id
+               and gallery_status.content.get('cancelled') is true) }}
       then:
       - action: script.projector_gallery_picture_command
         data:
@@ -240,6 +244,10 @@ script:
            or gallery_status.content.get('active') is not true
            or gallery_status.content.get('request_id') != gallery_request_id }}
       then:
+      - action: script.projector_gallery_picture_command
+        data:
+          gallery_control: stop
+          gallery_request_id: '{{ gallery_request_id }}'
       - action: persistent_notification.create
         data:
           notification_id: projector_photo_gallery
@@ -305,9 +313,7 @@ script:
           {{ [states('input_text.projector_gallery_active_request'),
               states('input_text.projector_gallery_dispatched_request')]
              | reject('in', ['', 'unknown', 'unavailable']) | unique | list }}
-        gallery_status:
-          status: 0
-          content: {}
+        stop_failures: []
     - action: input_text.set_value
       target:
         entity_id: input_text.projector_gallery_request
@@ -316,10 +322,28 @@ script:
     - repeat:
         for_each: '{{ candidate_requests }}'
         sequence:
+        - variables:
+            stop_result: {}
         - action: script.projector_gallery_picture_command
           data:
             gallery_control: stop
             gallery_request_id: '{{ repeat.item }}'
+          response_variable: stop_result
+          continue_on_error: true
+        - if: '{{ stop_result is not mapping or stop_result.get(''ok'') is not true }}'
+          then:
+          - variables:
+              stop_failures: '{{ stop_failures + [repeat.item] }}'
+    - if: '{{ stop_failures | count > 0 }}'
+      then:
+      - action: persistent_notification.create
+        data:
+          notification_id: projector_photo_gallery
+          title: Фотографии на проекторе
+          message: Не удалось подтвердить остановку всех запросов фотографий. Отмена запрошена для каждого показа;
+            проверьте связь с Kodi и повторите команду.
+      - stop: Не все остановки фотогалереи подтверждены.
+        error: true
     max: 10
   projector_gallery_picture_command:
     alias: Изменить показ фотографий
@@ -424,6 +448,7 @@ script:
     - variables:
         result:
           attempted: true
+          ok: true
     - stop: Return the attempted gallery operation
       response_variable: result
 automation:

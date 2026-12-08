@@ -45,6 +45,7 @@ MAX_SOURCES = 2
 REQUEST_TIMEOUT = 6.0
 PREPARE_TIMEOUT = 75.0
 PREPARED_LEASE_SECONDS = 600.0
+RECONCILE_INTERVAL = 2.0
 READ_CHUNK = 64 * 1024
 JPEG_MARKER = 0xFF
 JPEG_APP1 = 0xE1
@@ -89,6 +90,126 @@ def write_private(path: Path, data: bytes) -> None:
 def write_private_json(path: Path, value: dict[str, Any]) -> None:
     """Create a private marker or immutable completed manifest exactly once."""
     write_private(path, json.dumps(value).encode())
+
+
+def replace_private_json(path: Path, value: dict[str, Any]) -> None:
+    """Publish a mutable private receipt atomically, without losing the old one."""
+    temporary = path.with_name(path.name + "." + uuid4().hex)
+    try:
+        write_private_json(temporary, value)
+        with temporary.open("rb") as stream:
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def valid_dispatches(value: Any) -> bool:
+    """Validate the bounded durable journal without trusting malformed history."""
+    if not isinstance(value, dict) or len(value) > MAX_REQUESTS:
+        return False
+    for request_id, receipt in value.items():
+        if (
+            not isinstance(request_id, str)
+            or not ID.fullmatch(request_id)
+            or not isinstance(receipt, dict)
+            or set(receipt) != {"phase", "cancelled"}
+            or receipt["phase"] not in ("pending", "active", "settled")
+            or type(receipt["cancelled"]) is not bool
+        ):
+            return False
+    return True
+
+
+class DispatchJournal:
+    """Durable one-shot dispatches; callers serialize changes with picture_lock."""
+
+    def __init__(self, path: Path) -> None:
+        """Load bounded receipts without contacting Kodi."""
+        self.path = path
+        self.records: dict[str, dict[str, Any]] = {}
+        self.valid = True
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+                raise ValueError  # noqa: TRY301 - one durable-data boundary
+            stored = json.loads(path.read_text())
+            if (
+                set(stored) != {"version", "dispatches"}
+                or type(stored["version"]) is not int
+                or stored["version"] != 1
+                or not valid_dispatches(stored["dispatches"])
+            ):
+                raise ValueError  # noqa: TRY301 - one durable-data boundary
+            self.records = stored["dispatches"]
+        except FileNotFoundError:
+            if path.is_symlink():
+                self.valid = False
+        except (OSError, ValueError, KeyError, TypeError):
+            self.valid = False
+
+    def require(self) -> None:
+        """Fail closed when durable history cannot be trusted."""
+        if not self.valid:
+            msg = "gallery_history_invalid"
+            raise GalleryError(msg)
+
+    def commit(self, records: dict[str, dict[str, Any]]) -> None:
+        """Publish before changing memory; prune only settled history."""
+        self.require()
+        while len(records) > MAX_REQUESTS:
+            retired = next(
+                (
+                    key
+                    for key, receipt in records.items()
+                    if receipt["phase"] == "settled"
+                ),
+                None,
+            )
+            if retired is None:
+                msg = "gallery_unsettled_limit"
+                raise GalleryError(msg)
+            del records[retired]
+        if records != self.records:
+            replace_private_json(self.path, {"version": 1, "dispatches": records})
+            self.records = records
+
+    def change(self, request_id: str, **changes: Any) -> None:
+        """Persist a single receipt transition under the caller lock."""
+        records = {key: dict(receipt) for key, receipt in self.records.items()}
+        if request_id not in records:
+            records[request_id] = {"phase": "pending", "cancelled": False}
+        records[request_id].update(changes)
+        self.commit(records)
+
+    def cancel_pending(self) -> None:
+        """Cancel only unconfirmed Opens while preserving confirmed playback."""
+        records = {key: dict(receipt) for key, receipt in self.records.items()}
+        for receipt in records.values():
+            if receipt["phase"] == "pending":
+                receipt["cancelled"] = True
+        self.commit(records)
+
+    def cancelled(self) -> list[str]:
+        """List only cancellations still requiring positive settlement."""
+        return [
+            key
+            for key, receipt in self.records.items()
+            if receipt["cancelled"] and receipt["phase"] != "settled"
+        ]
+
+    def pending(self) -> list[str]:
+        """List dispatched Opens that have never been observed active."""
+        return [
+            key
+            for key, receipt in self.records.items()
+            if receipt["phase"] == "pending"
+        ]
 
 
 def jpeg_segment(data: bytes, position: int) -> tuple[int, bytes, int]:
@@ -286,13 +407,27 @@ class PhotoGallery:
         self.lock = threading.Lock()
         self.running = running
         self.coordinate: Callable[..., Any] | None = None
+        self.coordinate_begin: Callable[..., Any] | None = None
         self.picture_lock = threading.RLock()
         self.video_epoch = str(uuid4())
         self.accepted: dict[str, tuple[str, float]] = {}
+        self.journal = DispatchJournal(self.config_dir / "photo-gallery-dispatch.json")
+        self.reconcile_wake = threading.Event()
+        self.reconcile_stop = threading.Event()
+        self.reconciler: threading.Thread | None = None
 
     def begin(self, request_id: str) -> dict[str, Any]:
+        """Take shared video authority before recording a queued photo request."""
+
+        def invoke() -> dict[str, Any]:
+            return self._begin(request_id)
+
+        return self.coordinate_begin(invoke) if self.coordinate_begin else invoke()
+
+    def _begin(self, request_id: str) -> dict[str, Any]:
         """Capture admission before a request can wait behind an older launcher."""
         with self.picture_lock:
+            self.journal.require()
             now = time.monotonic()
             self.accepted = {
                 key: value for key, value in self.accepted.items() if value[1] > now
@@ -303,6 +438,8 @@ class PhotoGallery:
             if len(self.accepted) >= MAX_REQUESTS:
                 msg = "gallery_busy"
                 raise GalleryError(msg)
+            self.journal.cancel_pending()
+            self.reconcile_wake.set()
             self.accepted[request_id] = (self.video_epoch, now + PREPARED_LEASE_SECONDS)
         return {"ok": True, "request_id": request_id}
 
@@ -509,27 +646,53 @@ class PhotoGallery:
             msg = "kodi_unavailable"
             raise GalleryError(msg) from error
 
+    def _observe_dispatches(self, file: str | None, *, off: bool = False) -> None:
+        """Settle one-shot receipts only after positive native evidence."""
+        records = {key: dict(receipt) for key, receipt in self.journal.records.items()}
+        for request_id, receipt in records.items():
+            if receipt["phase"] == "settled":
+                continue
+            if off:
+                receipt["phase"] = "settled"
+                continue
+            try:
+                active = file in self._manifest(request_id)[2]
+            except GalleryError:
+                if file is None and receipt["phase"] == "active":
+                    receipt["phase"] = "settled"
+                continue
+            if active:
+                receipt["phase"] = "active"
+            elif receipt["phase"] == "active":
+                receipt["phase"] = "settled"
+        self.journal.commit(records)
+
     def _cleanup_completed(self) -> None:
-        """Remove our finished or interrupted generations; preserve uncertain state."""
+        """Keep pending dispatches even past lease expiry, until terminal proof."""
         try:
-            active_file = (
-                self._active_picture_file()
-                if self.running is None or self.running()
-                else None
-            )
-            active = Path(active_file).parent if active_file else None
-            folders = list(self.root.iterdir())
+            with self.picture_lock:
+                self.journal.require()
+                off = self.confirmed_off()
+                file = None if off else self._active_picture_file()
+                self._observe_dispatches(file, off=off)
+                active = Path(file).parent if file else None
+                unsettled = {
+                    key
+                    for key, receipt in self.journal.records.items()
+                    if receipt["phase"] != "settled"
+                }
+                for folder in self.root.iterdir():
+                    if (
+                        folder == active
+                        or folder.name in unsettled
+                        or not owned_generation(folder)
+                        or generation_leased(folder)
+                    ):
+                        continue
+                    with suppress(OSError):
+                        shutil.rmtree(folder)
         except (GalleryError, OSError, RuntimeError, subprocess.TimeoutExpired):
             return
-        for folder in folders:
-            if (
-                folder == active
-                or not owned_generation(folder)
-                or generation_leased(folder)
-            ):
-                continue
-            with suppress(OSError):
-                shutil.rmtree(folder)
 
     def _prepare_folder(self, request_id: str) -> tuple[Path, int]:
         if self.root.is_symlink():
@@ -624,7 +787,6 @@ class PhotoGallery:
         folder, used = self._prepare_folder(request_id)
         try:
             photos, total = self._collect_previews(candidates, folder, used, deadline)
-            self.require_epoch(video_epoch)
             write_private_json(
                 folder / "manifest.json",
                 {
@@ -637,6 +799,7 @@ class PhotoGallery:
             )
             (folder / "preparing.json").unlink()
             self.audit("photo_gallery_prepared", count=len(photos), bytes=total - used)
+            self.require_epoch(video_epoch)
             return {
                 "ok": True,
                 "request_id": request_id,
@@ -691,29 +854,53 @@ class PhotoGallery:
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
             return False
 
-    def status(self, request_id: str, deadline: float | None = None) -> dict[str, Any]:
-        """Observe current ownership without dispatching a media mutation."""
-        try:
-            _folder, _manifest, allowed = self._manifest(request_id)
-        except GalleryError:
-            # A completed/abandoned generation may already have been reclaimed.
-            # Positive native absence still reconciles its retained HA handle;
-            # an unknown or unverified active picture never authorizes Stop.
-            if self.confirmed_off() or self._active_picture_file(deadline) is None:
-                return {
-                    "ok": True,
-                    "active": False,
-                    "request_id": request_id,
-                    "count": 0,
-                    "retired": True,
-                }
-            raise
+    @staticmethod
+    def _inactive(request_id: str, *, cancelled: bool = False) -> dict[str, Any]:
         return {
             "ok": True,
-            "active": self._active_picture_file(deadline) in allowed,
+            "active": False,
             "request_id": request_id,
-            "count": len(allowed),
+            "count": 0,
+            "retired": True,
+            "cancelled": cancelled,
         }
+
+    def status(self, request_id: str, deadline: float | None = None) -> dict[str, Any]:
+        """Observe and durably settle ownership; absence alone cannot cancel an ACK."""
+        with self.picture_lock:
+            self.journal.require()
+            receipt = self.journal.records.get(request_id, {})
+            if receipt.get("phase") == "settled":
+                return self._inactive(
+                    request_id, cancelled=receipt.get("cancelled", False)
+                )
+            off = self.confirmed_off()
+            if off:
+                self._observe_dispatches(None, off=True)
+                return self._inactive(request_id)
+            file = self._active_picture_file(deadline)
+            self._observe_dispatches(file)
+            receipt = self.journal.records.get(request_id, {})
+            if receipt.get("phase") == "pending":
+                msg = "gallery_open_pending"
+                raise GalleryError(msg)
+            if receipt.get("phase") == "settled":
+                return self._inactive(
+                    request_id, cancelled=receipt.get("cancelled", False)
+                )
+            try:
+                allowed = self._manifest(request_id)[2]
+            except GalleryError:
+                if file is None:
+                    return self._inactive(request_id)
+                raise
+            return {
+                "ok": True,
+                "active": file in allowed,
+                "request_id": request_id,
+                "count": len(allowed),
+                "cancelled": receipt.get("cancelled", False),
+            }
 
     def validate_open(self, request_id: str) -> None:
         """Validate under coordinator authority before cancelling an older video."""
@@ -726,10 +913,39 @@ class PhotoGallery:
                 msg = "gallery_expired"
                 raise GalleryError(msg)
 
+    def _register_open(self, request_id: str, deadline: float) -> None:
+        """Persist uncertainty before dispatch; a generation is opened at most once."""
+        self.journal.require()
+        marker = self.root / request_id / "dispatched.json"
+        if request_id in self.journal.records or marker.exists():
+            msg = "gallery_request_already_used"
+            raise GalleryError(msg)
+        if self.journal.pending():
+            off = self.confirmed_off()
+            self._observe_dispatches(
+                None if off else self._active_picture_file(deadline), off=off
+            )
+        if self.journal.pending():
+            self.journal.cancel_pending()
+            self.reconcile_wake.set()
+            msg = "gallery_open_pending"
+            raise GalleryError(msg)
+        write_private_json(
+            marker, {"request_id": request_id, "start": START.isoformat()}
+        )
+        self.journal.change(request_id, phase="pending", cancelled=False)
+
+    def _cancel_dispatch(self, request_id: str) -> None:
+        receipt = self.journal.records.get(request_id)
+        if receipt and receipt["phase"] != "settled" and not receipt["cancelled"]:
+            self.journal.change(request_id, cancelled=True)
+            self.reconcile_wake.set()
+
     def _mutate(self, action: str, request_id: str, deadline: float) -> dict[str, Any]:
         with self.picture_lock:
             if action == "open":
                 self.validate_open(request_id)
+                self._register_open(request_id, deadline)
                 self._rpc_result(
                     "Player.Open",
                     {
@@ -742,6 +958,8 @@ class PhotoGallery:
                     deadline,
                 )
                 return {"ok": True, "dispatched": True, "request_id": request_id}
+            if action == "stop":
+                self._cancel_dispatch(request_id)
             observed = self.status(request_id, deadline)
             if not observed["active"]:
                 return {**observed, "acted": False}
@@ -771,26 +989,73 @@ class PhotoGallery:
         return invoke()
 
     def fence_pending_video(self) -> None:
-        """Invalidate older preparations when explicit video intent is accepted."""
+        """Cancel unconfirmed dispatches and fence preparation without native I/O."""
         with self.picture_lock:
+            self.journal.require()
+            self.journal.cancel_pending()
             self.video_epoch = str(uuid4())
+            self.reconcile_wake.set()
 
     def yield_to_video(self, deadline: float) -> None:
-        """Stop an owned picture for an already accepted explicit video transition."""
+        """Require settlement of old ACKs before allowing any newer video Open."""
         with self.picture_lock:
-            file = (
-                self._active_picture_file(deadline)
-                if self.running is None or self.running()
-                else None
-            )
+            self.journal.require()
+            off = self.confirmed_off()
+            file = None if off else self._active_picture_file(deadline)
+            self._observe_dispatches(file, off=off)
+            if self.journal.pending():
+                self.journal.cancel_pending()
+                self.reconcile_wake.set()
+                msg = "gallery_open_pending"
+                raise GalleryError(msg)
             if file is not None and not self.owns_picture_file(file):
                 msg = "foreign_picture_active"
                 raise GalleryError(msg)
             if file is not None:
+                self._cancel_dispatch(Path(file).parent.name)
                 self._rpc_result("Player.Stop", {"playerid": 2}, deadline)
-                if self._active_picture_file(deadline) is not None:
+                current = self._active_picture_file(deadline)
+                self._observe_dispatches(current)
+                if current is not None:
                     msg = "gallery_stop_unconfirmed"
                     raise GalleryError(msg)
+
+    def reconcile_cancelled(self) -> None:
+        """Retry only unfinished own cancellations, through the shared actor lock."""
+        with self.picture_lock:
+            requests = self.journal.cancelled() if self.journal.valid else []
+        for request_id in requests:
+            if self.reconcile_stop.is_set():
+                return
+            self.operation("stop", request_id)
+
+    def _reconcile_loop(self) -> None:
+        while not self.reconcile_stop.is_set():
+            with self.picture_lock:
+                pending = (
+                    bool(self.journal.cancelled()) if self.journal.valid else False
+                )
+            self.reconcile_wake.wait(RECONCILE_INTERVAL if pending else None)
+            self.reconcile_wake.clear()
+            if not self.reconcile_stop.is_set():
+                self.reconcile_cancelled()
+
+    def start_reconciler(self) -> None:
+        """Resume durable cancellation on service startup, with no idle polling."""
+        if self.reconciler is not None:
+            return
+        self.reconciler = threading.Thread(
+            target=self._reconcile_loop, name="projector-gallery-reconcile", daemon=True
+        )
+        self.reconciler.start()
+        self.reconcile_wake.set()
+
+    def close(self) -> None:
+        """Stop background work; unfinished receipts remain durable for restart."""
+        self.reconcile_stop.set()
+        self.reconcile_wake.set()
+        if self.reconciler is not None:
+            self.reconciler.join(timeout=2.0)
 
     def operation(self, action: str, request_id: str) -> dict[str, Any]:
         """Keep failed ownership or coordination checks fail-closed and sanitized."""

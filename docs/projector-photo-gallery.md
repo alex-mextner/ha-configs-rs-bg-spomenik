@@ -4,7 +4,14 @@ Launch `script.family_photos_projector` (Фотографии на проект�
 and stop use `script.projector_gallery_next`, `script.projector_gallery_previous`,
 and `script.projector_gallery_stop`. Stop also cancels pending launch; bounded preparation may finish without
 starting devices. An already dispatched Open is reconciled after its reply and
-only the cancelled session is stopped. A short host admission records video intent
+only the cancelled session is stopped. Kodi 21.2 acknowledges a slideshow before
+its GUI queue executes it. A private durable dispatch receipt therefore survives
+HA/host restarts and is not cleared by an inactive player alone. Cancelled pending
+Opens are reconciled periodically until their exact slideshow appears and is
+stopped, or Kodi process absence is positively confirmed. No polling runs without
+an unfinished cancellation. Unsettled dispatches retain their cache and block a
+new video Open; a confirmed Kodi shutdown resolves an otherwise unknown outcome.
+A short host admission records video intent
 before waiting in the launch queue; late preparation cannot revive a gallery
 request superseded by a newer video request.
 The existing paired projector/Kodi start action handles power. Manual power-off
