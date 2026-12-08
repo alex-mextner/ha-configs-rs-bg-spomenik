@@ -237,6 +237,20 @@ read_unit_job() {
   read -r _id _name odroid_job_kind _state <<< "$jobs" || true
 }
 
+# Every observed management state, including post-start checks, latches the same
+# run-wide barrier. Call in the current shell so that state survives the helper.
+observe_management() {
+  local unit=$1 state=$2
+  read_unit_job "$unit"
+  if [[ $state == deactivating || ( -n $odroid_job_kind && $odroid_job_kind != start ) ]]; then
+    odroid_management_unit=$unit
+    odroid_start_outcome=deferred
+    warn "$unit recovery deferred: state=$state job=${odroid_job_kind:-none}"
+    return 0
+  fi
+  return 1
+}
+
 # A condition-skipped start returns success but leaves the unit inactive.
 start_unit() {
   local unit=$1 state remaining limit status uptime _idle now
@@ -272,15 +286,13 @@ start_unit() {
     else
       # A stop can arrive after the earlier inspection. Preserve it and make the
       # deferral explicit when it is still observable; never retry with replace.
-      read_unit_job "$unit"
-      if [[ -n $odroid_job_kind && $odroid_job_kind != start ]]; then
-        odroid_start_outcome=deferred
-        warn "$unit deferred to its $odroid_job_kind job"
-      fi
+      state=$(systemctl is-active "$unit")
+      observe_management "$unit" "$state" || true
     fi
     return 1
   fi
   state=$(systemctl is-active "$unit")
+  observe_management "$unit" "$state" && return 1
   [[ $state == active || $state == reloading ]] && return 0
   err "$unit remains $state after start; unit conditions are unchanged"
   return 1
@@ -300,10 +312,7 @@ recover() {
       deferred+=("$unit")
       continue
     fi
-    read_unit_job "$unit"
-    if [[ $state == deactivating || ( -n $odroid_job_kind && $odroid_job_kind != start ) ]]; then
-      warn "$unit recovery deferred: state=$state job=${odroid_job_kind:-none}"
-      odroid_management_unit=$unit
+    if observe_management "$unit" "$state"; then
       deferred+=("$unit")
       continue
     fi
@@ -333,10 +342,7 @@ recover() {
     case $odroid_start_outcome in
       timeout) timed_out+=("$unit") ;;
       budget) budget_exhausted+=("$unit") ;;
-      deferred)
-        odroid_management_unit=$unit
-        deferred+=("$unit")
-        ;;
+      deferred) deferred+=("$unit") ;;
       *)
         err "could not start $unit ($disk), it was $state: journalctl -u '$unit'"
         failed+=("$unit")

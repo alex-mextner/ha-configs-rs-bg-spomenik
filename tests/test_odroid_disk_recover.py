@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 import unittest
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,6 +36,12 @@ SWAP = r"mnt-wd500-odroid\x2drt-swapfile.swap"
 
 SYSTEMCTL_STUB = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FIX/systemctl.log"
+apply_post_start() {
+  local unit=$1
+  if [ -f "$FIX/after-start-state/$unit" ]; then cat "$FIX/after-start-state/$unit" > "$FIX/units/$unit"; fi
+  if [ -f "$FIX/after-start-job/$unit" ]; then cat "$FIX/after-start-job/$unit" > "$FIX/jobs/$unit"; fi
+  return 0
+}
 case "$1" in
   is-system-running)
     if [ -n "$SETTLE_DELAY" ]; then command -p sleep "$SETTLE_DELAY"; fi
@@ -62,14 +68,15 @@ case "$1" in
     if [ -f "$FIX/block/$2" ]; then
       exec "$TEST_PYTHON" "$FIX/block-client.py" "$FIX" "$2"
     fi
-    if [ -f "$FIX/fail/$2" ]; then echo "Job for $2 failed." >&2; exit 1; fi
+    if [ -f "$FIX/fail/$2" ]; then apply_post_start "$2"; echo "Job for $2 failed." >&2; exit 1; fi
     if [ -f "$FIX/skipped/$2" ]; then exit 0; fi
     if [ -f "$FIX/start-delay/$2" ]; then command -p sleep "$(cat "$FIX/start-delay/$2")"; fi
     # Model ha-compose's real Requires=docker.service after the stop completed.
     if [ "$2" = ha-compose.service ] && [ -f "$FIX/finished-docker-stop" ]; then
       echo active > "$FIX/units/docker.service"
     fi
-    echo active > "$FIX/units/$2" ;;
+    echo active > "$FIX/units/$2"
+    apply_post_start "$2" ;;
   *) exit 1 ;;
 esac
 """
@@ -148,6 +155,8 @@ class Scenario:
     completed_stop_before_dependent: bool = False
     job_types: Mapping[str, str] = field(default_factory=dict)
     start_delays: Mapping[str, int] = field(default_factory=dict)
+    after_start_states: Mapping[str, str] = field(default_factory=dict)
+    after_start_jobs: Mapping[str, str] = field(default_factory=dict)
     start_timeout_sec: str = "600"
     start_budget_sec: str = "900"
     process_timeout: int = 20
@@ -226,6 +235,17 @@ def _gnu_timeout() -> str:
     raise RuntimeError(message)
 
 
+def _write_post_start_fixture(root: Path, scenario: Scenario) -> None:
+    for category, outcomes in (
+        ("after-start-state", scenario.after_start_states),
+        ("after-start-job", scenario.after_start_jobs),
+    ):
+        for unit, outcome in outcomes.items():
+            (root / "fixtures" / category / unit).write_text(
+                f"{outcome}\n", encoding="utf-8"
+            )
+
+
 def _make_fixture(root: Path, scenario: Scenario) -> None:
     for relative in (
         "bin",
@@ -240,6 +260,8 @@ def _make_fixture(root: Path, scenario: Scenario) -> None:
         "fixtures/helper-only",
         "fixtures/racing-stop",
         "fixtures/start-delay",
+        "fixtures/after-start-state",
+        "fixtures/after-start-job",
     ):
         (root / relative).mkdir()
     for name, content in (
@@ -276,6 +298,7 @@ def _make_fixture(root: Path, scenario: Scenario) -> None:
         (root / "fixtures/jobs" / unit).write_text(f"{job_type}\n", encoding="utf-8")
     for unit, delay in scenario.start_delays.items():
         (root / "fixtures/start-delay" / unit).write_text(str(delay), encoding="utf-8")
+    _write_post_start_fixture(root, scenario)
     (root / "alert.env").write_text(scenario.alert_env, encoding="utf-8")
     (root / "fixtures/block-client.py").write_text(BLOCKING_CLIENT, encoding="utf-8")
 
@@ -970,26 +993,60 @@ class DiskRecoveryTests(unittest.TestCase):
         self.assertLess(result.elapsed, 6)
 
     def test_completed_observed_stop_does_not_restart_through_dependent(self) -> None:
-        for origin in ("deactivating", "active", "racing"):
+        base = Scenario(
+            present=(WD500,),
+            units={DOCKER: "inactive", HA_COMPOSE: "inactive"},
+            completed_stop_before_dependent=True,
+        )
+        cases = (
+            (
+                "deactivating",
+                replace(
+                    base,
+                    units={DOCKER: "deactivating", HA_COMPOSE: "inactive"},
+                    job_types={DOCKER: "stop"},
+                ),
+                [],
+            ),
+            (
+                "active",
+                replace(
+                    base,
+                    units={DOCKER: "active", HA_COMPOSE: "inactive"},
+                    job_types={DOCKER: "stop"},
+                ),
+                [],
+            ),
+            ("racing", replace(base, racing_stops=(DOCKER,)), [DOCKER]),
+            (
+                "post-start-deactivating",
+                replace(
+                    base,
+                    after_start_states={DOCKER: "deactivating"},
+                    after_start_jobs={DOCKER: "stop"},
+                ),
+                [DOCKER],
+            ),
+            (
+                "post-start-active-job",
+                replace(base, after_start_jobs={DOCKER: "stop"}),
+                [DOCKER],
+            ),
+            (
+                "error-deactivating-no-job",
+                replace(
+                    base, failing=(DOCKER,), after_start_states={DOCKER: "deactivating"}
+                ),
+                [DOCKER],
+            ),
+        )
+        for origin, scenario, expected_starts in cases:
             with self.subTest(origin=origin):
-                result = _run(
-                    Scenario(
-                        present=(WD500,),
-                        units={
-                            DOCKER: "inactive" if origin == "racing" else origin,
-                            HA_COMPOSE: "inactive",
-                        },
-                        job_types={} if origin == "racing" else {DOCKER: "stop"},
-                        racing_stops=(DOCKER,) if origin == "racing" else (),
-                        completed_stop_before_dependent=True,
-                    )
-                )
+                result = _run(scenario)
                 self.assertEqual(result.unit_states[DOCKER], "inactive")
                 self.assertEqual(result.unit_states[HA_COMPOSE], "inactive")
                 self.assertEqual(result.status, 1)
-                self.assertEqual(
-                    result.start_calls, [DOCKER] if origin == "racing" else []
-                )
+                self.assertEqual(result.start_calls, expected_starts)
                 self.assertEqual(result.remaining_jobs, {})
                 self.assertIn(f"is-active {HA_COMPOSE}", result.calls)
                 self.assertIn(DOCKER, result.telegram[0])
