@@ -1,5 +1,5 @@
 # Host config for odroidn2: the headless home server on the ODROID-N2+ that replaces the Armbian install
-# (Home Assistant and its sidecars, LAN DHCP/DNS, Kodi on the projector, Anton's storage). What runs here and
+# (Home Assistant and its sidecars, LAN DHCP/DNS, Kodi on the projector). What runs here and
 # why: README.md; the move from Armbian: MIGRATION.md.
 {
   modulesPath,
@@ -24,7 +24,6 @@ in
     ./modules/media.nix
     ./modules/edge.nix
     ./modules/ultra-timers.nix
-    ./modules/anton.nix
     ./modules/cutover-gate.nix
     ../dotfiles/nixos.nix
   ];

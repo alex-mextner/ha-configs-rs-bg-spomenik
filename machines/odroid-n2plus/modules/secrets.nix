@@ -5,7 +5,7 @@
 #
 # Here: long-lived values that configure a service, and values that must not appear in this public repository
 # (tailnet addresses). Not here (README.md, Secrets): application state that moves with its data (Home Assistant's
-# secrets.yaml/.env and .storage, tailscale node state, Anton's keys under /home/anton), the backup password and
+# secrets.yaml/.env and .storage, tailscale node state), the backup password and
 # rclone token (machines/backup README, provisioned by hand), and the one-hour GitHub runner registration token
 # (edge.nix).
 {

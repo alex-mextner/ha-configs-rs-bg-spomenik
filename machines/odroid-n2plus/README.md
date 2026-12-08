@@ -1,8 +1,8 @@
 # odroid-n2plus: NixOS 26.05 on the Hardkernel ODROID-N2+
 
 The home server `odroidn2` (Amlogic S922X / G12B, 3.7 GB RAM, 64 GB eMMC) that replaces the Armbian install:
-Home Assistant and its sidecars, the LAN's DHCP and DNS, Kodi on the HDMI projector, the Cloudflare Tunnel, and
-Anton's storage. Static `192.168.0.39/24` on `end0`, SSH with keys only. The move from Armbian, with rollback:
+Home Assistant and its sidecars, the LAN's DHCP and DNS, Kodi on the HDMI projector, and the Cloudflare Tunnel.
+Static `192.168.0.39/24` on `end0`, SSH with keys only. The move from Armbian, with rollback:
 [`MIGRATION.md`](MIGRATION.md). `docs/network.md` and `AGENTS.md` still give 192.168.0.39 to the HA PC; that is
 stale: the ODROID holds .39.
 
@@ -12,7 +12,7 @@ stale: the ODROID holds .39.
 | `configuration.nix` | network, SSH, users `ultra` (1000) and the module list, zram, Nix settings |
 | `hardware/odroid-n2plus.nix` | board support on the stock nixpkgs aarch64 kernel, extlinux boot, SD image layout |
 | `modules/nic-alive.nix` | reboots when the on-board NIC has carrier but receives nothing for 10 minutes |
-| `modules/storage.nix` | Anton's disk `/mnt/storage` (automount, never formatted), the WD500 `/mnt/wd500`, `~/Downloads` on it |
+| `modules/storage.nix` | the WD500 `/mnt/wd500`, `~/Downloads` on it |
 | `modules/memory.nix` | `docker.slice` and the MemoryMax of the nixpkgs services (budget in the file) |
 | `modules/home-assistant.nix` | Docker, BlueZ, `ha-compose`, `ha-host-actions`, `ha-mdns`, `ha-soil-moisture`, HA fail-safe timers |
 | `ha/compose.odroid.yaml` | this board's Compose overlay for the HA stack (image pins, memory limits, ha-net, macvlan parent) |
@@ -21,7 +21,6 @@ stale: the ODROID holds .39.
 | `modules/media.nix` | Kodi on demand (kodi-gbm on HDMI, X11 build in Xvfb headless), Transmission, Glances |
 | `modules/edge.nix` | cloudflared (remotely managed tunnel), caddy for mextner.com, its GitHub deploy runner |
 | `modules/ultra-timers.nix` | ultra's periodic jobs: PrintOps snapshot, router CLI, Tasks backup pull and drill |
-| `modules/anton.nix` | user `anton` (1002), his userspace tailscaled, `rclone serve sftp /mnt/storage` on 127.0.0.1:2224, his benchmark |
 | `modules/cutover-gate.nix` | first-boot gate: the stacks, timers and backup that touch ultra's data stay off until `/var/lib/odroid-n2plus/data-restored` exists |
 | `modules/secrets.nix`, `secrets/secrets.sops.yaml`, `.sops.yaml` | sops-nix: encrypted secrets and their recipients |
 | `pkgs/uboot-odroid-n2.nix` | mainline U-Boot (`odroid-n2_defconfig`), the BL33 stage |
@@ -54,8 +53,6 @@ ext4 root partition.
 | mextner.com origin | `caddy-mextner.service` | 127.0.0.1:8081 | `/var/www/mextner.com`, Caddyfile from the site repo |
 | mextner.com deploy runner | `github-runner-odroid-mextner.service` (nixpkgs module) | - | `/var/lib/github-runner/odroid-mextner` |
 | Tailscale (ultra's tailnet) | `tailscaled.service` | 41641/udp, tailscale serve 443 | `/var/lib/tailscale` |
-| Anton: tailscaled | `tailscaled-anton.service` (anton, userspace) | 41643/udp | `/home/anton/.local/state/ts-owner` |
-| Anton: SFTP of his disk | `anton-storage-sftp.service` + timer (anton) | 127.0.0.1:2224 | `/mnt/storage` (never read by anything else), `/home/anton/.config/storage-sftp` |
 | Backups | `homelab-backup*.timer` (`../backup`, host file `odroidn2-nixos.toml`) | - | Google Drive `homelab-backup-odroidn2` |
 
 The bots (HyperCalendarBot + redis, ExpenseSyncBot, HyperSummaryBot) and their CI runners run on bananapi-m4, not
@@ -142,7 +139,7 @@ Provisioned by hand on the host, never in git:
 Carried over as data by MIGRATION.md (they are application state, not configuration): Home Assistant's
 `secrets.yaml`, `.env` (HGA_DB_PASSWORD, SSH_SERVER_PASSWORD) and `.storage`; `~/.env` (HA_TOKEN of the watchdogs);
 `~/.config/ha-host-actions/{token,kodi.env}`; the home-lan private config; PrintOps token files; the tailscale node
-state of both instances; Anton's SFTP host key and authorized_keys; the SSH host keys.
+state; the SSH host keys.
 
 ## Build the SD/eMMC image
 

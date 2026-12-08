@@ -1,0 +1,209 @@
+# Status only. Automatic vacuum starts are intentionally not implemented.
+# No initial value: preserve the previous activity through an HA restart.
+input_text:
+  kolyan_live_activity_state:
+    name: Kolyan Live Activity state
+    max: 255
+
+input_datetime:
+  kolyan_live_activity_deadline:
+    name: Kolyan Live Activity deadline
+    has_date: true
+    has_time: true
+
+script:
+  kolyan_publish_live_activity:
+    alias: "Колян: обновить Live Activity"
+    description: "Observe a cleaning cycle already started by the user."
+    mode: queued
+    max: 10
+    sequence:
+      - variables:
+          helper: input_text.kolyan_live_activity_state
+          deadline_helper: input_datetime.kolyan_live_activity_deadline
+          tag: home-kolyan
+          now_s: "{{ as_timestamp(now()) }}"
+          restored: "{{ states('input_text.kolyan_live_activity_state') | from_json({}) }}"
+          vacuum_state: "{{ states('vacuum.kolian') }}"
+          native_state: "{{ state_attr('vacuum.kolian', 'vacuum_state') }}"
+          native_docked: "{{ state_attr('vacuum.kolian', 'docked') == true }}"
+          task_state: "{{ states('sensor.kolian_task_status') }}"
+          area_value: "{{ states('sensor.kolian_cleaned_area') }}"
+          minutes_value: "{{ states('sensor.kolian_cleaning_time') }}"
+          room_id: "{{ state_attr('sensor.kolian_current_room', 'room_id') | int(0) }}"
+      - variables:
+          previous: "{{ restored if restored is mapping else {} }}"
+          area: "{{ area_value | float | round(0) | int if is_number(area_value) else 0 }}"
+          minutes: "{{ minutes_value | float | round(0) | int if is_number(minutes_value) else 0 }}"
+          room: "{{ {1: 'Прихожая', 2: 'Санузел', 3: 'Коридор', 5: 'Гостиная'}.get(room_id, '') }}"
+      - variables:
+          was_active: "{{ previous.get('active', false) == true }}"
+          pending_clear: "{{ previous.get('pending_clear', false) == true }}"
+          clear_attempts: "{{ previous.get('clear_attempts', 0) | int(0) }}"
+          source_offline: "{{ vacuum_state in ['unknown', 'unavailable'] }}"
+          floor_cleaning: >-
+            {{ vacuum_state == 'cleaning' and native_state in
+               ['sweeping', 'mopping', 'sweeping_and_mopping', 'spot_cleaning',
+                'clean_summon', 'second_cleaning', 'extra_cleaning',
+                'initial_deep_cleaning', 'heading_to_extra_cleaning'] }}
+          offline_since: "{{ previous.get('offline_since', now_s) | float(now_s) }}"
+      - variables:
+          phase: >-
+            {% if floor_cleaning %}cleaning
+            {% elif 'offline_since' in previous and now_s - offline_since >= 300 %}idle
+            {% elif was_active and vacuum_state == 'returning' %}returning
+            {% elif task_state == 'completed' and vacuum_state not in ['unknown', 'unavailable'] %}idle
+            {% elif was_active and vacuum_state == 'error' %}error
+            {% elif was_active and not source_offline
+               and (vacuum_state in ['docked', 'idle'] or native_docked) and task_state in
+               ['cleaning', 'zone_cleaning', 'room_cleaning', 'spot_cleaning',
+                'cleaning_paused', 'zone_cleaning_paused', 'room_cleaning_paused', 'spot_cleaning_paused',
+                'mopping_paused', 'zone_mopping_paused', 'room_mopping_paused',
+                'auto_cleaning_washing_paused', 'area_cleaning_washing_paused', 'custom_cleaning_washing_paused'] %}base
+            {% elif was_active and vacuum_state == 'paused' %}paused
+            {% elif was_active and vacuum_state in ['unknown', 'unavailable'] and now_s - offline_since < 300 %}offline
+            {% else %}idle
+            {% endif %}
+      - variables:
+          active: "{{ phase in ['cleaning', 'returning', 'paused', 'error', 'offline', 'base'] }}"
+          signature: "{{ phase ~ '|' ~ room_id ~ '|' ~ (area // 5) }}"
+          label: >-
+            {% if phase == 'paused' %}Уборка на паузе
+            {% elif phase == 'returning' %}Возвращается на базу
+            {% elif phase == 'base' %}На базе · уборка не завершена
+            {% elif phase == 'error' %}Проверь Коляна
+            {% elif phase == 'offline' %}Нет связи с Коляном
+            {% else %}
+              Убирает{% if room %} · {{ room }}{% endif %}{% if is_number(area_value) %} · {{ area }} м²{% endif %}
+            {% endif %}
+          critical: >-
+            {% if phase == 'paused' %}Пауза
+            {% elif phase == 'returning' %}Домой
+            {% elif phase == 'base' %}На базе
+            {% elif phase == 'error' %}Ошибка
+            {% elif phase == 'offline' %}Офлайн
+            {% elif is_number(minutes_value) %}{{ minutes }} мин
+            {% else %}Уборка
+            {% endif %}
+      # Record the first continuous outage before transport, so even a failed push
+      # cannot restart its grace period. The datetime survives automation reloads.
+      - choose:
+          - conditions: "{{ was_active and source_offline and 'offline_since' not in previous }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: "{{ helper }}"
+                data:
+                  value: "{{ dict(previous, offline_since=offline_since) | to_json }}"
+          # Recovery must reset the outage even when a prior push failed and the
+          # unchanged online state is deduplicated. Preserve the last sent signature.
+          - conditions: "{{ was_active and not source_offline and 'offline_since' in previous }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: "{{ helper }}"
+                data:
+                  value: >-
+                    {{ dict(active=true, signature=previous.get('signature', ''),
+                       sent=previous.get('sent', 0)) | to_json }}
+      - choose:
+          - conditions: "{{ phase == 'offline' }}"
+            sequence:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: "{{ deadline_helper }}"
+                data:
+                  timestamp: "{{ (offline_since + 300) | round(0, 'ceil') | int }}"
+          - conditions: >-
+              {{ not active and pending_clear and clear_attempts < 3
+                 and now_s < (previous.get('next_action', 0) | float(0)) }}
+            sequence:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: "{{ deadline_helper }}"
+                data:
+                  timestamp: "{{ previous.get('next_action') }}"
+      - choose:
+          - conditions: >-
+              {{ not active and (was_active or (pending_clear and clear_attempts < 3
+                 and now_s >= (previous.get('next_action', 0) | float(0)))) }}
+            sequence:
+              - variables:
+                  attempt: "{{ 1 if was_active else clear_attempts + 1 }}"
+                  next_action: "{{ (now_s + 60) | round(0, 'ceil') | int }}"
+              # A service return is not a delivery receipt: mobile_app logs some
+              # push failures. Persist the bounded retry budget before each attempt.
+              - action: input_text.set_value
+                target:
+                  entity_id: "{{ helper }}"
+                data:
+                  value: >-
+                    {{ dict(active=false, pending_clear=(attempt < 3), clear_attempts=attempt,
+                       clear_exhausted=(attempt >= 3), next_action=next_action) | to_json }}
+              - choose:
+                  - conditions: "{{ attempt < 3 }}"
+                    sequence:
+                      - action: input_datetime.set_datetime
+                        target:
+                          entity_id: "{{ deadline_helper }}"
+                        data:
+                          timestamp: "{{ next_action }}"
+              - action: notify.mobile_app_echowhiskey536
+                data:
+                  message: clear_notification
+                  data:
+                    tag: "{{ tag }}"
+          - conditions: >-
+              {{ active and (not was_active or signature != previous.get('signature', '')
+                 or (phase == 'cleaning' and now_s // 300 > (previous.get('sent', 0) | float(0)) // 300)) }}
+            sequence:
+              - action: notify.mobile_app_echowhiskey536
+                data:
+                  title: Колян
+                  message: "{{ label | trim }}"
+                  data:
+                    tag: home-kolyan
+                    live_update: true
+                    critical_text: "{{ critical | trim }}"
+                    notification_icon: mdi:robot-vacuum
+                    notification_icon_color: "{{ '#EF5350' if phase == 'error' else '#42A5F5' }}"
+                    silent: true
+                    url: /lovelace/0
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.kolyan_live_activity_state
+                data:
+                  value: >-
+                    {% set updated = dict(active=true, signature=signature, sent=now_s) %}
+                    {{ (dict(updated, offline_since=offline_since) if phase == 'offline' else updated) | to_json }}
+
+automation:
+  - id: kolyan_live_activity_observer
+    alias: "Колян: Live Activity во время уборки"
+    description: "Only observe an existing cycle; no automatic start or device commands."
+    mode: queued
+    max: 10
+    triggers:
+      - trigger: state
+        entity_id:
+          - vacuum.kolian
+          - sensor.kolian_task_status
+          - sensor.kolian_current_room
+          - sensor.kolian_cleaned_area
+        to:
+      # Dreame can change washing -> sweeping while HA remains `cleaning`.
+      - trigger: state
+        entity_id: vacuum.kolian
+        attribute: vacuum_state
+      - trigger: time
+        at: input_datetime.kolyan_live_activity_deadline
+      - trigger: event
+        event_type: automation_reloaded
+      - trigger: time_pattern
+        minutes: "/5"
+      - trigger: homeassistant
+        event: start
+    actions:
+      - condition: template
+        value_template: "{{ has_value('script.kolyan_publish_live_activity') }}"
+      - action: script.kolyan_publish_live_activity
