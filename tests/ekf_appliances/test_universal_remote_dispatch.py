@@ -1364,7 +1364,7 @@ class UniversalRemoteDispatchTests(fixture.UniversalRemoteFixture):
             {
                 "lease": lease,
                 "path": "/media/Test Film",
-                "id": "17",
+                "id": 17,
                 "name": "Test Film",
                 "media_type": "auto",
             },
